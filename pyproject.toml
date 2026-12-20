@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galpi"
+version = "0.1.0"
+description = "Isolated context-routing prototype for work, conversation threads, and decision checkpoints"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+galpi-mcp = "galpi.mcp_server:main"
+galpi-trial = "galpi.trial:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
