@@ -83,7 +83,7 @@ class Sidebar(SidebarBase):
                 row(name).get_by_role("img", name="진행 중인 작업 1개").wait_for()
                 self.assertEqual(page.evaluate(BOXES), before)
                 self.s.done("elm", task, 1, "completed", "요약")
-                self.c.change_steps("elm", chat, 0, "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
+                self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
                 row(name).get_by_role("img", name="남은 걸음 2").wait_for()
                 self.assertEqual(row(name).locator(".marks .badge").count(), 3)  # the user's turn, something to read and steps at once
