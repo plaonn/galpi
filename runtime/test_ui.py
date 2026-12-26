@@ -3039,6 +3039,51 @@ class Answered(Page):
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
+class AnsweredQuestion(Page):
+    EVIL = "<img src=x onerror=alert(1)> **굵은** [나쁨](javascript:alert(1))"
+
+    def test_an_answered_question_is_one_line_until_opened_and_has_no_buttons(self):
+        for width in (1440, 390, 320):
+            with self.subTest(width=width):
+                q = self.c.contact("elm", "question", f"색 {width}", f"무슨 색이 좋으세요 {width}\n{self.EVIL}")["contact"]
+                self.c.answer(q, "파랑")
+                page = self.browser.new_context(viewport={"width": width, "height": 900}, has_touch=width < 500, is_mobile=width < 500).new_page()
+                wrong = []
+                page.on("pageerror", lambda e: wrong.append(str(e)))
+                page.goto(self.url + "#chat/H-1")
+                card = page.locator("details.answered").filter(has_text=f"무슨 색이 좋으세요 {width}")
+                card.wait_for()
+                self.assertEqual(card.count(), 1)
+                self.assertFalse(card.evaluate("e => e.open"))
+                self.assertIn("답: 파랑", card.locator("summary").inner_text())
+                self.assertEqual((card.get_by_role("button").count(), card.locator("textarea").count()), (0, 0))
+                self.assertEqual(page.locator(f"#ask-{q}").count(), 0)
+                self.assertEqual(page.locator("img[src='x']").count(), 0)
+                card.locator("summary").click()
+                self.assertTrue(card.locator("strong", has_text="굵은").is_visible())
+                self.assertTrue(card.get_by_text("<img src=x").is_visible())
+                self.assertEqual(card.locator("a[href^='javascript']").count(), 0)
+                self.assertTrue(card.locator(".led", has_text="파랑").is_visible())
+                self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+                self.assertEqual(wrong, [])
+                page.context.close()
+
+    def test_a_completed_card_is_the_anchor_of_its_message_and_is_highlighted_when_targeted(self):
+        q = self.c.contact("elm", "question", "색 앵커", "무슨 색이 좋으세요 앵커")["contact"]
+        self.c.answer(q, "파랑")
+        with closing(self.s._connect()) as db:
+            message = db.execute("SELECT id FROM messages WHERE contact=? ORDER BY id LIMIT 1", (int(q.removeprefix("C-")),)).fetchone()[0]
+        page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.addCleanup(page.close)
+        page.goto(self.url + f"#chat/H-1/{message}")
+        card = page.locator(f'li.asked[data-message="{message}"].target')
+        card.wait_for()
+        self.assertEqual(card.locator("details.answered").count(), 1)
+        self.assertTrue(card.locator("details").evaluate("e => getComputedStyle(e).boxShadow") != "none")
+        self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
 class Written(Page):
     """Messages are drawn as the Markdown they are written in; what is kept stays the text."""
 

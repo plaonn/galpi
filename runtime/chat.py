@@ -3461,6 +3461,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             asked = db.execute("SELECT q.*,(SELECT COUNT(*) FROM messages WHERE about='C-'||q.id AND handled_at IS NULL) asking FROM contacts q JOIN messages m ON m.contact=q.id"
                                " WHERE m.chat=? AND m.sender<>? AND q.status='open' ORDER BY q.id", (c["id"], USER)).fetchall()
             open_questions = [self.s._contact(db, q) | self._came_after(db, f"C-{q['id']}") | {"asking": bool(q["asking"])} for q in asked if not self._over(db, q)]
+            answered = db.execute("SELECT DISTINCT q.* FROM contacts q JOIN messages m ON m.contact=q.id"
+                                  " WHERE m.chat=? AND m.sender<>? AND q.status='answered' AND q.kind='question' ORDER BY q.id", (c["id"], USER)).fetchall()
             after = lambda at: db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=? AND at<=?", (c["id"], at)).fetchone()[0]  # the message something came after
             asked_at = lambda d: db.execute("SELECT at FROM decisions WHERE id=?", (number(d["id"], "D"),)).fetchone()[0]
             def origin(m):
@@ -3474,6 +3476,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "first": origin(first) if first and not (start and start["id"] == first["id"]) else None,  # where it started before it was moved
                     "ended_questions": [f"C-{q['id']}" for q in asked if self._over(db, q) and not q["gone_at"]],
                     "withdrawn_questions": [self.s._contact(db, q) for q in asked if q["gone_at"]],
+                    "completed_questions": [self.s._contact(db, q) for q in answered],  # answered questions: collapsed, read-only
                     "decisions": sorted((d | {"after": after(asked_at(d)), "open": d["status"] in WAITS} for t in ever for d in self._shown(db, t) if self._there(db, t, "decision", number(d["id"], "D")) == c["id"]), key=lambda d: number(d["id"], "D")),
                     "results": [{k: v for k, v in r.items() if k not in ("when", "event")} | {"after": after(r["when"])} for t in ever if t["requester"] == USER for r in self._results(db, t) if self._there(db, t, "event", r["event"]) == c["id"]],
                     "own": [f"T-{t['id']}" for t in own],  # the tasks that belong here
