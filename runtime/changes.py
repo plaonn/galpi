@@ -4,6 +4,8 @@ import asyncio
 import secrets
 import threading
 
+import latency
+
 WAITERS = 32  # requests that may wait at once: each holds a connection
 
 
@@ -66,10 +68,11 @@ class Changes:
             if len(self.waiting) >= self.limit:
                 raise Busy
             self.waiting[told] = loop
-        left = loop.create_task(gone())
+        left, began = loop.create_task(gone()), loop.time()
         try:
             await asyncio.wait({told, left}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            latency.waited(min(loop.time() - began, seconds))  # held longer than asked is lateness, and counts
             with self.lock:
                 self.waiting.pop(told, None)
             if not left.cancel() and not left.cancelled():

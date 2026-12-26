@@ -26,6 +26,7 @@ from admin import hash_password
 from changes import Busy, Changes
 from files import THUMB
 import images
+import latency
 from store import KST, LOOK, USER, Refused
 from version_info import VersionMetadataError, VersionRegistry
 
@@ -840,7 +841,8 @@ class Web:
         # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
         mark = self.changes.version() if request.method == "GET" and what[0] in ("state", "chats", "tasks") else None
         try:
-            out = await run_in_threadpool(call)
+            latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
+            out = await run_in_threadpool(latency.queued(call))
         except Refused as e:
             return say({"message": str(e)} | ({"left": e.left} if e.left else {}), 409 if request.method == "POST" else 404)
         except VersionMetadataError as e:
@@ -853,7 +855,8 @@ class Web:
             if what[0] == "looks":  # kept in a file of its own
                 self.changes.bump()
             self.wrote()  # wake the assistants' signals now, not at the next tick
-            response = say(out)
+            with latency.stage("encode"):
+                response = say(out)
             if moved:
                 response.headers["X-Moved"] = moved[0]
             return response
@@ -863,7 +866,8 @@ class Web:
             for step in out["steps"]["steps"]:
                 if step["status"] == "dropped":
                     step["status"] = "stopped"
-        response = answered(request, out)
+        with latency.stage("encode"):
+            response = answered(request, out)
         if mark:
             response.headers["X-Mark"] = mark
         return response
