@@ -405,8 +405,8 @@ def means(text):
 
 
 def preview(text):
-    """A provisional literal excerpt. A single short token stays in the body."""
-    line = first_line(text)
+    """A provisional literal excerpt: the first words that say something. A single short token stays in the body."""
+    line = subject(text)
     return line if len(line) > 3 else ""
 
 
@@ -554,11 +554,11 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         return {}
 
     def _name(self, db, chat, text, auto=3, excerpt=False, explicit=False):
-        """An explicit work title can name a branch still waiting for one."""
+        """An explicit work title or first literal excerpt can name a branch still waiting for one."""
         if auto != 1 and not explicit:
             return
         c = db.execute("SELECT * FROM chats WHERE id=?", (chat,)).fetchone()
-        if self._nameless(c):
+        if self._nameless(c) or c["auto"] == 3:
             extract = (first_line if auto == 1 else preview) if excerpt else subject
             name = extract(text)
             if name:
@@ -1797,7 +1797,11 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         def work(db, now):
             if not task:
                 start = self._mine(db, me, message) if message is not None else None
-                return self._row_view(db, self._open(db, now, self.s._member(me), title if naming or means(title) else "", start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming)))
+                c = self._open(db, now, self.s._member(me), title if naming or means(title) else "", start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming))
+                if start and not title:  # a branch from one of my messages starts with its first words
+                    self._name(db, c["id"], start["text"], 3, excerpt=True, explicit=True)
+                    c = db.execute("SELECT * FROM chats WHERE id=?", (c["id"],)).fetchone()  # the row above predates the provisional title
+                return self._row_view(db, c)
             t = self.s._row(db, "tasks", task, "T")
             if t["worker"] != me:
                 raise Refused("내가 맡은 작업의 대화만 열 수 있습니다.")
@@ -3687,6 +3691,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = self._open(db, now, who, name, None, int(not name), [text], up["id"], excerpt=bool(naming))
             db.execute("INSERT INTO begun(chat,once,project,message) VALUES(?,?,?,?)", (c["id"], once or None, p and p["id"], line))
             self._post(db, now, c, USER, text)
+            self._name(db, c["id"], text, 3, excerpt=True, explicit=True)
             return {"id": f"H-{c['id']}"}
 
         def work(db, now):
@@ -3696,6 +3701,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = self._open(db, now, self.s._member(who), title, at and at["id"], int(not title), [text, at["text"] if at else ""], excerpt=bool(naming))
             if text:
                 self._post(db, now, c, USER, text)
+            if words := text or (at["text"] if at else ""):
+                self._name(db, c["id"], words, 3, excerpt=True, explicit=True)
             return {"id": f"H-{c['id']}"}
         return self._run(work)
 

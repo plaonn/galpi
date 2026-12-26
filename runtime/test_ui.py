@@ -909,19 +909,19 @@ class Beginning(Page):
                 box.fill("바다가 보이는 곳")
                 page.get_by_role("button", name="보내기").dblclick()
                 page.locator(".message", has_text="바다가 보이는 곳").wait_for()
-                page.locator(".head h1", has_text="새 갈래").wait_for()
+                page.locator(".head h1", has_text="바다가 보이는 곳").wait_for()
                 made = [c for i, c in self.chats().items() if c["parent"] == ids[f"숙소{width}"]]
                 self.assertEqual((len(made), page.locator(".message").count(), box.input_value()), (1, 1, ""))
                 page.locator(".path a").last.click()  # above it says when it began, and with what
                 line = page.locator(".began")
                 line.get_by_text("바다가 보이는 곳").wait_for()
-                self.assertEqual((line.count(), line.locator("a").get_attribute("aria-label"), line.locator(".name").count()), (1, "새 갈래 열기. 첫 메시지: 바다가 보이는 곳", 0))
+                self.assertEqual((line.count(), line.locator("a").get_attribute("aria-label"), line.locator(".name").count()), (1, "새 갈래 ‘바다가 보이는 곳’ 열기. 첫 메시지: 바다가 보이는 곳", 0))
                 self.assertEqual(line.locator(".first").inner_text(), "바다가 보이는 곳")
                 self.assertGreaterEqual(line.locator("a").bounding_box()["height"], 44)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 line.locator("a").focus()
                 page.keyboard.press("Enter")
-                page.locator(".head h1", has_text="새 갈래").wait_for()
+                page.locator(".head h1", has_text="바다가 보이는 곳").wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
                 page.locator("dialog").get_by_role("button", name="처음 갈라진 말 보기").click()
                 page.locator(".began.target").wait_for()
@@ -972,7 +972,7 @@ class Beginning(Page):
                 other.locator(".composer textarea").wait_for()
                 self.assertEqual(other.locator(".composer textarea").input_value(), words)
                 page.get_by_role("button", name="보내기").click()
-                self.until([("새 갈래", 1)], lambda: self.said(words))  # once, below the base one, and unnamed until somebody names it
+                self.until([(words, 1)], lambda: self.said(words))  # once, below the base one, with its first words as provisional title
                 page.locator(".message", has_text=words).wait_for()
                 self.until("", other.locator(".composer textarea").input_value)  # the other tab does not offer it again
                 other.locator(".composer textarea").fill("다른 이야기")
@@ -1013,7 +1013,7 @@ class Beginning(Page):
         self.until("쓰던 말", page.locator(".composer textarea").input_value)
         self.assertEqual((page.locator(".path a").all_inner_texts(), page.locator(".unsent").count(), self.chats()[ids["여행"]]["archived"]), (["elm"], 0, True))
         page.get_by_role("button", name="보내기").click()
-        self.until([("새 갈래", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
+        self.until([("쓰던 말", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
         page.locator(".message", has_text="쓰던 말").wait_for()
         self.assertEqual(self.errors, [])
 

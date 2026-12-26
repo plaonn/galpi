@@ -1004,7 +1004,7 @@ class Threads(ChatCase):
         self.refused("메시지", self.c.start, "elm")
         side, named = self.c.start("elm", message=m)["id"], self.c.start("elm", message=m, title="노트북 고르기")["id"]
         self.assertEqual([{k: self.row(c)[k] for k in ("title", "parent", "start", "last")} for c in (side, named)],
-                         [{"title": t, "parent": base, "start": m, "last": None} for t in ("새 갈래", "노트북 고르기")])
+                         [{"title": t, "parent": base, "start": m, "last": None} for t in ("노트북도 사야 해", "노트북 고르기")])  # the anchor message is meaningful, so it is the provisional title
         self.assertEqual(self.c.waiting("elm"), [{"chat": base, "messages": 1, "since": self.c.waiting("elm")[0]["since"]}])  # still waited for where it was said, once
         self.refused("사용자가 정한", self.c.change, "elm", named, "딴 이름")
 
@@ -1064,7 +1064,7 @@ class Threads(ChatCase):
 
     def test_a_name_the_user_chose_stays(self):
         side = self.c.start("elm", "가을 여행 어디로 갈까? 바다도 좋아.")["id"]
-        self.assertEqual(self.row(side)["title"], "새 갈래")
+        self.assertEqual(self.row(side)["title"], "가을 여행 어디로 갈까")
         self.c.change("elm", side, "가을 여행")
         self.c.change(USER, side, archived=False)  # not a name
         self.c.change("elm", side, "가을 바다 여행")
@@ -1119,9 +1119,9 @@ class Naming(ChatCase):
     def test_a_good_short_name_is_no_name_for_now(self):
         for text, name in (("이사 준비", "이사 준비"), ("응. 제주 숙소 알아봐 줘", "제주 숙소 알아봐 줘")):
             side = self.side(text)
-            self.assertEqual((self.name(side), self.auto(side), self.hint(side)), ("새 갈래", 2, NAME_IT))
+            self.assertEqual((self.name(side), self.auto(side), self.hint(side)), (name, 3, None))
             self.c.say(side, "부산 숙소는 어때?")
-            self.assertEqual(self.name(side), "새 갈래")
+            self.assertEqual(self.name(side), name)
 
     def test_the_first_words_with_a_subject_name_it(self):
         made = (self.side(), self.c.open("elm", message=self.say("ㅇㅋ")[1])["id"], self.c.open("elm", "응")["id"], self.c.start("elm", "그거 해줘")["id"])
@@ -1182,10 +1182,10 @@ class Naming(ChatCase):
     def test_after_the_first_answer_its_assistant_is_asked_for_a_real_name_until_it_gives_one(self):
         side = self.side("책장 배치")
         m = self.say("그림책은 낮은 곳에 놓고, 주제별로 나눠 줘", chat=side)[1]
-        self.assertEqual((self.name(side), self.hint(side)), ("새 갈래", NAME_IT))
-        self.assertEqual(self.c.reply("elm", side, [m], "네, 그림책은 아래에 두고 주제별로 나눴어요.", "answered")["title_hint"], NAME_IT)
-        self.assertEqual((self.hint(side), self.hint(side, "lark"), self.hint(side, None)), (NAME_IT, None, None))
-        self.assertEqual(self.name(side), "새 갈래")
+        self.assertEqual((self.name(side), self.hint(side)), ("책장 배치", None))
+        self.assertEqual(self.c.reply("elm", side, [m], "네, 그림책은 아래에 두고 주제별로 나눴어요.", "answered")["title_hint"], NAME_WELL)
+        self.assertEqual((self.hint(side), self.hint(side, "lark"), self.hint(side, None)), (NAME_WELL, None, None))
+        self.assertEqual(self.name(side), "책장 배치")
         out = self.c.change("elm", side, "작은 도서관 책장 배치와 주제 분류")
         self.assertEqual((out["title"], self.auto(side), self.hint(side), "title_hint" in out), ("작은 도서관 책장 배치와 주제 분류", 1, None, False))
         m = self.say("고마워. 다음은 색이야", chat=side)[1]
@@ -2464,7 +2464,7 @@ class Beginning(ChatCase):
         [said] = self.line(self.trip)
         self.assertEqual((said["from"], said["began"], said["threads"], said["waiting"]), ("system", {"chat": deep, "here": True, "text": "바다 쪽 숙소 찾아줘"}, [deep], False))
         r, spot = self.row(deep), {"chat": self.trip, "message": said["id"]}
-        self.assertEqual((r["parent"], r["start"], r["points"], r["title"]), (self.trip, said["id"], {"first": spot, "now": None}, "새 갈래"))
+        self.assertEqual((r["parent"], r["start"], r["points"], r["title"]), (self.trip, said["id"], {"first": spot, "now": None}, "바다 쪽 숙소 찾아줘"))
         self.assertEqual([(m["from"], m["text"]) for m in self.c.show(deep)["messages"]], [("user", "바다 쪽 숙소 찾아줘")])
         self.assertEqual([m["text"] for m in self.dump()["messages"]].count("바다 쪽 숙소 찾아줘"), 1)  # looked up above, never copied
         above = self.c.read(self.trip, me="elm")
@@ -2473,7 +2473,7 @@ class Beginning(ChatCase):
         self.assertEqual([n["id"] for n in Hooks(self.s, "https://x.example")._news("elm")][-1], self.c.read(deep)["waiting"][0]["id"])  # the first words are what wakes it, once
         self.assertEqual(len(Hooks(self.s, "https://x.example")._news("elm")), 3)
         read = self.c.read(deep, me="elm")
-        self.assertEqual((read["below"], read["started_from"]["chat"], read["started_from"]["id"], "moved" in read), ({"chat": self.trip, "title": "새 갈래"}, self.trip, said["id"], False))
+        self.assertEqual((read["below"], read["started_from"]["chat"], read["started_from"]["id"], "moved" in read), ({"chat": self.trip, "title": "여행 이야기"}, self.trip, said["id"], False))  # the branch point's own title, as set in setUp
         mine = next(c for c in self.c.mine("elm")["chats"] if c["chat"] == deep)
         self.assertEqual((mine["starts_from"], mine["first_started_from"]), (spot, spot))
         self.assertTrue(self.row(self.year)["archived"])  # what lies further up is left alone
