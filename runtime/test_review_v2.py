@@ -482,10 +482,24 @@ class Snapshot(CardCase):
     def manifest(self):
         return self.look(lambda db: list(migration.eligible(db)))
 
-    def approval(self, manifest, once):
-        h = self.c.open("elm", "별도 승인 " + once)["id"]
-        self.c.say(h, migration.approval_command(manifest), once=once * 32, cards=[])
-        return self.c.read(h)["waiting"][-1]["id"]
+    def propose(self, manifest, task=None, who="elm", chats=None, **wording):
+        """The card as `approval` prints it, put by the assistant on `task`, or on a task of its own made for this."""
+        c = chats or self.c
+        if not task:
+            self.cards_on = getattr(self, "cards_on", None) or self.work("정리 승인 받기")
+            task = self.cards_on
+        card = migration.approval_card(manifest) | wording
+        return c.propose(who, task, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+
+    def press(self, ref, choice=None, chats=None):
+        """The user's button."""
+        c = chats or self.c
+        words = {m["id"] for m in self.look(lambda db: db.execute("SELECT id FROM messages").fetchall())}
+        c.decide(ref, choice or migration.CARD_OPTIONS[0], despite=words)
+        return ref
+
+    def approval(self, manifest, task=None):
+        return self.press(self.propose(manifest, task))
 
     def test_the_offline_commands_run_the_cutover_and_print_no_words(self):
         t = self.work()
@@ -516,16 +530,18 @@ class Snapshot(CardCase):
         self.assertNotIn("CANARY", manifest.read_text())
         self.assertIn("CANARY", review_file.read_text())
         run("eligible", "--manifest", manifest, ok=False)  # never over a list that was read
-        command = run("approval", "--manifest", manifest)["approval_command"]
+        card = run("approval", "--manifest", manifest)["card"]
+        self.assertEqual(card, migration.approval_card(json.loads(manifest.read_text())))
         copy = store.Store(data / "handoff.sqlite3", self.s.members, self.s.clock)
         c = chat.Chats(copy)
         self.assertEqual(c.about(t)["review_terms"]["state"], "held")
-        h = c.open("elm", "승인")["id"]
-        c.say(h, command, once="a" * 32, cards=[])
-        approval = c.read(h)["waiting"][-1]["id"]
-        self.assertEqual(run("apply", "--manifest", manifest, "--approval", str(approval), "--writes-stopped")["applied"], 1)
+        d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+        apply = ("apply", "--manifest", manifest, "--decision", d, "--writes-stopped")
+        self.assertIn("고르지 않았", run(*apply, ok=False))
+        c.decide(d, card["options"][0])
+        self.assertEqual(run(*apply), {"applied": 1, "decision": d})
         self.assertEqual(c.about(t)["review_terms"]["state"], "default_report")
-        self.assertIn("이미", run("apply", "--manifest", manifest, "--approval", str(approval), "--writes-stopped", ok=False))
+        self.assertEqual(run(*apply), {"applied": 1, "decision": d})
 
     def data(self, source=None):
         """A data folder as the commands see it, and the command line run against it."""
@@ -552,7 +568,7 @@ class Snapshot(CardCase):
         for content in (b"", b"not a database at all, only some text\n"):
             db.write_bytes(content)
             for args in (("freeze", "--writes-stopped"), ("eligible", "--manifest", data / "n.json"),
-                         ("apply", "--manifest", manifest, "--approval", "1", "--writes-stopped")):
+                         ("apply", "--manifest", manifest, "--decision", "D-1", "--writes-stopped")):
                 run(*args, ok=False)
                 self.assertEqual(db.read_bytes(), content, args)
             self.assertEqual(sorted(x.name for x in data.iterdir()), ["handoff.sqlite3", "m.json"])
@@ -566,7 +582,7 @@ class Snapshot(CardCase):
         (data / "m.json").write_text("[]")
         for args in (("eligible", "--manifest", data / "n.json", "--review", data / "r.json"),
                      ("approval", "--manifest", data / "m.json"),
-                     ("apply", "--manifest", data / "m.json", "--approval", "1", "--writes-stopped")):
+                     ("apply", "--manifest", data / "m.json", "--decision", "D-1", "--writes-stopped")):
             self.assertIn("전환", run(*args, ok=False))
         self.assertFalse((data / "n.json").exists() or (data / "r.json").exists())
 
@@ -595,8 +611,8 @@ class Snapshot(CardCase):
         for n, bad in enumerate(wrong):
             (data / f"bad{n}.json").write_text(json.dumps(bad))
             out = run("approval", "--manifest", data / f"bad{n}.json", ok=False)
-            self.assertNotIn("approve-review-cleanup", out, bad)
-        self.assertEqual(run("approval", "--manifest", manifest)["approval_command"], migration.approval_command(rows))
+            self.assertNotIn("검수 보류 정리", out, bad)
+        self.assertEqual(run("approval", "--manifest", manifest)["card"], migration.approval_card(rows))
 
     def test_work_planned_for_review_is_never_offered_for_cleanup(self):
         h, mid = self.say("표 만들어 줘")
@@ -658,29 +674,31 @@ class Snapshot(CardCase):
         self.assertTrue({x["task"] for x in self.manifest()}.isdisjoint(tasks[:3]))
         self.assertEqual((manifest[0]["message"], manifest[0]["source_hash"]), (m, review.digest(text)))
         with self.assertRaises(Refused):
-            migration.apply_once(self.s, manifest, m)
+            migration.apply_once(self.s, manifest, f"D-{m}")
         forged = [manifest[0] | {"task": tasks[0]}]  # held explicitly: approving its own line changes nothing
         with self.assertRaises(Refused):
-            migration.apply_once(self.s, forged, self.approval(forged, "f"))
-        approval = self.approval(manifest, "a")
+            migration.apply_once(self.s, forged, self.approval(forged))
+        approval = self.approval(manifest)
         for k, v in [("task", tasks[4]), ("turn", 2), ("source_hash", "x"), ("basis", "y"), ("message", m+1)]:
             with self.assertRaises(Refused):
                 migration.apply_once(self.s, [manifest[0] | {k: v}], approval)
         with self.assertRaises(Refused):
             migration.apply_once(self.s, self.manifest(), approval)
-        self.assertFalse(self.rows_for("review_cleanup"))
+        self.assertFalse(self.rows_for("review_batches"))
         receipt = migration.apply_once(self.s, manifest, approval)
         self.assertEqual(receipt["manifest"], manifest)
-        self.assertEqual(self.rows_for("review_cleanup")[0]["actor"], "system")
+        self.assertEqual(self.rows_for("review_batches")[0]["actor"], "system")
+        self.assertEqual([x["basis"] for x in self.rows_for("review_retired")], [manifest[0]["basis"]])
         self.assertEqual(frozen, self.rows_for("review_snapshot"))
-        self.refused("이미", migration.apply_once, self.s, manifest, approval)
+        self.assertEqual(migration.apply_once(self.s, manifest, approval), receipt)
+        self.assertEqual(len(self.rows_for("review_batches")), 1)
         with patch.object(migration, "says", side_effect=AssertionError):
             self.c = chat.Chats(self.s)
             for t in tasks[:3] + [tasks[4], unknown]:
                 self.assertEqual(self.c.about(t)["review_terms"]["state"], "held")
             self.assertEqual(self.c.about(tasks[3])["review_terms"]["state"], "default_report")
         with closing(self.s._connect()) as db:
-            for table in ("review_cleanup", "review_snapshot", "review_epoch"):
+            for table in ("review_batches", "review_retired", "review_snapshot", "review_epoch"):
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute("DELETE FROM " + table)
 
@@ -692,15 +710,194 @@ class Snapshot(CardCase):
         migration.Snapshot(self.s).freeze()
         manifest = self.manifest()
         self.assertTrue(manifest)
-        h = self.c.open("elm", "승인")["id"]
-        _, bare = self.say(migration.approval_command(manifest), chat=h)
+        card = migration.approval_card(manifest)
+        self.say(f"{card['title']}: {card['options'][0]}")  # words are no press of the button
+        asked = self.propose(manifest)
         with self.assertRaises(Refused):
-            migration.apply_once(self.s, manifest, bare)
-        approval = self.approval(manifest, "b")
-        self.say("취소", chat="H-" + str(self.rows_for("messages")[-1]["chat"]))
+            migration.apply_once(self.s, manifest, asked)
+        self.press(asked, migration.CARD_OPTIONS[1])
         with self.assertRaises(Refused):
-            migration.apply_once(self.s, manifest, approval)
+            migration.apply_once(self.s, manifest, asked)
         self.assertEqual(self.c.about(t)["review_terms"]["origin"], "legacy_snapshot")
+
+    def held(self, *names):
+        """Work of 'elm' held only by the old rules, then the cutover."""
+        tasks = []
+        for name in names:
+            t = self.work(name)
+            m, _ = self.words(f"검수 필요 {name}", task=t)
+            self.answer(m)
+            tasks.append(t)
+        self.before_cutover()
+        migration.Snapshot(self.s).freeze()
+        self.c = chat.Chats(self.s)
+        return tasks
+
+    def only(self, task):
+        rows = [x for x in self.manifest() if x["task"] == task]
+        self.assertTrue(rows, task)
+        return rows
+
+    def state(self, task, me="elm"):
+        return self.c.about(task, me)["review_terms"]["state"]
+
+    def not_applied(self, manifest, approval, why=""):
+        before = self.rows_for("review_batches"), self.rows_for("review_retired"), self.rows_for("events")
+        self.refused(why, migration.apply_once, self.s, manifest, approval)
+        self.assertEqual(before, (self.rows_for("review_batches"), self.rows_for("review_retired"), self.rows_for("events")))
+
+    def test_words_about_other_things_after_the_approval_do_not_undo_it(self):
+        task, other = self.held("표", "보고서")
+        manifest = self.only(task)
+        approval = self.approval(manifest)
+        self.say("점심 뭐 먹지", chat=self.c.open("lark", "다른 비서")["id"])
+        self.say("그건 그렇고 날씨 알려 줘", chat=self.h)
+        self.words("이건 취소해 줘", task=other)  # about other work
+        self.say("취소", chat=self.c.open("elm", "다른 갈래")["id"])  # no words are read for their meaning
+        self.say("그냥 하는 말", chat=self.h)  # in the conversation of the work, tied to no task by where it is
+        self.s.note("elm", task, "진행 중")
+        migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(self.state(other), "held")
+        self.assertNotIn(self.c.about(task)["review_terms"].get("origin"), ["legacy_snapshot"])
+
+    def test_a_card_on_the_listed_task_itself_does_not_undo_its_list(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        approval = self.approval(manifest, task)
+        self.assertEqual(self.only(task), manifest)
+        migration.apply_once(self.s, manifest, approval)
+
+    def test_words_or_changes_about_a_listed_task_need_a_new_approval(self):
+        direct, moved, replied = self.held("표", "보고서", "목록")
+        lists = {t: self.only(t) for t in (direct, moved, replied)}
+        approvals = {t: self.approval(lists[t]) for t in lists}
+        self.words("잠깐, 범위를 바꿀게", task=direct)
+        self.not_applied(lists[direct], approvals[direct], "대상 작업")
+        self.c.act(moved, 1, "move", to="lark")
+        self.assertFalse([x for x in self.manifest() if x["task"] == moved])  # its words are another assistant's
+        self.not_applied(lists[moved], approvals[moved], "일치하는 목록")
+        reply = self.rows_for("review_snapshot")
+        source = json.loads([x for x in reply if f"T-{x['task']}" == replied][0]["evidence"])["id"]
+        self.words("그거 말고", reply_to=source, cards=[])
+        self.not_applied(lists[replied], approvals[replied])
+        fresh = self.only(direct)  # the list reads the same, but the words came after the old approval
+        self.assertTrue(migration.apply_once(self.s, fresh, self.approval(fresh)))
+
+    def test_words_on_the_task_of_the_card_need_a_new_approval(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        approval = self.approval(manifest)
+        self.words("잠깐 멈춰", task=self.cards_on)
+        self.not_applied(manifest, approval, "승인 카드의 작업")
+
+    def test_an_event_on_a_listed_task_puts_its_list_out_of_date(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        approval = self.approval(manifest)
+        with closing(self.s._connect()) as db:  # a kind of entry that only the history shows
+            self.s._log(db, int(self.s.clock()), "elm", task, "업무 범위 변경", 1)
+            db.commit()
+        self.not_applied(manifest, approval, "일치하는 목록")
+
+    def test_taking_back_or_replacing_the_approval(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        first = self.approval(manifest)
+        second = self.approval(manifest)
+        self.not_applied(manifest, first, "다시 골랐")
+        self.press(self.propose(manifest), migration.CARD_OPTIONS[1])  # taken back on a card of the same list
+        self.not_applied(manifest, second, "다시 골랐")
+        self.assertTrue(migration.apply_once(self.s, manifest, self.approval(manifest)))
+
+    def test_an_approval_that_was_not_given_cannot_be_made_or_used_again(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        card = migration.approval_card(manifest)
+        for wording in ({"reason": "점심 메뉴를 정해 주세요. " + card["reason"][-64:]}, {"title": "점심"}, {"advice": card["options"][0]},
+                        {"options": [card["options"][0], "나중에"]}):
+            altered = self.press(self.propose(manifest, **wording))
+            self.not_applied(manifest, altered, "승인 카드가 아닙니다")
+        theirs = self.c.open("lark", "부탁")["id"]
+        self.c.say(theirs, "남의 일 해 줘", cards=[])
+        other = self.c.reply("lark", theirs, [self.c.read(theirs, me="lark")["waiting"][-1]["id"]], "네", "taking", "남의 일", "끝", self.at(200))["task"]["id"]
+        self.not_applied(manifest, self.press(self.propose(manifest, other, who="lark")), "자기 작업")
+        for bad in ("D-0", "D-999", "T-1"):
+            with self.assertRaises(Refused):
+                migration.apply_once(self.s, manifest, bad)
+        asked = self.propose(manifest)  # asked, not pressed
+        with closing(self.s._connect()) as db:  # a choice with no press behind it
+            db.execute("UPDATE decisions SET choice=?,decided_at=? WHERE id=?", (card["options"][0], 1, int(asked[2:])))
+            db.commit()
+        self.not_applied(manifest, asked, "화면에서 고른")
+        approval = self.approval(manifest)
+        receipt = migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(migration.apply_once(self.s, manifest, approval), receipt)
+        self.not_applied(manifest, self.approval(manifest), "이미")
+        self.assertEqual(len(self.rows_for("review_batches")), 1)
+
+    def test_two_batches_without_a_common_item_and_none_twice(self):
+        a, b, c = self.held("표", "보고서", "목록")
+        one, two = self.only(a), self.only(b) + self.only(c)
+        both = one + self.only(b)
+        first, second, over = self.approval(one), self.approval(two), self.approval(both)
+        migration.apply_once(self.s, one, first)
+        self.not_applied(both, over, "이미")
+        self.assertEqual(self.state(b), "held")
+        migration.apply_once(self.s, two, second)
+        self.assertEqual([self.state(t) for t in (a, b, c)], ["default_report"] * 3)
+        self.assertEqual(len(self.rows_for("review_batches")), 2)
+        self.assertFalse(self.manifest())
+
+    def test_a_list_for_another_owner_or_another_state_is_refused(self):
+        task, other = self.held("표", "보고서")
+        manifest = self.only(task)
+        for change in ({"owner": "lark"}, {"task": other}, {"target": "x"}):
+            wrong = [manifest[0] | change]
+            self.not_applied(wrong, self.approval(wrong), "일치하는 목록")
+
+    def test_a_process_that_dies_while_applying_leaves_nothing(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        approval = self.approval(manifest)
+        die = textwrap.dedent("""
+            import json, os, sys
+            import store, review_migration as migration
+            class Dies:
+                def __init__(self, db): self.db = db
+                def __getattr__(self, name): return getattr(self.db, name)
+                def executemany(self, *args):
+                    self.db.executemany(*args)
+                    os._exit(7)
+            s = store.Store(sys.argv[1], set)
+            connect = s._connect
+            s._connect = lambda: Dies(connect())
+            migration.apply_once(s, json.loads(sys.argv[2]), sys.argv[3])
+        """)
+        got = subprocess.run([sys.executable, "-c", die, str(self.s.path), json.dumps(manifest), approval],
+                             cwd=Path(migration.__file__).parent, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 7, got.stderr)
+        self.assertEqual((self.rows_for("review_batches"), self.rows_for("review_retired")), ([], []))
+        self.assertEqual(self.state(task), "held")
+        migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(self.state(task), "default_report")
+
+    def test_a_receipt_of_the_first_form_still_counts_and_stays_as_it_is(self):
+        task, other = self.held("표", "보고서")
+        with closing(self.s._connect()) as db:  # a database that no newer program has opened
+            db.executescript("DROP TABLE review_retired; DROP TABLE review_batches;")
+        old = [{k: v for k, v in x.items() if k not in ("owner", "target")} for x in self.only(task)]
+        _, approval = self.say("approve-review-cleanup-v2 " + review.digest(migration.canonical(old)))
+        receipt = dict(manifest=old, chat=self.h, message=approval, hash="x", at=1)
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO review_cleanup VALUES(2,'system',1,?,?)", (approval, migration.canonical(receipt)))
+            db.commit()
+        kept = self.rows_for("review_cleanup")
+        self.assertEqual((self.state(task), self.state(other)), ("default_report", "held"))
+        self.assertFalse([x for x in self.manifest() if x["task"] == task])
+        rest = self.only(other)
+        migration.apply_once(self.s, rest, self.approval(rest))
+        self.assertEqual(self.state(other), "default_report")
+        self.assertEqual(self.rows_for("review_cleanup"), kept)
 
     def test_earlier_release_keeps_precedence_and_bad_batch_rolls_back(self):
         t = self.work("표")

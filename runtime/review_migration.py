@@ -5,7 +5,7 @@ from contextlib import closing
 
 import contracts as ct
 import review as rv
-from store import USER, Refused
+from store import USER, Refused, clean, number
 from chat import Chats, prepare, REVIEW_TERM, _command_target, _mentioned_task_ids
 
 # Frozen v1 rules. Used only inside the offline snapshot transaction.
@@ -170,11 +170,30 @@ class Snapshot(Chats):
             db.commit()
 
 
+# Entries of a task's history that are progress only. Every other one, and every one of a kind added later, makes an approved list out of date.
+ROUTINE = ("맡음", "기록", "추적으로 표시", "일반 작업으로 표시")
+# The two answers of the card on which the user approves a list. A card with just these changes nothing about the task it is put on.
+CARD_OPTIONS = ["이 목록의 검수 보류를 정리", "정리하지 않음"]
+# How the user's words are tied to a task by where they were put or what they answer. Words merely said in its conversation ('unassigned') are not.
+ABOUT = ("direct", "reply", "request", "command")
+
+
+def target(db, task):
+    """What an approved item was listed against: who does the task, what it asks, its plan, its history and its decisions."""
+    t = db.execute("SELECT requester,worker,holder,role,state,turn,title,goal,done_when FROM tasks WHERE id=?", (task,)).fetchone()
+    return rv.digest(canonical(dict(
+        task=list(t), plan=ct.plan_for(db, task),
+        history=[[e["id"], e["action"]] for e in db.execute("SELECT id,action,data FROM events WHERE ref=? ORDER BY id", (f"T-{task}",))
+                 if e["action"] not in ROUTINE and not (e["action"] == "결정" and json.loads(e["data"]).get("choice") in CARD_OPTIONS)],
+        decisions=[[d["id"], d["choice"], d["decided_at"], d["gone_at"]] for d in db.execute("SELECT * FROM decisions WHERE task=? ORDER BY id", (task,))
+                   if json.loads(d["options"]) != CARD_OPTIONS])))
+
+
 def eligible(db):
-    """Only original, attributable direct messages. No synthetic or unknown source, no buttons."""
-    for row in db.execute("""SELECT s.* FROM review_snapshot s JOIN tasks t ON t.id=s.task
+    """Only original, attributable direct messages in a conversation of the assistant who does the task. No synthetic or unknown source, no buttons."""
+    gone = rv.retired(db)
+    for row in db.execute("""SELECT s.*,t.worker FROM review_snapshot s JOIN tasks t ON t.id=s.task
                              WHERE t.turn=s.turn AND t.state='open' AND t.requester='user'
-                             AND NOT EXISTS(SELECT 1 FROM review_cleanup)
                              AND NOT EXISTS(SELECT 1 FROM review_snapshot u WHERE u.task=t.id
                                             AND json_extract(u.evidence,'$.kind')<>'message')
                              AND NOT EXISTS(SELECT 1 FROM events WHERE ref='T-'||t.id AND
@@ -183,7 +202,7 @@ def eligible(db):
                              ORDER BY s.id""", (REVIEW_TERM, USER)):
         e = json.loads(row["evidence"])
         plan = ct.plan_for(db, row["task"])
-        if e["kind"] != "message" or plan and plan["plan"]["review"] == "required":
+        if row["basis"] in gone or e["kind"] != "message" or plan and plan["plan"]["review"] == "required":
             continue  # planned review holds by itself; retiring its words would change nothing
         mid = e["id"]
         m = db.execute("""SELECT * FROM messages WHERE id=? AND sender=? AND contact IS NULL AND about IS NULL
@@ -192,10 +211,12 @@ def eligible(db):
                           """, (mid, USER)).fetchone()
         if (not m or m["text"] != e["text"] or rv.digest(m["text"]) != e["hash"] or f"H-{m['chat']}" != e["chat"]
                 or rv.digest(canonical([2, row["task"], row["turn"], row["position"], e])) != row["basis"]
+                or not db.execute("SELECT 1 FROM chats WHERE id=? AND who=?", (m["chat"], row["worker"])).fetchone()
                 or db.execute("SELECT 1 FROM events WHERE actor=? AND action IN ('보고 동의','보고 동의 취소') AND json_extract(data,'$.message')=?",
                               (USER, mid)).fetchone()):
             continue
-        yield dict(task=f"T-{row['task']}", turn=row["turn"], chat=e["chat"], message=mid, source_hash=e["hash"], basis=row["basis"])
+        yield dict(task=f"T-{row['task']}", turn=row["turn"], chat=e["chat"], message=mid, source_hash=e["hash"], basis=row["basis"],
+                   owner=row["worker"], target=target(db, row["task"]))
 
 
 def cut_over(db):
@@ -210,31 +231,75 @@ def check(db, manifest):
     cut_over(db)
     rows = {canonical(r) for r in eligible(db)}
     ct.require(type(manifest) is list and manifest and len({canonical(x) for x in manifest}) == len(manifest)
-               and all(canonical(x) in rows for x in manifest), "지금의 후보와 정확히 일치하는 목록이 필요합니다.")
+               and all(canonical(x) in rows for x in manifest), "지금의 후보와 정확히 일치하는 목록이 필요합니다. 대상이 바뀌었으면 새 목록을 만들어 새 승인 카드로 물어야 합니다.")
 
 
-def approval_command(manifest):
-    return "approve-review-cleanup-v2 " + rv.digest(canonical(manifest))
+def approval_card(manifest):
+    """What the assistant who does the work asks the user with `propose_decision`. The program words it from the list alone, and `apply_once`
+    takes only a card that reads exactly so: the user is told the version, what is in the list and how far the approval goes."""
+    digest = rv.digest(canonical(manifest))
+    items = {}
+    for x in manifest:
+        items.setdefault(x["task"], []).append(str(x["message"]))
+    reason = (f"예전 검수 규칙이 남긴 보류 {len(manifest)}건(작업 {len(items)}개)을 정리할지 정해 주세요.\n"
+              f"대상: {', '.join(f'{t}(메시지 {chr(183).join(m)})' for t, m in items.items())}\n"
+              "정리하면 이 보류만 더 적용하지 않습니다. 작업과 원문, 기록은 그대로이고 결과 수락이나 외부 실행 허가가 아닙니다.\n"
+              f"검수 보류 정리 v3 · 목록 식별값 {digest}")
+    ct.require(len(reason) <= 2000, "한 카드에 담기에는 목록이 깁니다. 나눠 주세요.")
+    return dict(title=f"검수 보류 정리 승인 (목록 {digest[:12]})", options=list(CARD_OPTIONS), advice="", reason=clean("이유", reason, limit=2000), kind="permission")
 
 
-def apply_once(store, manifest, approval):
-    """Manual only. The actor is system. No release event and no changes to the original evidence."""
-    ct.check_ids(approval)
+def authorized(db, manifest, decision):
+    """The user pressed "clean up" on the card of exactly this list, and nothing the user did since bears on it. Only the button of the
+    screen records that. What was said of other things, here or elsewhere, is not looked at, and no words are read for their meaning."""
+    card = approval_card(manifest)
+    d = db.execute("SELECT * FROM decisions WHERE id=?", (number(decision, "D"),)).fetchone()
+    ct.require(d and (d["title"], json.loads(d["options"]), d["advice"], d["reason"]) == (card["title"], card["options"], card["advice"], card["reason"]),
+               "이 목록으로 만든 승인 카드가 아닙니다.")
+    worker = db.execute("SELECT worker FROM tasks WHERE id=?", (d["task"],)).fetchone()[0]
+    ct.require(all(x["owner"] == d["actor"] == worker for x in manifest), "담당 비서가 자기 작업의 목록만 물을 수 있습니다.")
+    ct.require(d["choice"] == CARD_OPTIONS[0] and d["gone_at"] is None, "사용자가 이 목록을 정리하기로 고르지 않았습니다.")
+    e = db.execute("""SELECT e.* FROM events e CROSS JOIN review_epoch v WHERE e.ref=? AND e.actor=? AND e.action='결정' AND e.id>v.through_event
+                      AND json_extract(e.data,'$.decision')=? AND json_extract(e.data,'$.choice')=?""",
+                   (f"T-{d['task']}", USER, f"D-{d['id']}", d["choice"])).fetchone()
+    ct.require(e, "화면에서 고른 승인 기록이 필요합니다.")
+    prefix = d["title"] + ": "
+    ct.require(not db.execute("SELECT 1 FROM events WHERE actor=? AND action='결정' AND id>? AND substr(json_extract(data,'$.text'),1,?)=?",
+                              (USER, e["id"], len(prefix), prefix)).fetchone(), "이 승인 뒤에 같은 목록의 카드에서 다시 골랐습니다.")
+    through = json.loads(e["data"])["messages_through"]
+    ct.require(not db.execute("SELECT 1 FROM messages WHERE sender=? AND about=? AND id>?", (USER, f"D-{d['id']}", through)).fetchone(),
+               "승인한 뒤에 사용자가 그 결정에 말했습니다. 새 승인 카드가 필요합니다.")
+    for task in sorted({int(x["task"][2:]) for x in manifest} | {d["task"]}):
+        ct.require(not db.execute(f"""SELECT 1 FROM review_inputs WHERE task=? AND message>? AND route IN ({','.join('?' * len(ABOUT))})""",
+                                  (task, through, *ABOUT)).fetchone(), "승인 뒤에 대상 작업이나 승인 카드의 작업에 대한 사용자의 말이 있습니다. 새 승인 카드가 필요합니다.")
+    return card, d, e
+
+
+def apply_once(store, manifest, decision):
+    """Manual only. The actor is system. No release event and no changes to the original evidence.
+    A batch is added once and whole. Asking for the same list by the same decision again returns its receipt and writes nothing."""
+    number(decision, "D")
     with closing(store._connect()) as db:
+        cut_over(db)
+        db.executescript(rv.SCHEMA)  # the tables of batches, where no newer server has run yet
         db.execute("BEGIN IMMEDIATE")
         cut_over(db)
-        if db.execute("SELECT 1 FROM review_cleanup").fetchone():
-            raise Refused("이미 이행했습니다.")
+        ct.require(type(manifest) is list and manifest and all(type(x) is dict and type(x.get("basis")) is str for x in manifest),
+                   "목록을 확인해 주세요.")
+        manifest_hash = rv.digest(canonical(manifest))
+        done = db.execute("SELECT receipt FROM review_batches WHERE manifest_hash=?", (manifest_hash,)).fetchone()
+        if done:
+            done = json.loads(done[0])
+            ct.require(done["decision"] == f"D-{number(decision, 'D')}" and canonical(done["manifest"]) == canonical(manifest),
+                       "이미 다른 승인으로 이행한 목록입니다.")
+            return done
+        ct.require(not rv.retired(db) & {x["basis"] for x in manifest}, "이미 이행한 항목이 들어 있습니다.")
         check(db, manifest)
-        m = db.execute("""SELECT m.* FROM messages m JOIN said s ON s.message=m.id CROSS JOIN review_epoch v
-                          WHERE m.id=? AND m.id>v.through_message AND m.sender=? AND m.task IS NULL
-                          AND m.contact IS NULL AND m.about IS NULL
-                          AND NOT EXISTS(SELECT 1 FROM reply_edges WHERE message=m.id)
-                          AND NOT EXISTS(SELECT 1 FROM asked WHERE message=m.id)""", (approval, USER)).fetchone()
-        ct.require(m and m["text"] == approval_command(manifest)
-                   and not db.execute("SELECT 1 FROM messages WHERE sender=? AND id>?", (USER, approval)).fetchone(),
-                   "정확한 목록에 대한 사용자의 최신 직접 승인 원문이 필요합니다.")
-        receipt = dict(manifest=manifest, chat=f"H-{m['chat']}", message=approval, hash=rv.digest(m["text"]), at=m["at"])
-        db.execute("INSERT INTO review_cleanup VALUES(2,'system',?,?,?)", (int(store.clock()), approval, canonical(receipt)))
+        card, d, e = authorized(db, manifest, decision)
+        receipt = dict(manifest=manifest, decision=f"D-{d['id']}", task=f"T-{d['task']}", event=e["id"], choice=d["choice"],
+                       messages_through=json.loads(e["data"])["messages_through"], hash=rv.digest(canonical(card)), at=d["decided_at"])
+        batch = db.execute("INSERT INTO review_batches(actor,at,decided,manifest_hash,receipt) VALUES('system',?,?,?,?)",
+                           (int(store.clock()), e["id"], manifest_hash, canonical(receipt))).lastrowid
+        db.executemany("INSERT INTO review_retired VALUES(?,?)", [(x["basis"], batch) for x in manifest])
         db.commit()
         return receipt

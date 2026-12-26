@@ -3859,7 +3859,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             if set(about + maybe) - despite:
                 raise Refused("비서가 아직 답하지 않은 말이 있어 정하지 않았습니다. 바로 정하려면 새 화면에서 다시 골라 주세요.")
             db.execute("UPDATE decisions SET choice=?,decided_at=? WHERE id=?", (choice, now, number(d["id"], "D")))
-            self.s._log(db, now, USER, f"T-{t['id']}", "결정", t["turn"], choice=choice, messages_through=message_boundary(db), text=f"{d['title']}: {choice}")
+            self.s._log(db, now, USER, f"T-{t['id']}", "결정", t["turn"], decision=d["id"], choice=choice, messages_through=message_boundary(db), text=f"{d['title']}: {choice}")
             self._post(db, now, self._place(db, t), USER, DECIDED.format(d["title"], choice), t["id"])
             return {}
         return self._run(work)
