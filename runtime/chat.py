@@ -3532,6 +3532,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     word.update(self._reply_view(db, m, c["who"], visible=()))
                 return word
             on, staged = self._files_shown(db, now, c["id"])
+            context_counts, context_rows = look_back.settled(db, c['id'])
             return {"now": stamp(now), "chat": self._place_of(db, c) | {"read": c["read"]}, "moves": self._moves(db, c["id"]), "questions": open_questions,
                     "start": origin(start) if start else None,
                     "first": origin(first) if first and not (start and start["id"] == first["id"]) else None,  # where it started before it was moved
@@ -3544,7 +3545,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "standing": self._standing_list(db, chat=c["id"], active_only=False),
                     "cards": self._cards_view(db, c["id"]),  # what waits for the user here; new words name which of them they end
                     "messages": self._messages_view(db, now, c, rows, on),
-                    "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
+                    "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()},
+                    "context": {"counts": context_counts, "recent": [row[2] for row in context_rows[:3]]}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
 
         return self._run(work)
 

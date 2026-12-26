@@ -1,6 +1,7 @@
 """The user's web page: the login, the 갈피 screens (ui/) with the calls they make, and the read-only record pages."""
 
 from contextvars import ContextVar
+import asyncio
 from datetime import datetime
 import gzip
 import hashlib
@@ -27,6 +28,7 @@ from changes import Busy, Changes
 from files import THUMB
 import images
 import latency
+import look_back
 from store import KST, LOOK, USER, Refused
 from version_info import VersionMetadataError, VersionRegistry
 
@@ -560,6 +562,7 @@ class Web:
         self.looks = looks  # looks.py: what the owner set on the screen
         self.version = version if version is not None else VersionRegistry.from_launch(environ={}, clock=clock)
         self.chats, self.wrote = chats, wrote
+        self.history_turn = asyncio.Semaphore(1)  # can later share the read-load turn queue
         self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
@@ -798,6 +801,7 @@ class Web:
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
+            ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
             ("GET", "tasks", 2): lambda: c.task(what[1]),
             ("POST", "say", 2): lambda: c.say(what[1], text("text"), text("task"), data.get("reply_to"), data.get("files"), naming=data.get("naming"), cards=data.get("cards"), once=data.get("once")),
             ("GET", "sent", 2): lambda: c.sent(what[1]),
@@ -842,7 +846,19 @@ class Web:
         mark = self.changes.version() if request.method == "GET" and what[0] in ("state", "chats", "tasks") else None
         try:
             latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
-            out = await run_in_threadpool(latency.queued(call))
+            if request.method == 'GET' and what[0] == 'look_back':
+                try:
+                    await asyncio.wait_for(self.history_turn.acquire(), timeout=0.75)
+                except TimeoutError:
+                    return JSONResponse({'message': '조회가 밀려 있습니다. 잠시 뒤 다시 시도해 주세요.'}, 503, HEADERS | {'Retry-After': '1'})
+                try:
+                    if not self._logged_in(request):
+                        return say({'message': '다시 로그인해 주세요.'}, 401)
+                    out = await run_in_threadpool(latency.queued(call))
+                finally:
+                    self.history_turn.release()
+            else:
+                out = await run_in_threadpool(latency.queued(call))
         except Refused as e:
             return say({"message": str(e)} | ({"left": e.left} if e.left else {}), 409 if request.method == "POST" else 404)
         except VersionMetadataError as e:

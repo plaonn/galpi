@@ -2255,6 +2255,7 @@ function chatScreen(data, route) {
     strip(data),
     !grouped(data) && stepsBox(data),
     standingBox(data),
+    contextBox(data),
     h("div", { class: "scroll" },
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
@@ -2380,6 +2381,51 @@ function stepsBox(data) {
   return h("details", { class: "steps", id: "steps", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
     h("summary", {}, h("b", {}, "걸음"), h("span", { class: "steps-count" }, stepCounts(data)), now && h("span", { class: "steps-now" }, h("span", { class: "label" }, "지금"), " ", now.text)),
     h("div", { class: "steps-list", tabIndex: 0 }, stepList(data)));
+}
+
+// These pages exist only while this screen is open. A new chat response
+// invalidates them even when the count happens to stay the same.
+const contextPages = new Map();
+function contextBox(data) {
+  const summary = data.context, id = data.chat.id;
+  if (!summary || !summary.counts) return null; // older server
+  const n = summary.counts;
+  if (!n.decisions && !n.answers && !n.ended_tasks) { contextPages.delete(id); return null; }
+  let cache = contextPages.get(id);
+  if (!cache || cache.data !== data) {
+    cache = { data, items: [], cursor: null, loaded: false, busy: false, error: false };
+    contextPages.set(id, cache);
+    opened.delete(`context/${id}`);
+  }
+  const body = h('div', { class: 'steps-list' });
+  const show = () => {
+    body.replaceChildren(h('p', { class: 'dim' }, '이 갈래에서 정한 기록만 보여요.'),
+      cache.items.map((item) => h('div', { class: 'item' },
+        h('p', {}, `${item.title} → ${item.value}${item.cut ? '…' : ''}`),
+        h('p', { class: 'dim' }, `${item.source} · ${item.at || '시각 모름'} · 그 뒤 내 말 ${item.user_words_since.count}${item.user_words_since.at_least ? ' 이상' : ''}`),
+        item.permission_question && h('p', { class: 'dim' }, '그때 그 일에 대한 답'),
+        item.message && h('a', { href: chatHash(id, item.message), onclick: (e) => { e.preventDefault(); leadTo({ chat: id, message: item.message }); } }, '원문 보기'))),
+      cache.busy && h('p', { role: 'status' }, '불러오는 중…'),
+      cache.error && button('다시 시도', () => load(cache.loaded ? cache.cursor : null)),
+      cache.loaded && cache.cursor && !cache.error && !cache.busy && button('더 보기', () => load(cache.cursor)));
+  };
+  const load = async (cursor) => {
+    if (cache.busy) return;
+    cache.busy = true; cache.error = false; show();
+    try {
+      const page = await api(`look_back/${id}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+      if (contextPages.get(id) !== cache || current !== data || route().id !== id || !body.isConnected) return;
+      cache.items.push(...page.items); cache.cursor = page.cursor || null; cache.loaded = true;
+    } catch (err) {
+      if (contextPages.get(id) === cache && current === data && route().id === id) cache.error = true;
+    } finally { cache.busy = false; if (body.isConnected && contextPages.get(id) === cache) show(); }
+  };
+  show();
+  const recent = summary.recent?.[0];
+  return h('details', { class: 'steps', open: opened.has(`context/${id}`), ontoggle: (e) => {
+    if (e.currentTarget.open) { opened.add(`context/${id}`); if (!cache.loaded && !cache.busy && !cache.error) load(null); }
+    else opened.delete(`context/${id}`);
+  } }, h('summary', {}, h('b', {}, '맥락'), h('span', { class: 'steps-count' }, `정한 것 ${n.decisions} · 답한 질문 ${n.answers} · 끝난 작업 ${n.ended_tasks}${recent ? ` · 최근: ${recent.title} → ${recent.value}${recent.cut ? '…' : ''}` : ''}`)), body);
 }
 
 /* ---------- one task ---------- */
