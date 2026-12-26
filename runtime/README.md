@@ -45,6 +45,8 @@ The first command exercises the actual server subprocess, MCP initialization and
 
 ## Linux CI matrix
 
+Pull requests run this matrix through [the workflow](../.github/workflows/regression.yml) and [its test image](../.github/ci/Dockerfile). The `regression` check passes only when every job does. The steps below describe the same setup for another runner.
+
 1. Pin the reviewed Git commit, runner image digest, Python 3.13.14, age 1.4.0, OpenSSL and Korean fonts. Use Linux x86-64. Install with `python -m pip install --only-binary=:all: --require-hashes -r runtime/requirements-linux.lock`. Set `PLAYWRIGHT_BROWSERS_PATH` to a dedicated absolute directory in the image, then run `python -m playwright install --with-deps chromium webkit` during the build. The pinned Playwright package selects the browser revisions.
 2. Run tests as an unprivileged user in disposable containers with only loopback networking, `CI=true`, no credentials or user state, a read-only source tree and writable temporary storage. Keep the same browser path. Run `python scripts/check.py plan` before fan-out.
 3. Run `python scripts/check.py JOB` once per row or listed shard. Bound concurrency on the runner. Fail on import errors, empty shards, skipped tests or test failures. Preserve the existing prototype job if already present.
