@@ -49,6 +49,7 @@ from itertools import islice
 import json
 import re
 
+import look_back
 import contracts as ct
 import review as rv
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
@@ -1083,7 +1084,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 if me == c["who"] == m["sender"] and (received := ct.receipt(db, m["id"])):
                     v["receipt"] = {"event": received["event"], "contract": received["contract"]}
                 if me in (None, c["who"]):
-                    v.update(self._reply_view(db, m, c["who"], visible=visible if m["sender"] == USER and m["handled_at"] is None else None))
+                    waiting_word = m["sender"] == USER and m["handled_at"] is None
+                    v.update(self._reply_view(db, m, c["who"], visible=visible if waiting_word else None, whole=waiting_word))
+                    if waiting_word and "chain" in v:
+                        v["chain"]["next"] = f"이 대화의 앞선 답장은 look_back(chat=…, message={m['id']})으로 찾아보세요."
                 if me == c["who"] and m["sender"] == USER:
                     v.update(self._registered_from(db, m))
                 return v
@@ -1119,6 +1123,13 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             rest = self._resting(db, c["id"], {m["id"] for m in waiting})
             if me == c["who"] and not before:
                 out |= self._ended_here(db, me, c["id"]) | self._can_go_on(db, me, c["id"], waiting)
+                if recent:
+                    missing = db.execute("SELECT COUNT(*) n, SUM(sender=?) users, MIN(at) first FROM messages WHERE chat=? AND id<? AND NOT (sender=? AND handled_at IS NULL)",
+                                         (USER, c["id"], recent[-1]["id"], USER)).fetchone()
+                    if missing['n']:
+                        counts, _ = look_back.settled(db, c['id'])
+                        out['earlier'] = {'messages': missing['n'], 'from_user': missing['users'], 'first_at': stamp(missing['first']), 'settled': counts,
+                                          'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 것이 없었던 것은 아닙니다.'}
             return out | ({"tasks": tasks} if tasks else {}) | ({"talked_about": rest | {"next": TALKED}} if rest else {}) | ({"asked_back": ASKED_BACK} if any(m["about"] for m in waiting) else {}) | {"waiting": [view(m) for m in waiting], "recent": [view(m) for m in reversed(recent)]}
 
         return self._run(work)
