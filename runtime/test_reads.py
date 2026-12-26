@@ -238,6 +238,27 @@ class Taking(unittest.TestCase):
 
         self.go(main())
 
+    def test_the_list_is_not_kept_out_by_conversations_without_end(self):
+        async def main():
+            turns, served, others = Turns(patience=5, overdue=0.05), asyncio.Event(), 0
+
+            async def conversations():
+                nonlocal others
+                while not served.is_set():
+                    async with turns.turn(0):
+                        others += 1
+                        await asyncio.sleep(0.005)
+
+            async def the_list():
+                async with turns.turn(2):
+                    served.set()
+
+            await asyncio.gather(conversations(), conversations(), the_list())
+            self.assertGreater(others, 5)  # they did go first until then
+            self.assertEqual((turns.running, turns.line), (0, {}))
+
+        self.go(main())
+
     def test_none_waits_for_ever_and_nobody_joins_a_full_line(self):
         async def main():
             turns, hold = Turns(patience=0.05, waiting=1), asyncio.Event()
