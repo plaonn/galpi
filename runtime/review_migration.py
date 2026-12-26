@@ -271,6 +271,8 @@ def authorized(db, manifest, decision):
                       AND json_extract(e.data,'$.decision')=? AND json_extract(e.data,'$.choice')=?""",
                    (f"T-{d['task']}", USER, f"D-{d['id']}", d["choice"])).fetchone()
     ct.require(e, "화면에서 고른 승인 기록이 필요합니다.")
+    # On a card that says what its buttons do, the press says it too. Older code takes the choice without showing that, and it approves nothing.
+    ct.require(not said or said[0] is None or json.loads(e["data"]).get("effect") == "grant", "허용 표시를 보고 고른 기록이 아닙니다. 새 승인 카드가 필요합니다.")
     prefix = d["title"] + ": "
     ct.require(not db.execute("SELECT 1 FROM events WHERE actor=? AND action='결정' AND id>? AND substr(json_extract(data,'$.text'),1,?)=?",
                               (USER, e["id"], len(prefix), prefix)).fetchone(), "이 승인 뒤에 같은 목록의 카드에서 다시 골랐습니다.")

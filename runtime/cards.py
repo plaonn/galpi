@@ -190,7 +190,7 @@ class Cards:
                     out.append((f"D-{d['id']}", d["title"], False, before, effect))
             elif d["gone_at"] or before or left_open(f"D-{d['id']}"):
                 out.append((f"D-{d['id']}", d["title"], bool(d["gone_at"]), before, None))
-        for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' ORDER BY id", (name,)).fetchall():
+        for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' ORDER BY id", (name,)).fetchall():
             before = ended_after(db, name, q["at"], f"C-{q['id']}", t["turn"])
             answered = q["status"] == "answered" and self.s._answerer(db, q) == USER
             effect = self.s._effect(db, q) if answered else None
@@ -220,12 +220,13 @@ class Cards:
         waiting = []
         for x in [t, *self._descendants(db, t)]:
             waiting += [d["id"] for d in self._decisions(db, x["id"]) if d["status"] in WAITS and d["permission"]]
-            waiting += [f"C-{q['id']}" for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' AND status='open' ORDER BY id", (f"T-{x['id']}",))
+            waiting += [f"C-{q['id']}" for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' AND status='open' ORDER BY id", (f"T-{x['id']}",))
                         if not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
         return waiting
 
-    def _settled_first(self, db, t, hard=False):
-        left = self._unresolved(db, t, hard) + self._unresolved_below(db, t)
+    def _settled_first(self, db, t, hard=False, permissions=False):
+        """permissions: only what was said to be a permission."""
+        left = [x for x in self._unresolved(db, t, hard) + self._unresolved_below(db, t) if not permissions or x["kind"] == "permission"]
         if left:
             denied = [x for x in left if x["status"] == "denied"]
             raise Refused(UNSETTLED.format("허용하지 않은" if len(denied) == len(left) else "답하지 않은",

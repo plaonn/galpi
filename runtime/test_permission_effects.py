@@ -424,6 +424,62 @@ class OlderRecords(Permissions):
         self.passes(t)
 
 
+class NumbersAsTyped(Permissions):
+    """Older code stored the number of the work the way the assistant typed it. T-02 is T-2 wherever it is looked up."""
+
+    def typed(self, q):
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE contacts SET ref=replace(ref,'T-','T-0') WHERE id=?", (int(q[2:]),))
+            db.commit()
+        return q
+
+    def own(self, title):
+        return self.s.create_task("elm", title, "목적", "끝", "elm", next_check=self.at(100))["task"]["id"]
+
+    def done(self, t):
+        self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+
+    def test_a_refusal_holds_and_is_recorded_as_not_done(self):
+        t = self.own("번호 표기")
+        q = self.typed(self.question(t))
+        with self.assertRaisesRegex(Refused, f"권한 카드.*{q}"):
+            self.done(t)
+        self.c.answer(q, effect="deny")
+        self.settle_words()
+        self.assertEqual(self.c.task(t)["unresolved"], [{"id": q, "title": "공개 여부", "kind": "permission", "status": "denied"}])
+        self.assertEqual((self.s.get(q)["ref"], self.data(t, "사용자의 답")[-1]["contact"]), (t, q))
+        with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):
+            self.done(t)
+        self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
+        self.done(t)
+
+    def test_a_refusal_holds_a_report_to_the_user(self):
+        t = self.work()
+        q = self.typed(self.question(t))
+        self.c.answer(q, effect="deny")
+        self.settle_words()
+        self.held(t, q)
+
+    def test_it_can_be_asked_anew_in_its_place(self):
+        t = self.work()
+        for n, named in enumerate((True, False)):
+            with self.subTest(named=named):
+                old = self.typed(self.question(t, f"교체 {n}"))
+                self.c.withdraw_request("elm", old, "조건이 바뀜")
+                new = self.c.contact("elm", "question", f"교체 {n}", "바뀐 조건으로 지워도 될까요?", t, asks="permission",
+                                     **({"replaces": old} if named else {}))["contact"]
+                self.assertEqual(self.c.task(t).get("unresolved", []), [])
+                self.c.answer(new, effect="grant")
+
+    def test_it_cannot_be_granted_once_the_work_has_ended(self):
+        t = self.work()
+        q = self.typed(self.question(t))
+        self.c.act(t, 1, "stop")
+        with self.assertRaisesRegex(Refused, "이미 끝난 일"):
+            self.c.answer(q, effect="grant")
+        self.assertEqual(self.data(q, "답"), [])
+
+
 class Finishing(Permissions):
     """Work between assistants is never shown to the user as a result, so a permission card still to be pressed has to hold its end."""
 
@@ -505,6 +561,31 @@ class Finishing(Permissions):
         self.assertEqual(self.s.get(t)["state"], "open")
         self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
         self.c.done("lark", t, 2, "accepted", "받음")
+
+    def test_an_ended_card_that_is_no_permission_does_not_keep_work_from_being_accepted(self):
+        for kind in ("question", "decision"):
+            with self.subTest(kind):
+                t = self.s.create_task("lark", f"검수 {kind}", "목적", "끝", "elm", True, next_check=self.at(100))["task"]["id"]
+                self.s.ack("elm", t, 1, self.at(100))
+                self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+                if kind == "question":
+                    self.c.contact("elm", "question", f"시각 {kind}", "언제?", t, asks="answer")
+                else:
+                    self.decision(t, None, ["가", "나"], "색", "choice")
+                self.words()
+                self.settle_words()
+                self.assertEqual([x["status"] for x in self.c.task(t)["unresolved"]], ["expired"])
+                self.c.done("lark", t, 2, "accepted", "받음")
+
+    def test_an_ended_permission_card_keeps_work_from_being_accepted(self):
+        t = self.s.create_task("lark", "검수 권한", "목적", "끝", "elm", True, next_check=self.at(100))["task"]["id"]
+        self.s.ack("elm", t, 1, self.at(100))
+        self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+        q = self.question(t)
+        self.words()
+        self.settle_words()
+        with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):
+            self.c.done("lark", t, 2, "accepted", "받음")
 
     def test_a_card_two_levels_below_a_closed_task_holds_every_way_of_ending(self):
         ways = {"report": lambda t: self.tell(t),
@@ -639,6 +720,22 @@ class Screens(Permissions):
         there = {"chat": self.home["lark"], "message": said}
         self.assertEqual(shown()["elsewhere"], there)
         self.assertEqual(next(i for i in self.c.state()["mine"] if i["kind"] == "question")["question"]["elsewhere"], there)
+
+    def test_new_words_of_the_work_are_not_lost_when_it_comes_back(self):
+        t = self.work()
+        q = self.question(t)
+        shown = lambda: next(x for x in self.c.show(self.h)["questions"] if x["id"] == q)
+        seen = shown()["upto"]
+        self.s.reassign("elm", t, "lark", "넘김", "요약")
+        self.c.contact("lark", "notice", "범위", "운영 자료도 포함돼요", t)
+        said = self.c.show(self.home["lark"])["messages"][-1]["id"]
+        self.s.reassign("lark", t, "elm", "돌려줌", "요약")
+        self.assertEqual(shown()["elsewhere"], {"chat": self.home["lark"], "message": said})
+        with self.assertRaisesRegex(Refused, "그 사이"):
+            self.c.answer(q, effect="grant", seen=seen)
+        self.assertEqual(self.status(q), "open")
+        self.c.answer(q, effect="grant", seen=shown()["upto"])
+        self.assertEqual(self.s.get(q)["effect"], "grant")
 
 
 class AfterARollback(Permissions):

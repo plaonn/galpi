@@ -807,6 +807,18 @@ class Snapshot(CardCase):
         with self.assertRaisesRegex(Refused, "승인 카드"):
             migration.apply_once(self.s, manifest, asked)
 
+    def test_a_press_that_older_code_took_without_showing_the_effect_is_no_approval(self):
+        task = self.held("표")[0]
+        manifest = self.manifest()
+        approval = self.approval(manifest)
+        with closing(self.s._connect()) as db:  # as older code records a press on this card: the choice, and nothing of an effect
+            db.execute("DROP TRIGGER IF EXISTS events_no_update")
+            db.execute("UPDATE events SET data=json_remove(data,'$.effect') WHERE action='결정' AND json_extract(data,'$.decision')=?", (approval,))
+            db.commit()
+        with self.assertRaisesRegex(Refused, "허용"):
+            migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
+
     def test_only_the_exact_approval_card_is_left_out_of_what_a_list_was_made_against(self):
         task, other = self.held("표", "보고서")
         manifest = self.only(task)

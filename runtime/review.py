@@ -142,7 +142,7 @@ def _asked_about(db, message):
     row = db.execute(
         """SELECT t.id FROM messages m JOIN contacts q ON q.id=COALESCE(m.contact,
              CASE WHEN m.about LIKE 'C-%' THEN CAST(substr(m.about,3) AS INTEGER) END)
-           JOIN tasks t ON q.ref='T-'||t.id
+           JOIN tasks t ON task_ref(q.ref)='T-'||t.id
            WHERE m.id=? AND t.state='open' AND t.requester=? AND t.worker=q.actor
            AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.contact=q.id AND s.sender<>?)""",
         (message, USER, USER)).fetchone()
