@@ -134,7 +134,7 @@ async function api(path, body, signal) {
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
     if (write) { underway -= 1; if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
@@ -153,6 +153,7 @@ async function api(path, body, signal) {
   let data = {};
   try { data = JSON.parse(text); } catch { /* no words then */ }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
+  if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
   if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left });
   const tag = body === undefined && r.headers.get("ETag");
   if (tag) {
@@ -2955,21 +2956,27 @@ function loadingScreen(r) {
 let sought = null; // the message a menu leads to, until it is on the screen
 let wrote = 0, known = 0; // what the user changed here, and how much of it was done before the state in the page was asked for
 let asking = 0, askedAt = 0; // requests under way, and when the last one began
+// What the screen asks for by itself is asked once at a time, and the longer the answer takes the longer it rests: asking a slow server more often makes it
+// slower for everybody. What the user has just done or opened is asked for at once all the same.
+const PATIENT = 60_000, REST = 3; // an answer is given up after so long; and so many times as long as it took the screen then rests, up to PATIENT
+let restUntil = 0, busyUntil = 0, takeBack = null; // takeBack: stops the last thing asked
+const resting = () => Date.now() < Math.max(restUntil, busyUntil);
 let newest = null; // the last one asked: one that was overtaken is done when that is, so what follows it never sees an old state
 const refresh = (force = false) => (newest = ask(force));
 let lent = null; // the question for everything that was asked because the server told of a write, while it is on its way: { all, answered, at }
 async function ask(force, heard = false) {
   const mine = ++turn, r = route(), had = wrote;
+  const began = Date.now(), mayStop = (takeBack = new AbortController());
   asking += 1;
-  askedAt = Date.now();
+  askedAt = began;
   try {
     // a screen gone to meanwhile takes that answer rather than ask the same again, unless the user has written something since
-    const all = !heard && lent?.answered === answeredWrites && Date.now() - lent.at < EVERY ? lent.all : api("state");
+    const all = !heard && lent?.answered === answeredWrites && Date.now() - lent.at < EVERY ? lent.all : api("state", undefined, mayStop.signal);
     if (heard) {
       lent = { all, answered: answeredWrites, at: Date.now() };
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
-    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(`chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`) : r.screen === "task" ? api(`tasks/${r.id}`) : null]);
+    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(`chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`, undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null]);
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
@@ -3000,7 +3007,15 @@ async function ask(force, heard = false) {
     main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#now" }, "지금으로")));
   } finally {
     asking -= 1;
+    restUntil = Date.now() + Math.min(PATIENT, REST * (Date.now() - began));
   }
+}
+
+/** The last thing asked is given up for a new question, so that two of them are never on their way. */
+function askInstead() {
+  const old = takeBack;
+  refresh();
+  old?.abort();
 }
 
 /** Someone may be about to answer in the conversation on the screen. After an hour without an answer it is no longer about seconds. */
@@ -3040,7 +3055,7 @@ function allowed() {
 /** Told of something newer than what is on the screen: it is asked for, unless it may be on its way. Looked at again twice a second. */
 function heed() {
   if (!shownAt || latest === shownAt || document.visibilityState !== "visible") return;
-  if (asking || (underway && Date.now() - wroteAt < SOON)) return;
+  if (asking || resting() || (underway && Date.now() - wroteAt < SOON)) return;
   // a server started anew: the screen catches up at once, which is not the news that is spaced out
   if ((startOf(latest) !== startOf(shownAt) && Date.now() - heardAt >= GAP) || allowed()) { heardAt = Date.now(); newest = ask(false, true); }
 }
@@ -3274,13 +3289,19 @@ addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen 
 });
 for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") { refresh(); listen(); return; }
+  if (document.visibilityState === "visible") {
+    if (asking && Date.now() - askedAt >= 2 * EVERY) askInstead(); // a phone that slept: that answer may never come
+    else if (!asking && Date.now() >= busyUntil) refresh();
+    listen();
+    return;
+  }
   question?.abort("hidden"); // a screen nobody looks at keeps no connection
   question = null;
 });
 setInterval(() => { // an answer still on its way gets time to arrive: asking again would throw it away
   if (document.visibilityState !== "visible") return;
-  if (Date.now() - askedAt >= (asking ? 2 * EVERY : hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
+  if (asking && Date.now() - askedAt >= PATIENT) askInstead();
+  else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
   if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && onScreen === route().key) draw();

@@ -638,6 +638,94 @@ class Screen(test_ui.Page):
         texts = page.locator(".messages li.message .bubble").all_inner_texts()
         self.assertEqual([t for t in texts if t.startswith("갱신")], here)
 
+    # how often a slow server is asked. The page's clock is moved by hand; what it asks is counted where it leaves the page
+
+    def timed(self, *, hears=True):
+        self.branch = self.below("H-1", "딴 갈래")
+        self.c.say("H-1", "답을 기다리는 말")  # asked for every 3 s while nothing can be heard
+        context = self.browser.new_context(viewport={"width": 1440, "height": 850})
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(15000)
+        page.clock.install()
+        if not hears:
+            page.route("**/api/wait*", lambda r: r.fulfill(status=404))
+        page.goto(self.url + "#chat/H-1")
+        self.box(page).wait_for()
+        page.clock.run_for(1500)
+        self.until(True, lambda: page.evaluate("asking === 0"))
+        held, gone = [], []
+        page.on("requestfailed", lambda r: gone.append(r.url) if r.url.endswith("/api/state") else None)
+        page.route("**/api/state", held.append)
+        return page, held, gone
+
+    def asked(self, page, held, n):
+        self.until(n, lambda: (page.wait_for_timeout(20), len(held))[1])
+
+    def test_an_answer_on_its_way_is_not_asked_for_again_and_is_given_up_after_a_minute(self):
+        page, held, gone = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        for _ in range(11):
+            page.clock.run_for(5000)
+        page.wait_for_timeout(200)
+        self.assertEqual((len(held), gone), (1, []))  # three by now before this
+        page.clock.run_for(6000)
+        self.asked(page, held, 2)
+        self.until(1, lambda: (page.wait_for_timeout(20), len(gone))[1])  # the first is taken back: never two on their way
+        held[-1].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+
+    def test_after_a_slow_answer_the_screen_rests_three_times_as_long_but_not_from_the_user(self):
+        page, held, _ = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        page.clock.run_for(4000)
+        held[0].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        page.clock.run_for(10_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)  # it would be 3 s
+        page.evaluate("(id) => { location.hash = `#chat/${id}`; }", self.branch)  # what the user opens is asked for at once
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        page.clock.run_for(11_000)
+        self.asked(page, held, 3)
+
+    def test_a_server_that_asks_to_be_left_alone_is_and_what_is_shown_stays(self):
+        page, held, _ = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        held[0].fulfill(status=503, headers={"Retry-After": "30"}, json={"message": "밀려 있습니다."})
+        self.until(True, lambda: page.evaluate("document.body.classList.contains('offline')"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+        page.clock.run_for(28_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)
+        page.clock.run_for(3000)
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.until(False, lambda: page.evaluate("document.body.classList.contains('offline')"))
+
+    def test_news_waits_for_the_rest_and_is_not_lost(self):
+        page, held, _ = self.timed()
+        self.until(True, lambda: (page.clock.run_for(500), page.evaluate("hearing"))[1])
+        self.tell("느린 때 온 말")
+        self.until(1, lambda: (page.clock.run_for(500), len(held))[1])
+        page.clock.run_for(5000)
+        held[0].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        self.tell("쉬는 동안 온 말")
+        page.clock.run_for(10_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)
+        page.clock.run_for(8000)
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.shown(page, "쉬는 동안 온 말").wait_for()
+
     def test_a_server_that_gives_no_mark_is_never_waited_on(self):
         context = self.browser.new_context()
         waits = []
