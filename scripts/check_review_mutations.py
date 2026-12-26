@@ -16,6 +16,8 @@ import review_migration as migration
 BOUNDARY = "test_review_v2.Boundary."
 TERMS = "test_review_terms."
 SNAPSHOT = "test_review_v2.Snapshot.test_snapshot_and_exact_partial_retirement_once"
+CHANGED = "test_review_v2.Snapshot.test_words_or_changes_about_a_listed_task_need_a_new_approval"
+TAKEN_BACK = "test_review_v2.Snapshot.test_taking_back_or_replacing_the_approval"
 PROBES = [
     ("pending", chat.Chats, "_report", "if rv.pending(", "if False and rv.pending(",
      BOUNDARY + "test_ambiguous_ownership_survives_assistant_selection"),
@@ -35,7 +37,16 @@ PROBES = [
     ("result", chat.Chats, "_review_terms_eval", "elif evidence is not None and", "elif False and evidence is not None and",
      TERMS + "AuditCase1To16.test_case02_result_only_release_postdates_review_after_and_blocks_fact_mutation"),
     ("snapshot", chat.Chats, "_review_terms_eval", 'holds.extend(rv.snapshots(db, t["id"]))', "pass", SNAPSHOT),
-    ("manifest", migration, "apply_once", 'm["text"] == approval_command(manifest)', "True", SNAPSHOT),
+    ("card wording", migration, "authorized", '(card["title"], card["options"], card["advice"], card["reason"])',
+     '(d["title"], json.loads(d["options"]), d["advice"], d["reason"])', "test_review_v2.Snapshot.test_an_approval_that_was_not_given_cannot_be_made_or_used_again"),
+    ("not chosen", migration, "authorized", 'd["choice"] == CARD_OPTIONS[0] and', "True and",
+     "test_review_v2.Snapshot.test_unapproved_source_and_stale_approval_stay_held"),
+    ("chosen again", migration, "authorized", '(USER, e["id"], len(prefix), prefix)', '(USER, 10**12, len(prefix), prefix)', TAKEN_BACK),
+    ("words on a listed task", migration, "authorized", "(task, through, *ABOUT)", "(-1, through, *ABOUT)", CHANGED),
+    ("changed target", migration, "target", "if e[\"action\"] not in ROUTINE and", "if False and",
+     "test_review_v2.Snapshot.test_an_event_on_a_listed_task_puts_its_list_out_of_date"),
+    ("twice", migration, "apply_once", "not rv.retired(db) &", "True or",
+     "test_review_v2.Snapshot.test_two_batches_without_a_common_item_and_none_twice"),
     ("shared reply", review, "route", "if parent and not commanded:", "if False and parent and not commanded:",
      BOUNDARY + "test_a_reply_to_the_answer_of_a_shared_request_asks_all_its_tasks"),
     ("deep reply", review, "_thread", "todo += [", "if m == start: todo += [",

@@ -27,10 +27,14 @@ CREATE INDEX IF NOT EXISTS review_snapshot_task ON review_snapshot(task);
 CREATE TABLE IF NOT EXISTS review_cleanup(
  v INTEGER PRIMARY KEY CHECK(v=2), actor TEXT NOT NULL CHECK(actor='system'), at INTEGER NOT NULL,
  approval INTEGER NOT NULL REFERENCES messages(id), receipt TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS review_batches(
+ id INTEGER PRIMARY KEY, actor TEXT NOT NULL CHECK(actor='system'), at INTEGER NOT NULL,
+ decided INTEGER NOT NULL UNIQUE REFERENCES events(id), manifest_hash TEXT NOT NULL UNIQUE, receipt TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS review_retired(basis TEXT PRIMARY KEY, batch INTEGER NOT NULL REFERENCES review_batches(id));
 """
 
 
-for table in ("review_epoch", "review_snapshot", "review_cleanup", "review_inputs"):
+for table in ("review_epoch", "review_snapshot", "review_cleanup", "review_batches", "review_retired", "review_inputs"):
     for action in ("UPDATE", "DELETE"):
         SCHEMA += f"""CREATE TRIGGER IF NOT EXISTS {table}_{action} BEFORE {action} ON {table}
                       BEGIN SELECT RAISE(ABORT, 'immutable review record'); END;
@@ -183,11 +187,22 @@ def _ask_down_the_threads(db, task, requests):
                dict(task=task, user=USER, first=min(requests)))
 
 
+def retired(db):
+    """The frozen holds that an approved cleanup has set aside: of the one receipt of the first form and of every batch."""
+    have = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('review_cleanup','review_retired')")}
+    out = set()
+    if "review_cleanup" in have:
+        for r in db.execute("SELECT receipt FROM review_cleanup"):
+            out |= {x["basis"] for x in json.loads(r[0])["manifest"]}
+    if "review_retired" in have:  # not yet there in a database no newer program has opened
+        out |= {r[0] for r in db.execute("SELECT basis FROM review_retired")}
+    return out
+
+
 def snapshots(db, task):
-    cleanup = db.execute("SELECT receipt FROM review_cleanup WHERE v=2").fetchone()
-    retired = {x["basis"] for x in json.loads(cleanup[0])["manifest"]} if cleanup else set()
+    gone = retired(db)
     for r in db.execute("SELECT * FROM review_snapshot WHERE task=? ORDER BY id", (task,)):
-        if r["basis"] in retired:
+        if r["basis"] in gone:
             continue
         e = json.loads(r["evidence"])
         src = None
