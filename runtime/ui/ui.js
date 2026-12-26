@@ -2819,7 +2819,7 @@ const PURPOSE = "지향점";
 function purposeButton(c) {
   if (current?.chat?.id !== c.id) return null;
   const now = current.purpose;
-  return h("button", { class: "lead purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, c.archived ? PURPOSE : `${PURPOSE} (선택)`),
+  return h("button", { class: "purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, c.archived ? PURPOSE : `${PURPOSE} (선택)`),
     h("small", {}, now?.text || (now?.past.length ? "지금은 비어 있어요. 지난 것을 볼 수 있어요." : "이 갈래가 무엇을 향하는지 한 줄로 적어 둘 수 있어요.")));
 }
 function purposeDialog(c) {

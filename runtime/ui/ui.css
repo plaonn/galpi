@@ -168,7 +168,7 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; } dt { color
 .history .fold > summary { padding: 8px 12px 8px 0; margin: -4px 0; }
 @media (pointer: coarse) { .fold > summary, .history .fold > summary { padding-block: 12px; } } .last { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .head p .more { padding: 0; }
-.menu { display: grid; gap: 8px; padding: 20px; } .menu > button:not(.btn), .project > button, .lead { display: grid; gap: 2px; min-height: 56px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); text-align: left; } .menu > button:not(.btn):hover, .project > button:hover, .lead:hover { background: var(--soft); } .menu small, .lead small { color: var(--dim); font-size: 13.5px; }
+.menu { display: grid; gap: 8px; padding: 20px; } .menu > button:not(.btn), .project > button, .lead, .purpose-lead { display: grid; gap: 2px; min-height: 56px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); text-align: left; } .menu > button:not(.btn):hover, .project > button:hover, .lead:hover, .purpose-lead:hover { background: var(--soft); } .menu small, .lead small, .purpose-lead small { color: var(--dim); font-size: 13.5px; }
 
 /* controls */
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); font-weight: 600; white-space: nowrap; }
