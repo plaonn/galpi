@@ -7,6 +7,7 @@ Nothing here pushes: expiry and missed checks are derived on every call. hooks.p
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import re
 import sqlite3
@@ -17,6 +18,9 @@ import latency
 import recovery
 
 USER = "user"  # takes part as a requester and reviewer; never a registered assistant
+SUCCESSION_SOURCE = "web_ui"
+SUCCESSION_ONCE = re.compile(r"[0-9a-f]{32}")
+SUCCESSION_BASIS = re.compile(r"[0-9a-f]{64}")
 KST = timezone(timedelta(hours=9))
 UNACKED_STALL = 24 * 3600  # provisional: no usage data yet
 REPLY_STALL = 3600  # provisional: what the user asked for and nobody took or answered
@@ -140,6 +144,7 @@ class Store:
         """members: callable returning the currently registered assistant names."""
         self.path, self.members, self.clock = str(path), members, clock
         self.on_reassign = None  # Chats binds placement when conversation support is present
+        self.on_succeed = None  # Chats keeps retired conversations untouched on succession
         self.changes = Changes()  # that something was committed: what a waiting screen is told
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -891,36 +896,172 @@ class Store:
 
     # succession
 
-    def succeed(self, me, retired, successor, user_quote):
-        quote = clean("사용자 발언", user_quote, limit=2000)
+    def _succession_snapshot(self, db, retired):
+        tasks = db.execute(
+            "SELECT * FROM tasks WHERE state='open' AND ? IN (requester,worker,holder) ORDER BY id",
+            (retired,),
+        ).fetchall()
+        memos = db.execute("SELECT * FROM memos WHERE owner=? ORDER BY id", (retired,)).fetchall()
+        watches = db.execute("SELECT * FROM watches WHERE requester=? ORDER BY id", (retired,)).fetchall()
+        running = db.execute(
+            "SELECT r.id AS run_id, r.watch, w.title FROM runs r JOIN watches w ON w.id=r.watch"
+            " WHERE r.owner=? AND r.ended_at IS NULL ORDER BY r.watch",
+            (retired,),
+        ).fetchall()
+        connected = retired in self.members()
+        payload = {
+            "v": 1,
+            "retired": retired,
+            "connected": connected,
+            "tasks": [[t["id"], t["title"], t["requester"], t["worker"], t["holder"], t["role"], t["turn"], t["acked_at"] is not None] for t in tasks],
+            "memos": [[m["id"], m["title"], m["owner"], m["version"]] for m in memos],
+            "watches": [[w["id"], w["title"], w["requester"]] for w in watches],
+            "running": [[r["watch"], r["run_id"], r["title"]] for r in running],
+        }
+        basis = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        return tasks, memos, watches, running, connected, basis
+
+    def succession_counts(self):
+        """Count movable items (open tasks, memos, watch requests) per assistant name, excluding USER."""
+        def work(db, now):
+            counts = {}
+
+            def add(who):
+                if who and who != USER:
+                    counts[who] = counts.get(who, 0) + 1
+
+            for t in db.execute("SELECT requester,worker,holder FROM tasks WHERE state='open'").fetchall():
+                for who in {t["requester"], t["worker"], t["holder"]}:
+                    add(who)
+            for m in db.execute("SELECT owner FROM memos").fetchall():
+                add(m["owner"])
+            for w in db.execute("SELECT requester FROM watches").fetchall():
+                add(w["requester"])
+            return counts
+
+        return self._look(work)
+
+    def succession_preview(self, retired):
+        retired = clean("넘기는 비서", retired, limit=200)
+        if retired == USER:
+            raise Refused("사용자의 일은 넘길 수 없습니다.")
 
         def work(db, now):
+            tasks, memos, watches, running, connected, basis = self._succession_snapshot(db, retired)
+            candidates = sorted(name for name in self.members() if name not in (retired, USER))
+            return {
+                "retired": retired,
+                "connected": connected,
+                "candidates": candidates,
+                "basis": basis,
+                "tasks": [
+                    {
+                        "id": f"T-{t['id']}", "title": t["title"], "turn": t["turn"],
+                        "requester": t["requester"], "worker": t["worker"], "holder": t["holder"], "role": t["role"],
+                    }
+                    for t in tasks
+                ],
+                "memos": [{"id": f"M-{m['id']}", "title": m["title"], "version": m["version"]} for m in memos],
+                "watches": [{"id": f"W-{w['id']}", "title": w["title"]} for w in watches],
+                "still_run_by_retired": [{"id": f"W-{r['watch']}", "title": r["title"]} for r in running],
+                "counts": {
+                    "tasks": len(tasks),
+                    "memos": len(memos),
+                    "watches": len(watches),
+                    "total": len(tasks) + len(memos) + len(watches),
+                    "still_run_by_retired": len(running),
+                },
+            }
+
+        return self._look(work)
+
+    def succeed(self, me, retired, successor, user_quote=None, *, basis=None, once=None, source=None):
+        if me != USER or source != SUCCESSION_SOURCE:
+            raise Refused("비서 승계는 로그인한 사용자가 갈피 화면에서 직접 실행할 때만 가능합니다.")
+        retired = clean("넘기는 비서", retired, limit=200)
+        successor = clean("받는 비서", successor, limit=200)
+        if retired == USER:
+            raise Refused("사용자의 일은 넘길 수 없습니다.")
+        if successor == USER:
+            raise Refused("사용자에게는 승계할 수 없습니다.")
+        if retired == successor:
+            raise Refused("서로 다른 비서여야 합니다.")
+        if not (isinstance(basis, str) and SUCCESSION_BASIS.fullmatch(basis)):
+            raise Refused("화면 목록 기준을 확인해 주세요. 화면을 새로 고친 뒤 다시 시도해 주세요.")
+        if not (isinstance(once, str) and SUCCESSION_ONCE.fullmatch(once)):
+            raise Refused("요청 번호를 확인해 주세요.")
+
+        def work(db, now):
+            prev = db.execute(
+                "SELECT ref,data FROM events WHERE action='승계' AND actor=? AND json_extract(data,'$.once')=? ORDER BY id",
+                (USER, once),
+            ).fetchall()
+            if prev:
+                first = json.loads(prev[0]["data"])
+                if (first.get("from") != retired or first.get("to") != successor
+                        or first.get("basis") != basis or first.get("source") != SUCCESSION_SOURCE):
+                    raise Refused("이미 다른 승계 요청에 쓴 요청 번호입니다.")
+                return {
+                    "retired": retired,
+                    "successor": successor,
+                    "moved": [r["ref"] for r in prev],
+                    "still_run_by_retired": list(first.get("still_run_by_retired") or []),
+                    "once": once,
+                    "basis": basis,
+                }
             self._member(successor)
-            if retired == USER:
-                raise Refused("사용자의 일은 넘길 수 없습니다.")
-            if retired == successor:
-                raise Refused("서로 다른 비서여야 합니다.")
+            tasks, memos, watches, running, _, current_basis = self._succession_snapshot(db, retired)
+            if current_basis != basis:
+                raise Refused("그 사이 옮길 목록이 바뀌었습니다. 목록을 다시 확인한 뒤 시도해 주세요.")
+            if not (tasks or memos or watches):
+                raise Refused("옮길 열린 작업, 메모, 추적 요청이 없습니다.")
+            still_running = [f"W-{r['watch']}" for r in running]
             moved = []
-            for t in db.execute("SELECT * FROM tasks WHERE state='open' AND ? IN (requester,worker,holder)", (retired,)).fetchall():
+            for t in tasks:
                 ref = f"T-{t['id']}"
                 db.execute(
                     "UPDATE tasks SET requester=CASE requester WHEN ? THEN ? ELSE requester END,"
                     "worker=CASE worker WHEN ? THEN ? ELSE worker END WHERE id=?",
-                    (retired, successor, retired, successor, t["id"]))
+                    (retired, successor, retired, successor, t["id"]),
+                )
                 if t["holder"] == retired:
                     self._give(db, now, t, successor, t["role"], t["next_action"])
-                self._log(db, now, me, ref, "승계", t["turn"], **{"from": retired}, to=successor, user_quote=quote)
+                self._log(
+                    db, now, USER, ref, "승계", t["turn"],
+                    **{"from": retired}, to=successor, source=SUCCESSION_SOURCE,
+                    once=once, basis=basis, still_run_by_retired=still_running,
+                )
                 moved.append(ref)
-            for m in db.execute("SELECT id FROM memos WHERE owner=?", (retired,)).fetchall():
+            for m in memos:
+                ref = f"M-{m['id']}"
                 db.execute("UPDATE memos SET owner=? WHERE id=?", (successor, m["id"]))
-                self._log(db, now, me, f"M-{m['id']}", "승계", **{"from": retired}, to=successor, user_quote=quote)
-                moved.append(f"M-{m['id']}")
-            for w in db.execute("SELECT id FROM watches WHERE requester=?", (retired,)).fetchall():
+                self._log(
+                    db, now, USER, ref, "승계",
+                    **{"from": retired}, to=successor, source=SUCCESSION_SOURCE,
+                    once=once, basis=basis, still_run_by_retired=still_running,
+                )
+                moved.append(ref)
+            for w in watches:
+                ref = f"W-{w['id']}"
                 db.execute("UPDATE watches SET requester=? WHERE id=?", (successor, w["id"]))
-                self._log(db, now, me, f"W-{w['id']}", "승계", **{"from": retired}, to=successor, user_quote=quote)
-                moved.append(f"W-{w['id']}")
-            running = [f"W-{r['watch']}" for r in db.execute("SELECT watch FROM runs WHERE owner=? AND ended_at IS NULL", (retired,))]
-            return {"moved": moved, "still_run_by_retired": running}
+                self._log(
+                    db, now, USER, ref, "승계",
+                    **{"from": retired}, to=successor, source=SUCCESSION_SOURCE,
+                    once=once, basis=basis, still_run_by_retired=still_running,
+                )
+                moved.append(ref)
+            if self.on_succeed:
+                self.on_succeed(db, now)
+            return {
+                "retired": retired,
+                "successor": successor,
+                "moved": moved,
+                "still_run_by_retired": still_running,
+                "once": once,
+                "basis": basis,
+            }
 
         return self._run(work)
 

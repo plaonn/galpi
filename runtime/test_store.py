@@ -456,7 +456,10 @@ class Succession(Case):
         self.s.start_watch("spruce", "제목", "대상", "조건", 60, self.at(5), requester="lark")
         self.names.remove("lark")
         self.assertEqual(self.s.overview()["groups"][0]["stalled"], "맡은 비서의 등록이 해제됨")
-        out = self.s.succeed("elm", "lark", "elm", "“나비서는 이제 안 써, 가비서가 받아”")
+        with self.assertRaises(Refused):
+            self.s.succeed("elm", "lark", "elm", "“나비서는 이제 안 써, 가비서가 받아”")
+        preview = self.s.succession_preview("lark")
+        out = self.s.succeed("user", "lark", "elm", basis=preview["basis"], once="a" * 32, source="web_ui")
         self.assertEqual(set(out["moved"]), {ref, "M-1", "W-1"})
         t = self.s.get(ref)
         self.assertEqual((t["requester"], t["holder"], t["role"], t["acked"], t["turn"]), ("elm", "elm", "reviewer", False, 3))

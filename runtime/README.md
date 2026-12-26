@@ -79,6 +79,12 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
+## Assistant succession
+
+Transferring an assistant's open tasks, memos and watch requests to another registered assistant is a logged-in user screen action only, reached from the assistant menu (`⋯`) when that assistant has at least one movable item (including disconnected assistants). Before confirming, the screen shows both assistants, the movable items, any watches still run by the retiring assistant (not transferred), an active-connection warning when the assistant is still registered, and that conversations and registrations stay untouched. Execution validates a server-computed snapshot `basis` and request `once` token inside one SQLite transaction, records append-only `승계` events with `actor="user"` and `source="web_ui"`, and adds no tables or columns.
+
+The MCP `succeed` tool keeps its name and arguments for older clients, is annotated read-only/idempotent, makes no state change, and refuses with instructions to use the web assistant menu. Existing `승계` events from earlier versions remain readable unchanged. Earlier server binaries (such as `375c1b8`) can open a database containing new `승계` events without schema or rendering errors, but rolling back to an earlier binary re-exposes the old MCP `succeed` write path.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

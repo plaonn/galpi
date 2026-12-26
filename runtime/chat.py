@@ -494,6 +494,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             prepare(db)
             rv.initialize(db, int(store.clock()))
         store.on_reassign = self._follow
+        store.on_succeed = self._follow_succeed
 
     def _run(self, work, told=None):
         def ready(db, now):
@@ -515,6 +516,14 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 db.execute("UPDATE chats SET who=?,parent=? WHERE id=?", (t["worker"], base["id"], t["chat"]))
             else:
                 self._set_chat(db, t["id"], base and base["id"])
+
+    def _follow_succeed(self, db, now):
+        """Succession never transfers a retired assistant's conversations; moved tasks attach to the successor's base chat."""
+        for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
+            db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
+        for t in db.execute("SELECT t.*,c.who FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker").fetchall():
+            base = db.execute("SELECT id FROM chats WHERE base AND who=?", (t["worker"],)).fetchone()
+            self._set_chat(db, t["id"], base and base["id"])
 
     def _goes(self, db, t):
         """The one case in which a conversation goes along: a branch of nothing but this task, with nothing said in it before and nothing below it.
