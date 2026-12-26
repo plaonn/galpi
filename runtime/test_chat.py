@@ -3230,6 +3230,13 @@ class Kept(ChatCase):
         self.assertEqual([q["id"] for q in shown["questions"]], ["C-2"])
         self.assertEqual([q["id"] for q in shown["withdrawn_questions"]], ["C-3"])
 
+    def test_a_question_that_was_not_delivered_is_not_a_completed_card_with_an_answer(self):
+        self.c.contact("elm", "question", "색", "무슨 색?")
+        self.s.record_answer("elm", "C-1", not_delivered=True)
+        shown = self.c.show(self.home["elm"])
+        self.assertEqual(shown["completed_questions"], [])
+        self.assertIsNone(self.s.get("C-1")["answer"])
+
     def test_a_question_of_ended_work_is_over_and_a_later_one_is_not(self):
         t = self.take()["id"]
         self.c.contact("elm", "question", "색", "무슨 색?", ref=t)
