@@ -339,18 +339,60 @@ async function upload(id, file) {
   return data;
 }
 const THUMB_SIDE = 400, THUMB_BYTES = 64 * 1024; // the server holds to these too
-/** A small picture of what was just uploaded, made here so that the conversation need not fetch the original. Without one there is a button. */
-async function makeThumbnail(id, file) {
+const THUMB_STEPS = [[THUMB_SIDE, 0.7], [THUMB_SIDE, 0.5], [320, 0.5], [240, 0.45], [180, 0.4]];
+async function decodeImage(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    } catch { /* fall through to Image element */ }
+  }
+  const url = URL.createObjectURL(file);
   try {
-    const whole = await createImageBitmap(file), fit = Math.min(1, THUMB_SIDE / Math.max(whole.width, whole.height));
-    const canvas = h("canvas", { width: Math.max(1, Math.round(whole.width * fit)), height: Math.max(1, Math.round(whole.height * fit)) }), paint = canvas.getContext("2d");
-    paint.fillStyle = "#fff"; // what was see-through
-    paint.fillRect(0, 0, canvas.width, canvas.height);
-    paint.drawImage(whole, 0, 0, canvas.width, canvas.height);
-    whole.close();
-    const small = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.7));
-    if (small && small.size <= THUMB_BYTES) await fetch(`/api/thumb/${id}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: small });
-  } catch { /* the button, then */ }
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode failed"));
+      el.src = url;
+    });
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+/** A small picture of what was just uploaded, made here so that the conversation need not fetch the original. Without one there is a fallback card. */
+async function makeThumbnail(id, file) {
+  let decoded = null;
+  try {
+    decoded = await decodeImage(file);
+    if (!decoded.width || !decoded.height) return false;
+    const canvas = h("canvas"), paint = canvas.getContext("2d");
+    if (!paint) return false;
+    let small = null, lastSide = 0;
+    for (const [limit, quality] of THUMB_STEPS) {
+      const fit = Math.min(1, limit / Math.max(decoded.width, decoded.height));
+      const width = Math.max(1, Math.round(decoded.width * fit)), height = Math.max(1, Math.round(decoded.height * fit));
+      if (limit !== lastSide) {
+        canvas.width = width;
+        canvas.height = height;
+        paint.fillStyle = "#fff"; // what was see-through
+        paint.fillRect(0, 0, width, height);
+        paint.drawImage(decoded.source, 0, 0, width, height);
+        lastSide = limit;
+      }
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+      if (blob && blob.size > 0 && blob.size <= THUMB_BYTES) { small = blob; break; }
+    }
+    if (!small) return false;
+    const r = await fetch(`/api/thumb/${id}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: small });
+    if (r.status === 401) { toLogin(); return false; }
+    return r.ok;
+  } catch {
+    return false;
+  } finally {
+    decoded?.close();
+  }
 }
 /** One after another, each shown as on its way until the screen has it as waiting to be sent. */
 async function addFiles(id, files) {
@@ -372,37 +414,98 @@ async function addFiles(id, files) {
     draw(true);
   }
 }
+/** Safe file-type badge and inline SVG glyph: no external assets, and non-still images stay icon cards. */
+function fileBadge(name, picture = false) {
+  const ext = (String(name || "").match(/\.([A-Za-z0-9]{1,8})$/)?.[1] || "").toLowerCase();
+  if (picture || ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "avif", "bmp", "ico"].includes(ext)) return { kind: "image", label: (ext || "IMG").toUpperCase() };
+  if (ext === "pdf") return { kind: "pdf", label: "PDF" };
+  if (["txt", "md", "markdown", "log", "csv", "tsv", "rtf", "doc", "docx"].includes(ext)) return { kind: "doc", label: ext === "markdown" ? "MD" : ext.toUpperCase() };
+  if (["json", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "xml", "yml", "yaml", "sql", "sh", "toml", "ini", "c", "h", "cpp", "go", "rs", "java"].includes(ext)) return { kind: "code", label: ext.toUpperCase() };
+  if (["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].includes(ext)) return { kind: "archive", label: ext.toUpperCase() };
+  return { kind: "other", label: ext ? ext.slice(0, 4).toUpperCase() : "FILE" };
+}
+function fileGlyph(kind) {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 24 24", width: 20, height: 20, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  if (kind === "image") {
+    svg.append(make("rect", { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }), make("circle", { cx: 9, cy: 9.5, r: 1.5 }), make("path", { d: "M21 16l-5-5-7 7" }));
+  } else if (kind === "code") {
+    svg.append(make("path", { d: "M8 8l-4 4 4 4" }), make("path", { d: "M16 8l4 4-4 4" }), make("path", { d: "M13.5 5.5l-3 13" }));
+  } else if (kind === "archive") {
+    svg.append(make("rect", { x: 3, y: 5, width: 18, height: 14, rx: 2 }), make("path", { d: "M3 9.5h18" }), make("path", { d: "M10 13.5h4" }));
+  } else if (kind === "doc" || kind === "pdf") {
+    svg.append(make("path", { d: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" }), make("path", { d: "M14 3v5h5" }), make("path", { d: "M8.5 13h7" }), make("path", { d: "M8.5 16.5h5" }));
+  } else {
+    svg.append(make("path", { d: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" }), make("path", { d: "M14 3v5h5" }));
+  }
+  return svg;
+}
+const fileIcon = (name, picture = false) => {
+  const { kind, label } = fileBadge(name, picture);
+  return h("span", { class: `file-icon kind-${kind}`, "aria-hidden": "true" }, fileGlyph(kind), h("span", { class: "file-ext" }, label));
+};
+const thumbFallback = () => h("span", { class: "thumb-fallback" }, fileGlyph("image"), h("span", {}, "미리보기"));
 /** What waits beside the box to be sent, and who will be able to read it. */
 function tray(c, staged, coming) {
   if (!staged.length && !coming.length) return null;
+  const stagedItem = (f) => {
+    const warn = (f.for !== c.who || f.changed) && h("p", { class: "file-warn warn" }, "담당 비서나 그 연결이 바뀌었어요. 빼고 다시 올려 주세요");
+    const dropBtn = h("button", { type: "button", class: "tray-remove", "aria-label": `‘${f.name}’ 빼기`, onclick: (e) => send(e.currentTarget, () => api(`unstage/${f.id}`, {}), () => forget(f.id)) }, "×");
+    if (f.picture) {
+      const box = f.thumb ? h("span", { class: "still tray-still", "data-thumb": f.id, "data-name": f.name }) : h("span", { class: "still tray-still is-fallback" }, thumbFallback());
+      return h("li", { class: `file-card is-image tray-card ${f.thumb ? "" : "is-fallback"}` },
+        h("div", { class: "tray-media" }, box, dropBtn),
+        h("div", { class: "file-foot" }, h("div", { class: "file-meta" }, h("span", { class: "file-name", title: f.name }, f.name), h("span", { class: "file-sub dim" }, bytes(f.size)))),
+        warn);
+    }
+    const { label } = fileBadge(f.name, false);
+    return h("li", { class: "file-card is-file tray-card" },
+      h("div", { class: "file-row" }, fileIcon(f.name, false),
+        h("div", { class: "file-meta" }, h("span", { class: "file-name", title: f.name }, f.name), h("span", { class: "file-sub dim" }, `${label} · ${bytes(f.size)}`)),
+        dropBtn),
+      warn);
+  };
   return h("div", { class: "tray" }, h("ul", { "aria-label": "보낼 파일" },
-    staged.map((f) => h("li", {}, h("span", { class: "file-name" }, f.name), h("span", { class: "dim" }, bytes(f.size)),
-      (f.for !== c.who || f.changed) && h("span", { class: "warn" }, "담당 비서나 그 연결이 바뀌었어요. 빼고 다시 올려 주세요"),
-      h("button", { type: "button", "aria-label": `‘${f.name}’ 빼기`, onclick: (e) => send(e.currentTarget, () => api(`unstage/${f.id}`, {})) }, "×"))),
-    coming.map((x) => h("li", {}, h("span", { class: "file-name" }, x.file.name), h("span", { class: "dim", role: "status" }, "올리는 중…")))),
+    staged.map(stagedItem),
+    coming.map((x) => h("li", { class: "file-card is-file tray-card is-coming" },
+      h("div", { class: "file-row" }, fileIcon(x.file.name, false),
+        h("div", { class: "file-meta" }, h("span", { class: "file-name", title: x.file.name }, x.file.name), h("span", { class: "file-sub dim", role: "status" }, "올리는 중…")))))),
     h("p", { class: "dim" }, `보내면 ${c.who}만 읽을 수 있어요. 함께 보낼 말을 적어 주세요.`));
 }
-/** A file on a message: a small picture when it is one, its name to save it by, and who may read it. Of a deleted one, only that it was.
+/** A file on a message: a compact thumbnail card when it is a safe still picture, or an icon card with name and size.
  * The original is never fetched by drawing the conversation: only when the user opens or saves it. */
 function fileItem(f) {
   if (f.deleted || f.locked) forget(f.id);
-  if (f.locked) return h("li", { class: "gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
-  if (f.deleted) return h("li", { class: "gone" }, h("span", { class: "dim" }, `삭제한 파일 · ${moment(f.deleted)}`),
+  if (f.locked) return h("li", { class: "file-card gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
+  if (f.deleted) return h("li", { class: "file-card gone" }, h("span", { class: "dim" }, `삭제한 파일 · ${moment(f.deleted)}`),
     f.unfinished && [h("span", { class: "warn" }, "삭제를 다 마치지 못했어요"),
       h("button", { type: "button", class: "link", onclick: (e) => send(e.currentTarget, () => api(`delete/${f.id}`, {}), () => toast("파일을 삭제했어요.")) }, "다시 삭제")]);
   const href = `/files/${f.id}`;
   const again = (f.again || []).filter((n) => !f.suspended?.includes(n));
-  return h("li", {}, f.picture && h("button", { type: "button", class: f.thumb ? "thumb" : "link look", "aria-label": `‘${f.name}’ 크게 보기`, onclick: () => showPicture(f) },
-    f.thumb ? h("span", { class: "still", "data-thumb": f.id, "data-name": f.name }) : "미리보기"),
-    h("a", { class: "file-name", href, download: f.name }, f.name), h("span", { class: "dim" }, bytes(f.size)),
-    h("button", { type: "button", class: "link readers", onclick: () => shareDialog(f) }, f.readers.length ? `읽는 비서: ${f.readers.join(", ")}` : "읽는 비서 없음"),
-    h("button", { type: "button", class: "link delete", "aria-label": `‘${f.name}’ 삭제`, onclick: () => deleteDialog(f) }, "삭제"),
-    again.length > 0 && h("span", { class: "warn" }, `${again.join(", ")}: 연결이 바뀌어 다시 공유해야 읽어요`),
-    f.suspended && h("span", { class: "warn" }, `${f.suspended.join(", ")}: 공유 보류 중 · 같은 등록이 다시 유효해지면 읽을 수 있어요`));
+  const menuBtn = h("button", { type: "button", class: "file-more", "data-file-menu": f.id, "aria-haspopup": "dialog", "aria-label": `‘${f.name}’ 파일 메뉴`, title: "파일 메뉴", onclick: () => fileMenu(f) }, "⋯");
+  const warns = [
+    again.length > 0 && h("p", { class: "file-warn warn" }, `${again.join(", ")}: 연결이 바뀌어 다시 공유해야 읽어요`),
+    f.suspended && h("p", { class: "file-warn warn" }, `${f.suspended.join(", ")}: 공유 보류 중 · 같은 등록이 다시 유효해지면 읽을 수 있어요`),
+  ];
+  if (f.picture) {
+    const thumb = f.thumb ? h("span", { class: "still", "data-thumb": f.id, "data-name": f.name }) : h("span", { class: "still is-fallback" }, thumbFallback());
+    return h("li", { class: `file-card is-image ${f.thumb ? "" : "is-fallback"}` },
+      h("button", { type: "button", class: "file-thumb", "aria-label": `‘${f.name}’ 크게 보기`, onclick: () => showPicture(f) }, thumb),
+      h("div", { class: "file-foot" },
+        h("div", { class: "file-meta" }, h("a", { class: "file-name", href, download: f.name, title: f.name }, f.name), h("span", { class: "file-sub dim" }, bytes(f.size))),
+        menuBtn),
+      warns);
+  }
+  const { label } = fileBadge(f.name, false);
+  return h("li", { class: "file-card is-file" },
+    h("div", { class: "file-row" }, fileIcon(f.name, false),
+      h("div", { class: "file-meta" }, h("a", { class: "file-name", href, download: f.name, title: f.name }, f.name), h("span", { class: "file-sub dim" }, `${label} · ${bytes(f.size)}`)),
+      menuBtn),
+    warns);
 }
 // A picture is fetched once and its bytes stay in this page's memory under a blob: address, so a redraw asks the server nothing. Nothing of it
 // goes to the browser's disk, and leaving for the login screen, a reload or a closed tab drops them all.
-const smalls = new Map(), larges = new Map(), SMALLS = 100, LARGES = 3; // file -> { url: the address once it is here, coming: for it }
+const smalls = new Map(), larges = new Map(), failedThumbs = new Set(), SMALLS = 100, LARGES = 3; // file -> { url: the address once it is here, coming: for it }
 function drop(map, id) {
   const held = map.get(id);
   if (held?.url) {
@@ -411,7 +514,7 @@ function drop(map, id) {
   }
   map.delete(id);
 }
-function forget(id) { drop(smalls, id); drop(larges, id); }
+function forget(id) { drop(smalls, id); drop(larges, id); failedThumbs.delete(id); }
 /** The one held for that file, or a new one on its way. Without it (gone, not allowed, no line) nothing is kept and url stays null. */
 function hold(map, most, id, src) {
   let held = map.get(id);
@@ -429,24 +532,71 @@ function hold(map, most, id, src) {
   if (map.size > most) drop(map, map.keys().next().value);
   return held;
 }
-const drawnAs = (url, alt) => h("img", { src: url, alt });
+const drawnAs = (url, alt, onerror = null) => h("img", { src: url, alt, onerror });
+function showThumbFallback(at) {
+  at.dataset.thumbState = "failed";
+  at.classList.add("is-fallback");
+  at.closest(".file-card")?.classList.add("is-fallback");
+  at.replaceChildren(thumbFallback());
+}
+function mountThumb(at, id, url, name) {
+  at.dataset.thumbState = "loaded";
+  at.classList.remove("is-fallback");
+  at.replaceChildren(drawnAs(url, name, () => { failedThumbs.add(id); drop(smalls, id); showThumbFallback(at); }));
+}
 /** A small picture is fetched when the room left for it comes near the screen, not before. */
 const near = new IntersectionObserver((seen) => {
   for (const { isIntersecting, target: at } of seen) {
     if (!isIntersecting) continue;
     near.unobserve(at);
     const { id, name } = { id: at.dataset.thumb, name: at.dataset.name };
-    hold(smalls, SMALLS, id, `/files/${id}/thumb`).coming.then((url) => url && at.replaceChildren(drawnAs(url, name)));
+    hold(smalls, SMALLS, id, `/files/${id}/thumb`).coming.then((url) => {
+      if (url) mountThumb(at, id, url, name);
+      else { failedThumbs.add(id); showThumbFallback(at); }
+    });
   }
 }, { rootMargin: "200px" });
 /** After the screen is in the page. What the last answer no longer lists left no room, so it is not put back. */
 function hangPictures() {
   near.disconnect();
   for (const at of main.querySelectorAll("[data-thumb]")) {
-    if (at.firstChild) continue;
-    const url = smalls.get(at.dataset.thumb)?.url;
-    if (url) at.append(drawnAs(url, at.dataset.name)); else near.observe(at);
+    if (at.dataset.thumbState === "loaded" || at.dataset.thumbState === "failed") continue;
+    const id = at.dataset.thumb, url = smalls.get(id)?.url;
+    if (url) mountThumb(at, id, url, at.dataset.name);
+    else if (failedThumbs.has(id)) showThumbFallback(at);
+    else near.observe(at);
   }
+}
+addEventListener("online", () => { failedThumbs.clear(); });
+let menuReturn = null; // file id whose menu trigger should recover focus when fileMenu closes without chaining
+function fileMenu(f) {
+  const again = (f.again || []).filter((n) => !f.suspended?.includes(n));
+  const readersLabel = f.readers.length ? `읽는 비서: ${f.readers.join(", ")}` : "읽는 비서 없음";
+  const shareHint = [readersLabel, again.length && `${again.join(", ")} 다시 공유 필요`, f.suspended?.length && `${f.suspended.join(", ")} 보류 중`].filter(Boolean).join(" · ");
+  if (dialog.open) dialog.close();
+  menuReturn = f.id;
+  dialog.className = "file-menu-dialog";
+  const items = h("div", { class: "file-menu-items", role: "menu", "aria-labelledby": "dialog-title" },
+    f.picture && h("button", { type: "button", role: "menuitem", onclick: () => { menuReturn = null; showPicture(f); } },
+      h("b", {}, "크게 보기"), h("small", {}, "원본 그림을 열어요.")),
+    h("a", { class: "menu-item", role: "menuitem", href: `/files/${f.id}`, download: f.name, onclick: () => dialog.close() },
+      h("b", {}, "내려받기"), h("small", {}, "이 파일을 기기에 저장해요.")),
+    h("button", { type: "button", role: "menuitem", class: "readers", onclick: () => { menuReturn = null; shareDialog(f); menuReturn = f.id; } },
+      h("b", {}, "읽는 비서"), h("small", {}, shareHint)),
+    h("button", { type: "button", role: "menuitem", class: "danger", onclick: () => { menuReturn = null; deleteDialog(f); menuReturn = f.id; } },
+      h("b", {}, "삭제"), h("small", {}, "서버에서 원본을 지워요.")));
+  const wrap = h("div", { class: "menu file-menu" }, h("h2", { id: "dialog-title" }, f.name), h("p", { class: "dim" }, bytes(f.size)), items, button("닫기", () => dialog.close()));
+  wrap.addEventListener("keydown", (e) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const spots = [...wrap.querySelectorAll('[role="menuitem"], .btn')];
+    const at = spots.indexOf(document.activeElement);
+    if (at < 0 || !spots.length) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? 0 : e.key === "End" ? spots.length - 1 : (at + (e.key === "ArrowUp" ? -1 : 1) + spots.length) % spots.length;
+    spots[next].focus();
+  });
+  dialog.replaceChildren(wrap);
+  dialog.showModal();
 }
 async function showPicture(f) {
   const href = `/files/${f.id}/preview`;
@@ -1877,8 +2027,16 @@ function openTask(id) {
   $(`own-${id}`)?.scrollIntoView({ block: "nearest" });
   if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
 }
-dialog.addEventListener("close", () => { dialog.className = ""; });
-dialog.addEventListener("click", (e) => { if (e.target.closest('a[href^="#"]')) dialog.close(); }); // a link to another screen is not followed behind the dialog
+dialog.addEventListener("close", () => {
+  dialog.className = "";
+  const back = menuReturn;
+  menuReturn = null;
+  if (back) main.querySelector(`[data-file-menu="${CSS.escape(back)}"]`)?.focus({ preventScroll: true });
+});
+dialog.addEventListener("click", (e) => {
+  if (e.target.closest('a[href^="#"]')) dialog.close(); // a link to another screen is not followed behind the dialog
+  else if (e.target === dialog && dialog.classList.contains("file-menu-dialog")) dialog.close();
+});
 
 /** Where nothing was said yet, the three words the rest is made of. */
 const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세요.`), h("ul", { class: "intro" }, [["●", "여기", "비서 이름을 누르면 언제든 돌아오는 곳"], ["⑂", "갈래", "한 주제를 따로 이어 가는 대화"], ["✓", "작업", "맡기면 끝날 때까지 지켜보는 일"]].map(([mark, name, what]) =>
