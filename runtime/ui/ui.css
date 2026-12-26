@@ -429,6 +429,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
 /* owner-only runtime version info dialog (low-clutter secondary disclosure) */
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
+.version-open { display: block; flex: none; min-height: 44px; border: 0; background: none; text-align: left; }
 .sidebar .looks-open + .version-open { padding-top: 0; }
 dialog.version { width: min(560px, calc(100vw - 24px)); overflow-y: auto; }
 .ver-dialog { gap: 12px; }

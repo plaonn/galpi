@@ -129,12 +129,21 @@ class VersionScreen(test_looks_ui.Settings):
     def open_version_dialog(self, page, width):
         if width == "narrow":
             page.goto(self.url + "/#chats")
+            looks_btn = page.locator("#main .looks-open")
             btn = page.locator("#main .version-open")
             btn.wait_for()
+            self.assertEqual(looks_btn.count(), 1)
+            self.assertEqual(btn.count(), 1)
+            self.assertEqual(looks_btn.inner_text().strip(), "비서 모양 ›")
+            self.assertEqual(btn.inner_text().strip(), "실행 버전 ›")
+            self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
             btn.tap()
         else:
+            self.assertEqual(page.locator(".sidebar .looks-open").count(), 1)
+            self.assertEqual(page.locator(".sidebar .version-open").count(), 1)
             btn = page.locator("#version-open")
             btn.wait_for()
+            self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
             btn.click()
         page.locator("dialog.version[open] #dialog-title").wait_for()
 
