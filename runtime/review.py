@@ -8,6 +8,7 @@ import json
 from store import USER, Refused, stamp
 
 TERM = "검수 조건"
+LINE = 100  # messages of one reply thread that are followed
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS review_epoch(
  v INTEGER PRIMARY KEY CHECK(v=2), through_message INTEGER NOT NULL, through_event INTEGER NOT NULL,
@@ -17,6 +18,7 @@ CREATE TABLE IF NOT EXISTS review_inputs(
  route TEXT NOT NULL CHECK(route IN ('direct','reply','request','unassigned','command')),
  PRIMARY KEY(task,message));
 CREATE INDEX IF NOT EXISTS review_message ON review_inputs(message);
+CREATE INDEX IF NOT EXISTS reply_answered ON reply_edges(parent);
 CREATE TABLE IF NOT EXISTS review_snapshot(
  id INTEGER PRIMARY KEY, task INTEGER NOT NULL REFERENCES tasks(id), turn INTEGER NOT NULL,
  position INTEGER NOT NULL, evidence TEXT NOT NULL, basis TEXT NOT NULL UNIQUE,
@@ -63,27 +65,71 @@ def route(db, message, chat, task=None, parent=None, command=None, named=()):
     targets = parent and {r[0] for r in db.execute(
         "SELECT task FROM asked WHERE message=?1 UNION SELECT task FROM messages WHERE id=?1 AND task IS NOT NULL",
         (parent,))}
-    if targets:
-        db.executemany("INSERT INTO review_inputs VALUES(?,?,'reply')", [(i, message) for i in targets])
-        _also_named(db, message, chat, named)
-    elif command and db.execute("""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id
-                                   WHERE t.id=? AND t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
-                                (command, USER, chat)).fetchone():
+    # The exact command names its own task, also when it is written as a reply.
+    commanded = command and db.execute("""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id
+                                          WHERE t.id=? AND t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
+                                       (command, USER, chat)).fetchone()
+    if commanded:
         db.execute("INSERT INTO review_inputs VALUES(?,?,'command')", (command, message))
-    else:
+    if targets:
+        db.executemany("INSERT OR IGNORE INTO review_inputs VALUES(?,?,'reply')", [(i, message) for i in targets])
+        _also_named(db, message, chat, named)
+    elif not commanded:
         db.execute("""INSERT INTO review_inputs SELECT t.id,?,'unassigned'
                       FROM tasks t LEFT JOIN placed p ON p.task=t.id
                       WHERE t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
                    (message, USER, chat))
-    if parent and not command:
-        # The parent may be the answer to a request shared by several tasks: ask those too. One step along
-        # the reply edges, which never leave a chat.
-        db.execute("""INSERT OR IGNORE INTO review_inputs
-                      SELECT t.id,:message,'unassigned' FROM reply_edges up
-                      JOIN (SELECT task,message FROM asked
-                            UNION SELECT task,message FROM review_inputs WHERE route='request') i ON i.message=up.parent
-                      JOIN tasks t ON t.id=i.task AND t.state='open' AND t.requester=:user
-                      WHERE up.message=:parent""", dict(message=message, parent=parent, user=USER))
+    if parent and not commanded:
+        _ask_up_the_thread(db, message, chat, parent)
+
+
+def _narrowed(db, message):
+    """The user's own words put on one task, or given as the whole command for one."""
+    return db.execute("""SELECT 1 FROM own_tasks WHERE message=?1
+                         UNION ALL SELECT 1 FROM review_inputs WHERE message=?1 AND route='command'""", (message,)).fetchone()
+
+
+def _thread(db, start, up):
+    """`start` and what it answers (`up`), or what answers it, along the reply edges, which never leave a chat.
+    It does not go on past narrowed words; going down, the request it starts from does not count as such.
+    None when there is more than is followed: the caller then asks all that the thread could have reached."""
+    here, there = ("message", "parent") if up else ("parent", "message")
+    seen, todo = set(), [start]
+    while todo:
+        m = todo.pop()
+        if m in seen:
+            continue
+        if len(seen) >= LINE:
+            return None
+        seen.add(m)
+        if (up or m != start) and _narrowed(db, m):
+            continue
+        todo += [r[0] for r in db.execute(f"SELECT {there} FROM reply_edges WHERE {here}=?", (m,))]
+    return seen
+
+
+def _ask_up_the_thread(db, message, chat, parent):
+    """Besides what the parent itself is about: the tasks of everything it answers, however far up, so that a
+    request shared by several tasks still asks all of them. Only ever a routing question."""
+    thread = _thread(db, parent, True)
+    if thread is None:
+        # Too long to follow. Every task anything in this conversation could belong to is asked instead.
+        which = """t.id IN (SELECT a.task FROM asked a JOIN messages m ON m.id=a.message WHERE m.chat=:chat
+                   UNION SELECT i.task FROM review_inputs i JOIN messages m ON m.id=i.message
+                         WHERE m.chat=:chat AND i.route IN ('request','direct','command')
+                   UNION SELECT task FROM messages WHERE chat=:chat AND task IS NOT NULL
+                   UNION SELECT o.task FROM own_tasks o JOIN messages m ON m.id=o.message WHERE m.chat=:chat)
+                   OR EXISTS(SELECT 1 FROM tasks h LEFT JOIN placed p ON p.task=h.id
+                             WHERE h.id=t.id AND :chat IN (h.chat,p.source,p.chat))"""
+    else:
+        ids = ",".join(str(int(i)) for i in thread)
+        which = f"""t.id IN (SELECT task FROM asked WHERE message IN ({ids})
+                    UNION SELECT task FROM messages WHERE id IN ({ids}) AND task IS NOT NULL
+                    UNION SELECT task FROM own_tasks WHERE message IN ({ids})
+                    UNION SELECT task FROM review_inputs WHERE message IN ({ids}) AND route IN ('request','direct','command'))"""
+    db.execute(f"""INSERT OR IGNORE INTO review_inputs SELECT t.id,:message,'unassigned' FROM tasks t
+                   WHERE t.state='open' AND t.requester=:user AND ({which})""",
+               dict(message=message, chat=chat, user=USER))
 
 
 def _asked_about(db, message):
@@ -118,15 +164,23 @@ def attach(db, task, messages):
                   AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id)
                   AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route IN ('reply','command'))""",
                (task, USER, min(messages)))
-    # Words said before this task was registered, in reply to its request or to the answer linked to that:
-    # they were routed to the tasks there were, and `route` could not yet ask this one.
-    db.executemany("""INSERT OR IGNORE INTO review_inputs
-                      SELECT :task,m.id,'unassigned' FROM reply_edges up JOIN messages m ON m.id=up.message
-                      WHERE (up.parent=:request OR up.parent IN (SELECT message FROM reply_edges WHERE parent=:request))
-                      AND m.sender=:user AND m.id>:first AND m.task IS NULL
-                      AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id)
-                      AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route='command')""",
-                   [dict(task=task, request=i, user=USER, first=min(messages)) for i in messages])
+    _ask_down_the_threads(db, task, messages)
+
+
+def _ask_down_the_threads(db, task, requests):
+    """Words said before this task was registered, anywhere in the replies below its requests: they were routed
+    to the tasks there were, and `route` could not yet ask this one. The other side of `_ask_up_the_thread`."""
+    threads = [_thread(db, i, False) for i in requests]
+    asked = ",".join(str(int(i)) for i in requests)
+    if None in threads:  # too long to follow: everything the user said there since
+        where = f"m.chat IN (SELECT chat FROM messages WHERE id IN ({asked}))"
+    else:
+        where = f"m.id IN ({','.join(str(int(i)) for i in set().union(*threads))})"
+    db.execute(f"""INSERT OR IGNORE INTO review_inputs SELECT :task,m.id,'unassigned' FROM messages m
+                   WHERE m.sender=:user AND m.id>:first AND {where}
+                   AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id)
+                   AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route='command')""",
+               dict(task=task, user=USER, first=min(requests)))
 
 
 def snapshots(db, task):

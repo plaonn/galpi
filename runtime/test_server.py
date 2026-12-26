@@ -389,6 +389,8 @@ class Live(unittest.TestCase):
         def said(text):
             self.assertEqual(send("say/" + h, text=text).status_code, 200)
             return self.ok("elm", "read_chat", chat=h)["waiting"][-1]["id"]
+        # Something said here before the task keeps the conversation with its assistant when the task goes to another.
+        self.ok("elm", "reply", chat=h, messages=[said("안녕")], result="answered", text="네")
         t = self.ok("elm", "reply", chat=h, messages=[said("표 만들어 줘")], result="taking", text="네", title="표",
                     done_when="표", next_check="2099-01-01T09:00:00Z")["task"]["id"]
         for term, words in (("hold", "CANARY-HOLD 결과는 내가 검수할게"), ("no_effect", "CANARY-PRIVATE 병원에 다녀올게")):
@@ -397,7 +399,9 @@ class Live(unittest.TestCase):
             self.ok("elm", "record_review_term", task=t, turn=1, term=term, source_message=m, quote=words,
                     quote_start=0, quote_end=len(words), reason="CANARY-WHY 원문 대조")
         kept = [e for e in self.ok("elm", "get_record", ref=t)["history"] if e["action"] == "검수 조건"]
-        self.assertEqual(send("tasks/" + t, turn=1, action="move", to="lark").status_code, 200)
+        self.ok("elm", "reassign", task=t, to="lark", reason="담당 교체", summary="표를 이어 만듭니다")
+        self.ok("lark", "inbox")  # the task leaves the conversation, which stays elm's
+        self.assertNotEqual(self.ok("lark", "get_record", ref=t)["chat"], h)
         for who in ("lark", "elm"):
             record = self.ok(who, "get_record", ref=t)
             self.assertNotIn("CANARY", json.dumps([record["history"], record["review_terms"]], ensure_ascii=False), who)

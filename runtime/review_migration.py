@@ -198,6 +198,21 @@ def eligible(db):
         yield dict(task=f"T-{row['task']}", turn=row["turn"], chat=e["chat"], message=mid, source_hash=e["hash"], basis=row["basis"])
 
 
+def cut_over(db):
+    """A freeze that failed leaves its tables and no boundary: nothing is to be read off them."""
+    if not (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_epoch'").fetchone()
+            and db.execute("SELECT 1 FROM review_epoch WHERE v=2").fetchone()):
+        raise Refused("전환하지 않은 저장소입니다. freeze를 먼저 실행하세요.")
+
+
+def check(db, manifest):
+    """Every item of the list is exactly one of the candidates as they stand now, and none is there twice."""
+    cut_over(db)
+    rows = {canonical(r) for r in eligible(db)}
+    ct.require(type(manifest) is list and manifest and len({canonical(x) for x in manifest}) == len(manifest)
+               and all(canonical(x) in rows for x in manifest), "지금의 후보와 정확히 일치하는 목록이 필요합니다.")
+
+
 def approval_command(manifest):
     return "approve-review-cleanup-v2 " + rv.digest(canonical(manifest))
 
@@ -207,11 +222,10 @@ def apply_once(store, manifest, approval):
     ct.check_ids(approval)
     with closing(store._connect()) as db:
         db.execute("BEGIN IMMEDIATE")
+        cut_over(db)
         if db.execute("SELECT 1 FROM review_cleanup").fetchone():
             raise Refused("이미 이행했습니다.")
-        rows = {canonical(r) for r in eligible(db)}
-        ct.require(type(manifest) is list and manifest and len({canonical(x) for x in manifest}) == len(manifest)
-                   and all(canonical(x) in rows for x in manifest))
+        check(db, manifest)
         m = db.execute("""SELECT m.* FROM messages m JOIN said s ON s.message=m.id CROSS JOIN review_epoch v
                           WHERE m.id=? AND m.id>v.through_message AND m.sender=? AND m.task IS NULL
                           AND m.contact IS NULL AND m.about IS NULL

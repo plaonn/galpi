@@ -340,6 +340,84 @@ class Boundary(CardCase):
         self.answer(said)
         self.assertFalse(self.terms(later)["pending_inputs"])
 
+    def thread(self, answer, hops, task, chat=None):
+        """The user replies to each answer in turn and the assistant answers about one task; returns the last answer."""
+        for n in range(hops):
+            said, _ = self.words(f"진행 상황 {n}", chat=chat, reply_to=answer, cards=[])
+            self.answer(said, chat=chat, task=task)
+            answer = self.c.show(chat or self.h)["messages"][-1]["id"]
+        return answer
+
+    def asked_about(self, t):
+        return [x.get("source_message") for x in self.terms(t)["pending_inputs"]]
+
+    def held(self, t, said, text):
+        self.assertIn(said, self.asked_about(t))
+        self.record(t, said, text, "hold")
+        self.refused("허용 없이는|비서 처리 대기", self.report, t)
+
+    def test_a_reply_far_down_a_thread_still_asks_every_task_of_the_request(self):
+        m, a, answer = self.shared()
+        b = self.second(m)
+        other = self.work("딴 일")
+        last = self.thread(answer, 3, a)
+        for t in (a, b, other):
+            self.classify(t)
+        text = "둘 다 결과는 내가 직접 검수할게"
+        said, _ = self.words(text, reply_to=last, cards=[])
+        self.answer(said)
+        self.assertEqual(self.asked_about(other), [])
+        for t in (a, b):
+            self.held(t, said, text)
+
+    def test_a_task_registered_after_a_long_thread_gets_all_of_it(self):
+        m, a, answer = self.shared()
+        last = self.thread(answer, 2, a)
+        text = "둘 다 결과는 내가 직접 검수할게"
+        said, _ = self.words(text, reply_to=last, cards=[])
+        self.answer(said, task=a)
+        b = self.second(m)
+        self.held(b, said, text)
+
+    def test_a_thread_longer_than_is_followed_asks_instead_of_closing(self):
+        elsewhere = self.c.start("elm", "따로 하는 이야기", title="따로")["id"]
+        self.answer(self.c.read(elsewhere)["waiting"][-1]["id"], chat=elsewhere)
+        far = self.work("먼 일", chat=elsewhere)
+        self.classify(far)
+        with patch.object(review, "LINE", 3, create=True):
+            m, a, answer = self.shared()
+            last = self.thread(answer, 3, a)
+            late, _ = self.words("둘 다 내가 검수할게", reply_to=last, cards=[])
+            self.answer(late, task=a)
+            b = self.second(m)
+            self.assertIn(late, self.asked_about(b))  # registered afterwards
+            for t in (a, b):
+                self.classify(t)
+            text = "둘 다 결과는 내가 직접 검수할게"
+            said, _ = self.words(text, reply_to=self.c.show(self.h)["messages"][-1]["id"], cards=[])
+            self.answer(said)
+            for t in (a, b):
+                self.held(t, said, text)
+        self.assertEqual(self.asked_about(far), [])  # nothing of this conversation could reach it
+
+    def test_a_thread_the_user_put_on_one_task_is_not_widened_past_that(self):
+        for n, how in enumerate(("panel", "command")):
+            m, a, answer = self.shared(f" {n}")
+            b = self.second(m, f" {n}")
+            more = dict(task=a) if how == "panel" else {}
+            text = "이건 어때?" if how == "panel" else f"{a}은 검수 없이 보고해 줘"
+            narrowed, _ = self.words(text, reply_to=answer, cards=[], **more)
+            self.answer(narrowed, task=a)
+            last = self.c.show(self.h)["messages"][-1]["id"]
+            for t in (a, b):
+                self.classify(t)
+            said, _ = self.words("결과는 내가 볼게", reply_to=last, cards=[])
+            self.answer(said)
+            self.assertIn(said, self.asked_about(a), how)
+            self.assertNotIn(said, self.asked_about(b), how)
+            late = self.second(m, f" 나중 {n}")
+            self.assertNotIn(said, self.asked_about(late), how)
+
     def moved(self, t):
         self.c.act(t, self.s.get(t)["turn"], "move", to="lark")
         self.s.ack("lark", t, self.s.get(t)["turn"], self.at(200), "이어 갑니다")
@@ -449,6 +527,77 @@ class Snapshot(CardCase):
         self.assertEqual(c.about(t)["review_terms"]["state"], "default_report")
         self.assertIn("이미", run("apply", "--manifest", manifest, "--approval", str(approval), "--writes-stopped", ok=False))
 
+    def data(self, source=None):
+        """A data folder as the commands see it, and the command line run against it."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name)
+        if source:
+            with closing(self.s._connect()) as old, closing(sqlite3.connect(data / "handoff.sqlite3")) as copy:
+                old.backup(copy)
+
+        def run(*args, ok=True):
+            got = subprocess.run([sys.executable, Path(migration.__file__).with_name("review_cutover.py"), "--data", data, *args],
+                                 capture_output=True, text=True)
+            self.assertEqual(got.returncode == 0, ok, (args, got.stdout, got.stderr))
+            self.assertNotIn("Traceback", got.stderr)
+            return json.loads(got.stdout) if ok else got.stdout + got.stderr
+
+        return data, run
+
+    def test_the_commands_refuse_what_is_no_galpi_database_and_leave_it_as_it_is(self):
+        data, run = self.data()
+        db, manifest = data / "handoff.sqlite3", data / "m.json"
+        manifest.write_text("[]")
+        for content in (b"", b"not a database at all, only some text\n"):
+            db.write_bytes(content)
+            for args in (("freeze", "--writes-stopped"), ("eligible", "--manifest", data / "n.json"),
+                         ("apply", "--manifest", manifest, "--approval", "1", "--writes-stopped")):
+                run(*args, ok=False)
+                self.assertEqual(db.read_bytes(), content, args)
+            self.assertEqual(sorted(x.name for x in data.iterdir()), ["handoff.sqlite3", "m.json"])
+
+    def test_nothing_is_listed_or_approved_before_the_cutover_is_made(self):
+        self.work()
+        self.before_cutover()
+        with closing(self.s._connect()) as db:
+            db.executescript(review.SCHEMA)  # what a freeze that failed leaves: tables, and no epoch
+        data, run = self.data(self.s)
+        (data / "m.json").write_text("[]")
+        for args in (("eligible", "--manifest", data / "n.json", "--review", data / "r.json"),
+                     ("approval", "--manifest", data / "m.json"),
+                     ("apply", "--manifest", data / "m.json", "--approval", "1", "--writes-stopped")):
+            self.assertIn("전환", run(*args, ok=False))
+        self.assertFalse((data / "n.json").exists() or (data / "r.json").exists())
+
+    def test_only_the_exact_candidates_get_an_approval_line_and_outputs_are_all_or_nothing(self):
+        self.work()
+        for n in range(2):
+            m, _ = self.words(f"검수 필요 {n}", cards=[])
+            self.answer(m)
+        self.before_cutover()
+        migration.Snapshot(self.s).freeze()
+        data, run = self.data(self.s)
+        manifest, words = data / "m.json", data / "r.json"
+        words.write_text("kept")
+        run("eligible", "--manifest", manifest, "--review", words, ok=False)
+        self.assertFalse(manifest.exists())
+        self.assertEqual(words.read_text(), "kept")
+        run("eligible", "--manifest", manifest, "--review", manifest, ok=False)
+        self.assertFalse(manifest.exists())
+        words.unlink()
+        self.assertEqual(run("eligible", "--manifest", manifest, "--review", words), {"candidates": 2})
+        rows = json.loads(manifest.read_text())
+        self.assertEqual(run("approval", "--manifest", manifest)["items"], 2)
+        wrong = [json.loads(words.read_text()), {"a": 1}, [], {}, "x", None, [1], rows + rows[:1],
+                 [rows[0] | {"turn": True}], [rows[0] | {"turn": 9}], [rows[0] | {"more": 1}],
+                 [{k: v for k, v in rows[0].items() if k != "basis"}]]
+        for n, bad in enumerate(wrong):
+            (data / f"bad{n}.json").write_text(json.dumps(bad))
+            out = run("approval", "--manifest", data / f"bad{n}.json", ok=False)
+            self.assertNotIn("approve-review-cleanup", out, bad)
+        self.assertEqual(run("approval", "--manifest", manifest)["approval_command"], migration.approval_command(rows))
+
     def test_work_planned_for_review_is_never_offered_for_cleanup(self):
         h, mid = self.say("표 만들어 줘")
         t = self.c.reply("elm", h, [mid], "네", "taking", "표", "답", self.at(1),
@@ -510,6 +659,9 @@ class Snapshot(CardCase):
         self.assertEqual((manifest[0]["message"], manifest[0]["source_hash"]), (m, review.digest(text)))
         with self.assertRaises(Refused):
             migration.apply_once(self.s, manifest, m)
+        forged = [manifest[0] | {"task": tasks[0]}]  # held explicitly: approving its own line changes nothing
+        with self.assertRaises(Refused):
+            migration.apply_once(self.s, forged, self.approval(forged, "f"))
         approval = self.approval(manifest, "a")
         for k, v in [("task", tasks[4]), ("turn", 2), ("source_hash", "x"), ("basis", "y"), ("message", m+1)]:
             with self.assertRaises(Refused):
