@@ -236,7 +236,7 @@ class Recording(unittest.TestCase):
         self.assertGreater(one["db_lock_ms"], 150)
 
     def test_requests_at_once_keep_their_own_times_on_threads_too(self):
-        folder, record = self.recorder(slow=0.2)
+        folder, record = self.recorder(slow=0.5)
 
         def work(seconds):
             with latency.stage("db_exec"):
@@ -245,13 +245,14 @@ class Recording(unittest.TestCase):
         async def app(scope, receive, send):
             slow = scope["path"] == "/login"
             latency.route("slow_one" if slow else "quick_one")
-            with ThreadPoolExecutor(1):
-                await asyncio.to_thread(latency.queued(lambda: work(0.3 if slow else 0)))
+            await asyncio.to_thread(latency.queued(lambda: work(0.7 if slow else 0)))
             await answer(send)
 
         wrapped = latency.timed(app, record)
 
         async def go():
+            # room for every slow one and more: a quick one that queued behind them would rightly be slow too
+            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(32))
             await asyncio.gather(*(request(wrapped, "/login" if i % 25 == 0 else "/") for i in range(200)))
 
         asyncio.run(go())
@@ -260,7 +261,7 @@ class Recording(unittest.TestCase):
         slow = [r for r in records if r["kind"] == "slow"]
         self.assertEqual({r["route"] for r in slow}, {"slow_one"})
         self.assertEqual(len(slow), 8)
-        self.assertTrue(all(r["db_exec_ms"] >= 290 and "queue_ms" in r for r in slow))
+        self.assertTrue(all(r["db_exec_ms"] >= 690 and "queue_ms" in r for r in slow))
         self.assertEqual(sum(w["count"] for w in windows(records, "quick_one")), 192)
         self.assertEqual(record.inflight, 0)
 
