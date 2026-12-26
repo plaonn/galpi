@@ -3060,6 +3060,20 @@ class AnsweredQuestion(Page):
                 self.assertEqual(wrong, [])
                 page.context.close()
 
+    def test_a_completed_card_is_the_anchor_of_its_message_and_is_highlighted_when_targeted(self):
+        q = self.c.contact("elm", "question", "색 앵커", "무슨 색이 좋으세요 앵커")["contact"]
+        self.c.answer(q, "파랑")
+        with closing(self.s._connect()) as db:
+            message = db.execute("SELECT id FROM messages WHERE contact=? ORDER BY id LIMIT 1", (int(q.removeprefix("C-")),)).fetchone()[0]
+        page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.addCleanup(page.close)
+        page.goto(self.url + f"#chat/H-1/{message}")
+        card = page.locator(f'li.asked[data-message="{message}"].target')
+        card.wait_for()
+        self.assertEqual(card.locator("details.answered").count(), 1)
+        self.assertTrue(card.locator("details").evaluate("e => getComputedStyle(e).boxShadow") != "none")
+        self.assertFalse(page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
 class Written(Page):

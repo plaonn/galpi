@@ -244,6 +244,7 @@ a.fate:hover { text-decoration: underline; }
 .start.small { padding-block: 7px; font-size: 14px; } .start.small span { -webkit-line-clamp: 2; white-space: normal; } .start .now { color: var(--dim); } .start:hover .now { text-decoration: none; }
 .from { padding-block: 0 !important; }
 .asked { width: min(100%, 560px); margin: 6px 0; }
+.asked.target > details { border-radius: 10px; box-shadow: 0 0 0 3px #f7c873; }
 .decide.made { display: block; padding: 0; border: 1px solid var(--line); background: var(--soft); } .made > .whole { padding: 0 14px 14px; }
 .made > summary { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 14px; color: var(--dim); font-size: 14px; list-style: none; cursor: pointer; } .made > summary::-webkit-details-marker { display: none; }
 .made > summary::after { content: "›"; margin-left: auto; } .made[open] > summary::after { transform: rotate(90deg); }

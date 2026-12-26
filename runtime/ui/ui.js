@@ -1702,6 +1702,7 @@ function replyLink(here, m, compact = false) {
 
 function bubbles(data, target) {
   const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
+  const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
   const cards = (list) => (list.length ? [h("li", { class: "asked" }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
     list.map((d) => h("div", { id: `ask-${d.id}`, tabIndex: -1 }, decisionBox(d, tasks[d.task])))))] : []);
@@ -1739,9 +1740,11 @@ function bubbles(data, target) {
       items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
-    const answered = !mine && m.contact && data.completed_questions?.find((q) => q.id === m.contact);
+    const answered = !mine && m.contact && answeredBy.get(m.contact);
     if (answered) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, answeredQuestion(answered, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
+        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+        h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const adjacent = !mine && m.previews?.length === 1 && m.previews[0].id === messages[i - 1]?.id;
