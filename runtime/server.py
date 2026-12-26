@@ -281,6 +281,17 @@ def build(store, hooks, chats):
         그 밖의 말, 뒤에 이어진 말, 다른 대화와 다른 비서의 말은 나오지 않습니다. 읽기만 하며 '읽음'으로 표시하지 않습니다."""
         return chats.context(me(ctx), chat, cursor, message, presented(ctx))
 
+    @mcp.tool(annotations=LOOKS)
+    def look_back(
+        ctx: Context, chat: Annotated[str, Field(description="내 대화의 H-번호")],
+        query: Annotated[str | None, Field(description="원문에서 찾을 낱말들")] = None,
+        message: Annotated[int | None, Field(strict=True, description="이 대화에서 볼 메시지 번호")] = None,
+        cursor: Annotated[str | None, Field(description="같은 조회의 이어보기 표식")] = None,
+    ) -> dict:
+        """내 대화에 남은 선택·답·결과나 원문을 읽습니다. 기록은 지금의 허락이 아니며 뒤에 다른 말이 있을 수 있습니다. 읽음 표시는 바꾸지 않습니다."""
+        import look_back as history
+        return history.lookup(chats.s, chat, me(ctx), query, message, cursor)
+
     @mcp.tool(annotations=ENDS_ONCE)
     def reply(
         ctx: Context, chat: str,
