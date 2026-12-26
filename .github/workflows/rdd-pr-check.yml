@@ -46,7 +46,7 @@ jobs:
           import os
           import subprocess
           import sys
-          from pathlib import Path
+          from pathlib import Path, PurePosixPath
 
           event_path = Path(os.environ["GITHUB_EVENT_PATH"])
           event = json.loads(event_path.read_text(encoding="utf-8"))
@@ -67,6 +67,26 @@ jobs:
               )
               return bool(out.strip())
 
+          def runtime_test_paths(commit: str) -> set[str]:
+              out = subprocess.check_output(
+                  ["git", "--literal-pathspecs", "-C", "project", "ls-tree", "-z", "--name-only", commit, "--", "runtime/"],
+              )
+              paths: set[str] = set()
+              for raw in out.split(b"\0"):
+                  if not raw:
+                      continue
+                  part = PurePosixPath(raw.decode("utf-8"))
+                  if (
+                      len(part.parts) == 2
+                      and part.parts[0] == "runtime"
+                      and part.name.startswith("test_")
+                      and part.name.endswith(".py")
+                  ):
+                      paths.add(part.as_posix())
+              return paths
+
+          test_paths = ["tests", *sorted(runtime_test_paths(merge_base) | runtime_test_paths(head_sha))]
+
           cmd = [
               sys.executable,
               "-I",
@@ -78,12 +98,12 @@ jobs:
               base_sha,
               "--head",
               head_sha,
-              "--tests",
-              "tests",
               "--trace",
               "-",
               "--warn",
           ]
+          for path in test_paths:
+              cmd.extend(["--tests", path])
           if has_path(merge_base, "docs/requirements") or has_path(head_sha, "docs/requirements"):
               cmd.extend(["--requirements", "docs/requirements"])
           else:

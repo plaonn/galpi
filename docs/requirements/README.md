@@ -30,4 +30,4 @@ python3 /path/to/rdd.py check-pr \
   --warn
 ```
 
-Note on `--tests`: `tests` is passed as the literal test directory path. Runtime tests (`runtime/test_*.py`) currently live alongside runtime source files in `runtime/`, so `--tests runtime` is intentionally not passed to avoid treating non-test runtime edits as test changes.
+Note on `--tests`: `.github/workflows/rdd-pr-check.yml` passes `--tests tests` together with the literal tracked `runtime/test_*.py` paths present at either the merge base or PR head (enumerated via `git ls-tree -z`), so changed runtime tests are checked without treating non-test `runtime/` files as tests.
