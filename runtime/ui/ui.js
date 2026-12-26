@@ -108,6 +108,15 @@ function sprout() {
   svg.append(make("path", { d: "M6 3v12" }), make("circle", { cx: 18, cy: 6, r: 3 }), make("circle", { cx: 6, cy: 18, r: 3 }), make("path", { d: "M18 9a9 9 0 0 1-9 9" }));
   return svg;
 }
+/** A plain box for what is put away: a lid wider than the box under it, and its handle. Outlined it is what can be done; filled, what has been. */
+function boxIcon(filled = false) {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 16, height: 16, fill: "none", stroke: "currentColor", "stroke-width": 1.2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  const solid = filled ? { fill: "currentColor" } : {};
+  svg.append(make("rect", { class: "lid", x: 1.5, y: 2.5, width: 13, height: 3.5, rx: 1, ...solid }), make("path", { class: "box", d: filled ? "M3 7.5h10v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" : "M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6", ...solid }));
+  if (!filled) svg.append(make("path", { class: "handle", d: "M6 8.75h4" }));
+  return svg;
+}
 const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
@@ -1285,18 +1294,99 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) 
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark" }, "보관됨"), count));
+    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"), count));
   const places = marks({ turns: c.turns, unread: c.unread, over: talksIn(c), active: c.active, steps: c.steps }, hidden);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
     !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true" })),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
     c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
-    !c.base && [!c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }),
-      movable(c) && h("button", { class: "graft", type: "button", title: "다른 대화 아래로 옮기기", "data-graft": c.id, "aria-haspopup": "dialog", "aria-label": `‘${name}’ 다른 대화 아래로 옮기기`, onclick: () => graftDialog(c) }),
-      (!c.archived || leads(c).length > 0) && h("button", { class: `row-more ${leads(c).length || canOrder(c) ? "leads" : ""}`, type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `‘${name}’ 더보기`, onclick: () => rowMenu(c) }, "⋯"), movable(c) && sproutButton(c, "sprout")]),
+    !c.base && rowActs(c, name)),
   all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map((x, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next)))));
 }
+
+/** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
+function rowActs(c, name) {
+  const acts = [movable(c) && sproutButton(c, "sprout"),
+    !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
+    (!c.archived || c.points?.now) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
+      onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, "⋯")].filter(Boolean);
+  return acts.length > 0 && h("span", { class: "row-acts" }, acts);
+}
+
+/* ---------- the menu of a row ---------- */
+
+// One for all rows and outside of them: drawing the list again does not take it away, and no scrolling box cuts it off.
+const rowPop = h("div", { class: "row-menu", popover: "auto", role: "menu" });
+document.body.append(rowPop);
+let menuFor = null, pressedOpen = null, menuHas = ""; // the branch it is for; the one it was for when the pointer went down, before that closed it
+const menuTrigger = () => menuFor && inList("more", menuFor);
+/** [what to call it, what it does]. What only looks stays for one that was put away. */
+function rowItems(c) {
+  const now = c.points?.now;
+  return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
+    !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
+    now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
+}
+const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));
+function toggleRowMenu(trigger, id) {
+  const again = menuFor === id || pressedOpen === id;
+  pressedOpen = null;
+  if (again) return shutRowMenu(true);
+  const c = chat(id);
+  if (!rowItems(c).length) return;
+  shutRowMenu();
+  menuFor = id;
+  menuHas = itemsKey(c);
+  rowPop.setAttribute("aria-label", `‘${nameOf(c)}’ 갈래 메뉴`);
+  rowPop.replaceChildren(...rowItems(c).map(([label, go, where]) => h("button", { type: "button", role: "menuitem", tabIndex: -1, title: where, onclick: () => {
+    const from = menuTrigger() || trigger;
+    shutRowMenu(true); // the keys are back on the row before what was chosen takes them on
+    go(from);
+  } }, label)));
+  trigger.focus({ preventScroll: true }); // not every browser does that on a click
+  rowPop.showPopover();
+  trigger.setAttribute("aria-expanded", "true");
+  placeRowMenu();
+  rowPop.querySelector("button").focus({ preventScroll: true });
+}
+function shutRowMenu(back = false) {
+  if (!menuFor) return;
+  const trigger = menuTrigger();
+  menuFor = null;
+  if (rowPop.matches(":popover-open")) rowPop.hidePopover();
+  trigger?.setAttribute("aria-expanded", "false");
+  if (back) trigger?.focus({ preventScroll: true });
+}
+/** Under its button and ending where that ends; above where there is no room below. A button scrolled out of its list takes the menu with it. */
+function placeRowMenu() {
+  const trigger = menuTrigger();
+  if (!trigger) return shutRowMenu();
+  const at = trigger.getBoundingClientRect(), box = trigger.closest("#chats, .scroll")?.getBoundingClientRect();
+  if (box && (at.bottom <= box.top || at.top >= box.bottom)) return shutRowMenu();
+  const { offsetWidth: wideness, offsetHeight: high } = rowPop;
+  rowPop.style.left = `${Math.max(8, Math.min(at.right - wideness, innerWidth - wideness - 8))}px`;
+  rowPop.style.top = `${Math.max(8, at.bottom + high + 8 <= innerHeight ? at.bottom + 2 : at.top - high - 2)}px`;
+}
+/** After the list was drawn: still on its row, or gone when that row or what it offered is. */
+function keepRowMenu() {
+  if (!menuFor) return;
+  const c = chat(menuFor), within = rowPop.contains(document.activeElement);
+  if (!c || !menuTrigger()?.checkVisibility() || itemsKey(c) !== menuHas) return shutRowMenu(within);
+  menuTrigger().setAttribute("aria-expanded", "true");
+  placeRowMenu();
+}
+rowPop.addEventListener("toggle", () => { if (!rowPop.matches(":popover-open")) shutRowMenu(); }); // dismissed by a press outside
+rowPop.addEventListener("keydown", (e) => {
+  const all = [...rowPop.querySelectorAll("button")], at = all.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+  if (to !== undefined) { e.preventDefault(); all[(to + all.length) % all.length].focus(); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); shutRowMenu(true); }
+  else if (e.key === "Tab") shutRowMenu(true); // and on from the button, as the key goes
+});
+addEventListener("scroll", () => menuFor && placeRowMenu(), true);
+addEventListener("resize", () => menuFor && placeRowMenu());
+addEventListener("hashchange", () => shutRowMenu());
 
 /* ---------- putting a branch away from the list, and taking that back ---------- */
 
@@ -1306,11 +1396,10 @@ const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`
 /** A selector for the same control in a list after it is drawn again, or on return to it. */
 function spotSelector(el) {
   if (!el || el === document.body) return null;
-  const { fold, put, more, graft, sprout: from } = el.dataset, href = el.getAttribute("href");
+  const { fold, put, more, sprout: from } = el.dataset, href = el.getAttribute("href");
   if (fold) return `[data-fold="${CSS.escape(fold)}"]`;
   if (put) return `[data-put="${CSS.escape(put)}"]`;
   if (more) return `[data-more="${CSS.escape(more)}"]`;
-  if (graft) return `[data-graft="${CSS.escape(graft)}"]`;
   if (from) return `[data-sprout="${CSS.escape(from)}"]`;
   if (href) return `[href="${CSS.escape(href)}"]`;
   if (el.matches(".keep input")) return ".keep input";
@@ -1338,7 +1427,8 @@ async function tryAway(c, sure = {}) {
 /** The server looks at what is there now, not at what this page last saw. What still goes on and what waits for an answer is said first. */
 function putAway(button, c) {
   if (Date.now() - putAt < 500) return; // the next row has just moved under a second tap
-  const keys = byKeys(), back = () => keys && dialog.addEventListener("close", () => (inList("put", c.id)?.checkVisibility() ? inList("put", c.id) : inList("more", c.id))?.focus(), { once: true });
+  const keys = byKeys(), first = button.dataset.more ? ["more", "put"] : ["put", "more"]; // the menu button, when it was chosen there
+  const back = () => keys && dialog.addEventListener("close", () => (inList(first[0], c.id)?.checkVisibility() ? inList(first[0], c.id) : inList(first[1], c.id))?.focus(), { once: true });
   return send(button, () => tryAway(c), (out) => {
     if (out.done) return wentAway(c, out.done, keys);
     archiveDialog(c, out);
@@ -1365,7 +1455,7 @@ function canOrder(c) {
   const parent = chat(c.parent);
   return movable(c) && parent && state.sibling_order?.[parent.id] && (state.sibling_order[parent.id].manual || below(parent).filter((x) => !x.archived).length > 1);
 }
-function orderButtons(c, from = "row") {
+function orderButtons(c) {
   if (!canOrder(c)) return null;
   const parent = chat(c.parent), { seen, manual } = state.sibling_order[parent.id];
   const siblings = below(parent).filter((x) => !x.archived), at = siblings.findIndex((x) => x.id === c.id);
@@ -1378,21 +1468,16 @@ function orderButtons(c, from = "row") {
         dialog.close();
         toast(out.changed ? (action === "reset" ? "같은 단계의 갈래를 생성순으로 되돌렸어요." : "갈래 순서를 바꿨어요.") : (action === "reset" ? "이미 생성순이에요." : "이미 그 자리에 있어요."));
       });
-      if (!dialog.open) (from === "head" ? main.querySelector('.head button[aria-label="갈래 메뉴"]') : inList("more", c.id))?.focus();
+      if (!dialog.open) main.querySelector('.head button[aria-label="갈래 메뉴"]')?.focus();
     } }, label);
   return h("fieldset", { class: "field" }, h("legend", {}, "같은 단계의 갈래 순서"),
     h("div", { class: "buttons" }, choice("up", "위로", at <= 0), choice("down", "아래로", at < 0 || at === siblings.length - 1),
       choice("top", "맨 위로", at <= 0), choice("reset", "생성순으로 초기화", !manual)));
 }
-/** For a finger, which cannot point at a row without opening it, and for what has no icon of its own. One that was put away can only be looked at. */
-function rowMenu(c) {
+/** Over a conversation that was put away, which can only be looked at. */
+function awayMenu(c) {
   dialog.className = "";
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c),
-    movable(c) && h("button", { type: "button", onclick: () => startNew(c.id) }, h("b", {}, "새 갈래 시작하기"), h("small", {}, "이 대화 아래에서 빈 대화로 시작해요.")), leadButtons(c),
-    orderButtons(c),
-    !c.archived && h("button", { type: "button", onclick: (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); } }, h("b", {}, "보관하기"), h("small", {}, "목록에서 숨겨요. 대화는 그대로 있고 다시 열 수 있어요.")),
-    movable(c) && h("button", { type: "button", onclick: () => graftDialog(c) }, h("b", {}, "다른 대화 아래로 옮기기"), h("small", {}, "대화, 작업, 하위 갈래가 그대로 함께 가요.")),
-    button("닫기", () => dialog.close())));
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c), leadButtons(c), button("닫기", () => dialog.close())));
   dialog.showModal();
 }
 /** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
@@ -2160,7 +2245,7 @@ function chatScreen(data, route) {
   const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? rowMenu(c) : branchMenu(c)) }, "⋯")),
+  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     stepsBox(data),
@@ -2707,7 +2792,7 @@ function branchDialog(who, m) {
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
-  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), leadButtons(c), guideButton(c), orderButtons(c, "head"), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
+  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
     movable(c) && button("다른 대화 아래로 옮기기", () => graftDialog(c)), movable(c) && c.back && button("옮기기 전 자리로 되돌리기", () => { dialog.close(); moveBack(c.id, c.move); }), movesFold(c, current?.chat?.id === c.id && current.moves)],
     () => api(`chats/${c.id}`, { title: title.value }));
 }
@@ -3044,11 +3129,12 @@ function draw(force = false) {
   const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
-    const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .graft, .sprout), input")], at = spots().indexOf(on);
+    const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
     box.replaceChildren(...chatList(seat).filter(Boolean));
     box.scrollTop = sideAt;
-    if (on) (sameIn(box, on) || (on.matches(".put, .row-more, .graft, .sprout") ? null : spots()[at]))?.focus({ preventScroll: true }); // never the button of another branch
+    if (on) (sameIn(box, on) || (on.matches(".put, .row-more, .sprout") ? null : spots()[at]))?.focus({ preventScroll: true }); // never the button of another branch
     listed = side;
+    keepRowMenu();
   }
   drawTimes();
   for (const item of away) if (chat(item.id) && !chat(item.id).archived && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
@@ -3147,6 +3233,7 @@ function draw(force = false) {
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
   shown = onScreen = r.key;
+  keepRowMenu();
 }
 
 addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen a conversation was opened from
