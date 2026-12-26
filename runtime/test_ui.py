@@ -69,12 +69,18 @@ class Page(unittest.TestCase):
             self.skipTest("Chrome is not installed")
         self.addCleanup(self.browser.close)
 
+    def classify(self, task, term="no_effect"):
+        from test_chat import ChatCase
+        ChatCase.classify(self, task, term)
+
     def result(self, title, text, judged=False, **more):
         """judged: the user said they will look at the result themselves."""
         soon = datetime.now(timezone.utc) + timedelta(hours=3)
         self.c.say("H-1", title + (". 결과는 내가 검수할게" if judged else ""), cards=[])
         m = self.c.read("H-1")["waiting"][-1]["id"]
         task = self.c.reply("elm", "H-1", [m], "네", "taking", title, AGREED, soon)["task"]["id"]
+        if judged:
+            self.classify(task, "hold")
         self.s.done("elm", task, 1, "completed", text, [PROOF], **more)
         return task
 
@@ -82,6 +88,8 @@ class Page(unittest.TestCase):
         self.c.say("H-1", title + (". 결과는 내가 검수할게" if judged else ""), cards=[])  # another request, about none of the cards there
         m = self.c.read("H-1")["waiting"][-1]["id"]
         task = self.c.reply("elm", "H-1", [m], "네", "taking", title, "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        if judged:
+            self.classify(task, "hold")
         if hours < 0:
             self.s._run(lambda db, now: db.execute("UPDATE tasks SET next_check=? WHERE id=?", (now + hours * 3600, int(task[2:]))))
         return task

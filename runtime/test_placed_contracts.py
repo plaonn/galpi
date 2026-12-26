@@ -17,7 +17,7 @@ HELD = dict(v=1, responsibility="held", turn=1)
 ROUTES = ("reply", "register")
 KINDS = ("delivery", "objective", "legacy")
 PLANS = {"delivery": PLAN, "objective": EXTERNAL, "legacy": None}
-PLAIN = "표를 정리했어요"  # a report without a contract is read for words such as 미실행, so it must carry none of them
+PLAIN = "표를 정리했어요"
 
 
 class PlacedCase(Placing):
@@ -29,23 +29,25 @@ class PlacedCase(Placing):
             out = self.c.reply("elm", self.above, words, "갈래에서 확인할게요.", "taking", "첫 후보", "결과 보고", self.at(5),
                                report_only=report, destination=self.there if destination is None else destination,
                                contract=plan and dict(v=1, responsibility="take", plan=plan))
+            self.classify(out["task"]["id"])
             return out["task"]["id"]
         task = self.register(words, destination, report_only=report, contract=plan)["task"]["id"]
         self.c.reply("elm", self.above, words, "갈래에서 확인할게요.", "answered", task=task, contract=plan and HELD)
+        self.classify(task)
         return task
 
     def statement(self, task, kind, words=None):
         """A final note where one is needed, then what `done` is to carry."""
         words = words or [self.word]
         if kind == "legacy":
-            return None
+            return self.late(task)
         if kind == "delivery":
             return result(*words)
         self.s.note("elm", task, "합성 표본을 대조", METRICS, FINDING)
         return attested(words[0], self.c.about(task)["work_contract"]["evidence_event"]) | dict(sources=words)
 
     def report(self, task, statement, **changes):
-        return self.c.done(**(dict(me="elm", task=task, turn=1, outcome="completed", summary=FINDING if statement else PLAIN, evidence=METRICS,
+        return self.c.done(**(dict(me="elm", task=task, turn=1, outcome="completed", summary=FINDING if statement and not statement.get("late") else PLAIN, evidence=METRICS,
                                    report_only=True, contract=statement) | changes))
 
     def move(self, task, to):
@@ -104,6 +106,7 @@ class Bound(PlacedCase):
         self.assertEqual(self.c.about(task)["work_contract"]["origin"]["messages"], [self.word])
         self.c.reply("elm", self.above, [self.word], "네", "answered", task=task, contract=HELD)
         self.c.reply("elm", self.there, [here], "네", "answered", task=task, contract=HELD)
+        self.classify(task)
         self.assertEqual(self.report(task, result(self.word, here))["task"]["result"], "completed")
 
     def test_words_of_two_conversations_without_a_destination_are_still_refused(self):
@@ -259,6 +262,7 @@ class Histories(PlacedCase):
         consent_chat = fresh_chat("옛 동의")
         consent_message = self.ask(consent_chat, "scoped 동의 일. 결과는 내가 검수할게")
         consent_task = self.c.reply("elm", consent_chat, [consent_message], "맡을게요", "taking", "scoped 동의", "완료", self.at(5))["task"]["id"]
+        self.classify(consent_task, "hold")
         self.c.done("elm", consent_task, 1, "completed", PLAIN, METRICS)
         self.c.withdraw_request("elm", consent_task, "확인", 2, "확인", self.at(6))
         self.c.ask_report("elm", consent_task, 3, "보고만 받을까요?")
@@ -269,6 +273,7 @@ class Histories(PlacedCase):
         consent_chat_declined = fresh_chat("옛 거절")
         consent_message_declined = self.ask(consent_chat_declined, "scoped 거절 일. 결과는 내가 검수할게")
         consent_task_declined = self.c.reply("elm", consent_chat_declined, [consent_message_declined], "맡을게요", "taking", "scoped 거절", "완료", self.at(5))["task"]["id"]
+        self.classify(consent_task_declined, "hold")
         self.c.done("elm", consent_task_declined, 1, "completed", PLAIN, METRICS)
         self.c.withdraw_request("elm", consent_task_declined, "확인", 2, "확인", self.at(6))
         self.c.ask_report("elm", consent_task_declined, 3, "보고만 받을까요?")
@@ -344,9 +349,10 @@ class Later(PlacedCase):
                         self.held_back(task, None)
 
     def test_where_it_was_asked_still_counts_after_the_task_was_moved(self):
-        task = self.take("legacy")  # the control: moving alone holds nothing back
+        task = self.take("legacy")
         self.move(task, self.c.open("elm", "옮겨도 됨")["id"])
-        self.assertEqual(self.report(task, None)["task"]["result"], "completed")
+        self.held_back(task, None)
+        self.held_back(task, self.late(task))
         self.setUp()
         for how in ("unanswered", "judge"):
             for where in ("above", "there"):
@@ -366,6 +372,7 @@ class Later(PlacedCase):
         self.c.reply("elm", self.there, [here], "네", "answered", task=task, contract=HELD)
         self.held_back(task, result(self.word, here))
         self.c.reply("elm", self.above, [said], "네", "answered", contract=NONE)  # answered, and it asks for no review
+        self.classify(task)
         self.assertEqual(self.report(task, result(self.word, here))["task"]["result"], "completed")
 
     def another(self):
@@ -402,6 +409,7 @@ class Later(PlacedCase):
                     if how in ("chosen", "answered"):  # the user's own choice, answered, leaves nothing open
                         for said in self.c.read(self.there)["waiting"]:
                             self.c.reply("elm", self.there, [said["id"]], "네", "answered", task=task, contract=HELD if kind != "legacy" else None)
+                        self.classify(task)
                         self.assertEqual(self.report(task, self.statement(task, kind))["task"]["result"], "completed")
 
     def test_a_button_on_another_tasks_card_is_that_tasks_and_bare_words_hold_until_answered(self):
@@ -418,6 +426,7 @@ class Later(PlacedCase):
                         said = self.ask(self.above, "그걸로 해")
                         self.held_back(task, self.statement(task, kind))
                         self.c.reply("elm", self.above, [said], "네", "answered", contract=NONE)
+                        self.classify(task)
                     self.assertEqual(self.report(task, self.statement(task, kind))["task"]["result"], "completed")
 
 
@@ -493,6 +502,7 @@ class Wire(unittest.TestCase):
                                    user_messages=[word], next_check="2099-01-01T09:00:00+09:00", report_only=True, destination=there,
                                    contract=EXTERNAL)["task"]["id"]
                     self.ok("elm", "reply", chat=above, messages=[word], task=task, text="측정할게요.", result="answered", contract=HELD)
+                test_server.classify(self, task)
                 self.ok("elm", "add_note", task=task, text="표본 대조", summary=FINDING, evidence=METRICS)
                 info = self.ok("elm", "get_record", ref=task)["work_contract"]
                 self.assertEqual((info["origin"], f"H-{info['chat']}"), ({"chat": int(above[2:]), "messages": [word]}, there))
@@ -520,6 +530,7 @@ class Screens(test_ui.Page):
                     task = self.c.reply("elm", above, [word], "갈래에서 측정할게요.", "taking", "후보", "측정",
                                         datetime.now(timezone.utc) + timedelta(hours=1), report_only=True, destination=there,
                                         contract=dict(v=1, responsibility="take", plan=EXTERNAL))["task"]["id"]
+                    self.classify(task)
                     self.c.s.note("elm", task, "표본 대조", METRICS, FINDING)
                     self.c.done("elm", task, 1, "completed", FINDING, METRICS, report_only=True,
                                 contract=attested(word, self.c.about(task)["work_contract"]["evidence_event"]))
