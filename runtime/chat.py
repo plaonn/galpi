@@ -36,7 +36,7 @@ started from the project and with what hangs below that by now (`_project_of`). 
 A task that only keeps an eye on something is so because the user or its assistant said so (`kinds`), never because of its times or its title. Nothing about the
 work changes with it, but putting its branch away is not asked about. That holds only while the assistant has taken it and nothing of it waits for the user, and
 it ends with the first result handed in: what comes after that is work like any other until somebody says so again.
-Words of an assistant that sound like something to come and belong to no work are kept in sight (`messages.loose`). Saying that nothing is left (`nothing_left`) takes
+Words of an assistant that sound like something to come and belong to no work are kept in sight (`messages.loose`); they are answered all the same. Saying that nothing is left (`nothing_left`) takes
 them out of the way, but not where the words themselves say when, or what the user will hear or get. The assistant can settle such a warning about its own words, with
 a reason and what shows it. The words stay as they are, `loose_log` keeps who said what about them, and the user can put the warning back.
 What is said never chooses, accepts or sends back anything. A decision is never changed. One that no longer fits is withdrawn, or replaced by a new one (`replaces`), and stays to be seen.
@@ -79,7 +79,7 @@ _STANDING_CONVERT = re.compile(
 _STANDING_END = re.compile(r"(?:이제 *)?(?P<target>S-[1-9][0-9]*|이 *지속 *역할)(?:은|는|을|를)? *(?:종료해|끝내) *(?:줘|주세요)[.!。！]*", re.I)
 _STANDING_CREATE = re.compile(
     r"앞으로 *(?:이 *갈래(?:에서는|는) *)?(?:내가 *글 *올릴 *때마다 *)?"
-    r"(?P<command>(?:체크리스트|\[[가-힣A-Za-z0-9]{1,80}\])(?: *관점으로 *계속 *봐| *상시 *검토 *맡아| *지속 *역할로 *맡아) *(?:줘|주세요))[.!。！]*")
+    r"(?P<command>[가-힣A-Za-z0-9]{1,80}(?: *관점으로 *계속 *봐| *상시 *검토 *맡아| *지속 *역할로 *맡아) *(?:줘|주세요))[.!。！]*")
 
 
 def _command_target(text):
@@ -1232,19 +1232,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 "SELECT 1 FROM tasks WHERE id=? AND state='open' AND holder=? AND acked_at IS NOT NULL AND next_check>?", (about, me, now)).fetchone()
             if task and not held:
                 raise Refused(f"{task}은(는) 지금 내가 맡고 있고 다음 확인 시각이 남은 작업이 아닙니다. 먼저 ack하거나 add_note로 시각을 고쳐 주세요.")
+            # Without a reply contract the wording only puts a warning on the answer. It never refuses one: what is owed is said in a contract.
             loose = contract is None and not taking and not (task and held) and promises(text)  # in the conversation of a task too: it may be a promise of something else
             held_back = loose and nothing_left  # it says there is nothing to come: so it is, unless the very words say otherwise
-            here = [t for t in self._in(db, c["id"]) if t["state"] == "open" and t["worker"] == me and (not about or t["id"] == about)] if loose and not nothing_left else []
-            mine = " / ".join(f"T-{t['id']}" for t in here if t["holder"] == me and t["acked_at"] and t["next_check"] > now)
-            if mine:
-                raise Refused(f"나중에 하겠다는 말로 보입니다. 이 대화의 일({mine})에 관한 약속이면 task에 그 번호를 적어 주세요. 다른 일이면 result를 taking으로 하고 title, done_when, next_check를 적어 따로 맡으세요. "
-                              "정말 남은 일이 없으면 nothing_left를 true로 보내세요. 사용자에게는 ‘맡은 기록 없음’으로 보입니다.")
-            shown = " / ".join(f"T-{t['id']}" for t in here if t["holder"] == USER)
-            if shown and about:
-                raise Refused(f"{shown}은(는) 지금 사용자가 결과를 확인하는 차례라 이어서 할 수 없습니다. 이 결과에 관한 확인·보완이면 review_action과 review_turn으로 맡으세요. 사용자가 ‘고쳐 달라고 하기’를 눌러도 됩니다. 새로 할 일이면 result를 taking으로 하고 title, done_when, next_check를 적어 주세요.")
-            if loose and not nothing_left:
-                raise Refused("나중에 하겠다는 말로 보이지만 맡은 기록이 없습니다. 새로 할 일이면 result를 taking으로 하고 title, done_when, next_check를, 이미 맡은 일이면 task를 적어 주세요. "
-                              "정말 남은 일이 없으면 nothing_left를 true로 보내세요. 사용자에게는 ‘맡은 기록 없음’으로 보입니다.")
             if contract:
                 loose = contract.responsibility in ("deliver", "archive")
             elif held_back:
@@ -1288,6 +1278,14 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             received = self._message_contract(db, now, me, c["id"], said, contract)
             if contract and contract.responsibility == "none" and promises(text):
                 received["hint"] = "나중에 할 일이 있다면 작업과 연결하세요."
+            elif contract is None and loose and not nothing_left:  # which work it may have been about: told beside the delivered answer
+                here = [t for t in self._in(db, c["id"]) if t["state"] == "open" and t["worker"] == me and (not about or t["id"] == about)]
+                mine = " / ".join(f"T-{t['id']}" for t in here if t["holder"] == me and t["acked_at"] and t["next_check"] > now)
+                shown = " / ".join(f"T-{t['id']}" for t in here if t["holder"] == USER)
+                if mine:
+                    received["hint"] = f"답은 전달했습니다. 이 대화의 일({mine})에 관한 약속이면 settle_warning에 how=tracked, work에 그 번호를 적어 연결하세요."
+                elif shown and about:
+                    received["hint"] = f"답은 전달했습니다. {shown}은(는) 사용자가 결과를 확인하는 차례입니다. 그 결과를 확인·보완하려면 withdraw_request로 거둔 뒤 이어 가세요."
             name = self._to_name(db, self._chat(db, chat), True) if text and (contract or any(means(x) for x in (text, *(m["text"] for m in asked)))) else {}
             return {"chat": f"H-{c['id']}"} | received | name | ({"flagged": {"message": said, "next": FLAGGED.format(NO_TOOL)}} if loose else {}) | ({"task": self.s._brief(self.s._task(db, made), now), "next": REPORT_NEXT if report_only else AFTER_TAKING.format(f"T-{made}")} if made else {}) | (
                 {"task_chat": f"H-{there['id']}"} if there and made else {}) | (

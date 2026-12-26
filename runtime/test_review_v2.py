@@ -137,6 +137,34 @@ class Boundary(CardCase):
             self.refused("허용 없이는", self.report, b)
             self.report(a)
 
+    def test_a_promise_beside_work_is_recorded_and_closes_nothing(self):
+        for held_by_user in (False, True):
+            t = self.work("표" + str(held_by_user))
+            if held_by_user:
+                self.c.done("elm", t, 1, "completed", "결과", ["표"])
+            m, _ = self.words("고쳐 줘", cards=[])
+            out = self.answer(m)  # "네." is no promise
+            self.assertNotIn("flagged", out)
+            m, _ = self.words("이것도", cards=[])
+            self.c.read(self.h, me="elm")
+            out = self.c.reply("elm", self.h, [m], "내일 고칠게요.", "answered")
+            self.assertIn("flagged", out)
+            self.assertEqual((self.s.get(t)["state"], self.s.get(t)["holder"]), ("open", "user" if held_by_user else "elm"))
+            self.assertTrue(self.terms(t)["pending_inputs"])
+            if not held_by_user:
+                self.refused("비서 처리 대기", self.report, t)
+
+    def test_a_new_standing_role_is_typed_as_before(self):
+        for i, name in enumerate(("코드", "체크리스트")):
+            h = self.c.open("elm", "역할" + name)["id"]
+            text = f"앞으로 이 갈래는 {name} 상시 검토 맡아 줘"
+            m, _ = self.words(text, chat=h, cards=[])
+            self.c.standing_create("elm", h, name, "검토", m, text, 0, len(text))
+        h = self.c.open("elm", "부정")["id"]
+        text = "앞으로 이 갈래는 코드 상시 검토 맡아 줘 말고 그만"
+        m, _ = self.words(text, chat=h, cards=[])
+        self.refused("명시적인 지시", self.c.standing_create, "elm", h, "코드", "검토", m, text, 0, len(text))
+
     def test_task_number_command_and_foreign_messages(self):
         a, b = self.work("가", hold=True), self.work("나")
         self.classify(b)

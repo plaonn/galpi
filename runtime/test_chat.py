@@ -100,12 +100,11 @@ class Words(ChatCase):
         for text in ("알겠습니다.", "이렇게 바뀌었어요", "네, 끝났어요", "회의는 4시예요", "어떻게 할까요?"):
             self.assertFalse(promises(text), text)
 
-    def test_a_promise_without_a_task_is_refused_and_shown_if_insisted(self):
+    def test_wording_never_refuses_an_answer_it_only_warns(self):
         chat, m = self.say("6시에 알려줘")
-        with self.assertRaisesRegex(Refused, "맡은 기록이 없습니다"):
-            self.c.reply("elm", chat, [m], "네, 6시에 알려드릴게요.", "answered")
-        self.assertEqual(len(self.c.read(chat)["waiting"]), 1)  # refused: still waiting
-        self.c.reply("elm", chat, [m], "네, 6시에 알려드릴게요.", "answered", nothing_left=True)
+        out = self.c.reply("elm", chat, [m], "네, 6시에 알려드릴게요.", "answered")
+        self.assertIn("flagged", out)
+        self.assertEqual(self.c.read(chat)["waiting"], [])  # delivered and recorded
         self.assertEqual(self.kinds("stalled"), ["words"])
         words = self.c.state()["stalled"][0]["message"]["id"]
         task = self.c.give_message(words)["task"]
@@ -178,7 +177,8 @@ class Warnings(ChatCase):
             self.assertIn("settle_warning", out["flagged"]["next"])
         self.assertEqual(self.kinds("stalled"), ["words"] * (len(self.REAL) + 1))
         chat, m = self.say("또?")
-        self.refused("맡은 기록이 없습니다", self.c.reply, "elm", chat, [m], "두 카드는 그대로 두겠습니다.", "answered")
+        out = self.c.reply("elm", chat, [m], "두 카드는 그대로 두겠습니다.", "answered")  # not saying nothing is left: warned, not refused
+        self.assertEqual((self.c.show(chat)["messages"][-1]["id"], self.kinds("stalled")), (out["flagged"]["message"], ["words"] * (len(self.REAL) + 2)))
 
     def test_nine_of_the_kinds_that_were_in_the_way(self):
         """Made-up words of the same kinds: three belong to work that goes on, two explain, three think aloud, one is about cards that are there."""
@@ -3288,10 +3288,8 @@ class Kept(ChatCase):
         t = self.take()["id"]
         chat = self.c.say_on_task(t, "참, 영화도 찾아줘")["chat"]
         m = self.c.read(chat)["waiting"][0]["id"]
-        before = self.rows()
-        self.refused(f"이 대화의 일\\({t}\\)", self.c.reply, "elm", chat, [m], "내일 영화 찾아서 알려드릴게요", "answered")
-        self.assertEqual(self.rows(), before)
-        self.c.reply("elm", chat, [m], "내일 영화 찾아서 알려드릴게요", "answered", nothing_left=True)
+        out = self.c.reply("elm", chat, [m], "내일 영화 찾아서 알려드릴게요", "answered")
+        self.assertIn(f"이 대화의 일({t})", out["hint"])  # delivered, and told which work it may be
         last = self.c.show(chat)["messages"][-1]
         self.assertEqual((last.get("task"), last["loose"], self.kinds("stalled")), (None, True, ["words"]))
         m = self.say("표는 언제 돼?", chat=chat)[1]
@@ -3310,7 +3308,10 @@ class Kept(ChatCase):
         t = self.take()["id"]
         self.s.done("elm", t, 1, "completed", "초안")
         chat = self.c.say_on_task(t, "제목을 줄여줘")["chat"]
-        self.refused("고쳐 달라고 하기", self.c.reply, "elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "줄일게요", "answered")
+        out = self.c.reply("elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "줄일게요", "answered")
+        self.assertIn(f"{t}은(는) 사용자가 결과를 확인하는 차례", out["hint"])
+        self.assertIn("flagged", out)
+        self.assertEqual((self.c.task(t)["state"], self.s.get(t)["holder"]), ("open", "user"))  # the answer took nothing back and closed nothing
 
     def test_a_notice_about_ended_work_cannot_hide_a_promise(self):
         t = self.take()["id"]

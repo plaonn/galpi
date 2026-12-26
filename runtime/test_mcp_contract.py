@@ -10,7 +10,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(len(current["tools"]), 38)
         self.assertEqual(fingerprints(current), {
             "tools": "bcfb29fbceb37fdcbb7dfdbead6886309645fc81d17b6e4838d931ee0f4b511e",
-            "instructions": "1d5d1ae77cf0bd974e4b50bc3817295dde28740566a5ae1ec759b34823a88918",
+            "instructions": "bcc636f0ab8155d78b96a97097a1ea775e953c8e0450a95d6f6e049b029617ef",
         })
 
     def setUp(self):
