@@ -125,7 +125,7 @@ async function api(path, body, signal) {
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", headers: had ? { "If-None-Match": had.tag } : {} }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
     if (write) { underway -= 1; if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
@@ -1965,7 +1965,7 @@ function toCard(t, data) {
   shut();
   jump(id);
 }
-const grouped = (data) => !data.chat.base && data.steps && data.own.length > 0;
+const grouped = (data) => !data.chat.base && data.own.length > 0 && data.steps?.steps.some((x) => x.owned_tasks?.length);
 const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
   h("h2", {}, grouped(data) ? `걸음 ${data.steps.steps.length}` : `이 대화의 작업 ${own(data).busy.length}`),
   h("p", { class: "dim steps-count" }, grouped(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), taskList(data)];
@@ -2256,7 +2256,7 @@ const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료
 /** A step on a task says what that task is now, in more words than its badge: not taken yet, late, or closed without getting done. */
 function stepState(x, t) {
   const now = x.task_now;
-  if (!x.derived) return STEP[x.status];
+  if (!now || x.derived === false) return STEP[x.status];
   if (now.state !== "open") return now.result === "cancelled" ? ["그만둠", ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
   if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];
   if (needsMe(t) || talks(t)) return phase(t);
@@ -2267,7 +2267,7 @@ function stepState(x, t) {
 }
 function stepItem(x, data, rank) {
   const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat);
-  const tasks = [...x.owned_tasks].sort((a, b) => rank.get(a) - rank.get(b));
+  const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
   return h("li", { value: x.sequence, "data-step": x.step },
     h("span", { class: `badge ${kind}` }, word), " ", h("span", { class: "step-text" }, x.text),
     x.evidence && h("p", { class: "dim" }, x.evidence),
@@ -2282,7 +2282,7 @@ function stepCounts(data) {
 function stepList(data) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
   // Within a parallel group, keep tasks waiting for the user easy to find.
-  const priority = (x) => x.owned_tasks.reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
+  const priority = (x) => (x.owned_tasks || []).reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
   const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || priority(a) - priority(b));
   return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x) => stepItem(x, data, rank))),
     h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 같은 번호는 함께 진행해요."),

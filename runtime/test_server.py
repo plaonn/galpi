@@ -738,6 +738,10 @@ class Live(unittest.TestCase):
         edited = self.ok("elm", "change_steps", chat=a, version=listed["version"], reason="진행 정리",
                          changes=[dict(do="add", text="생략", sequence=1, status="dropped"), dict(do="add", text="검토", sequence=2)])
         self.assertEqual(edited["steps"][1]["status"], "dropped")
+        for headers, status in (({}, "stopped"), ({"X-Step-Homes": "1"}, "dropped")):
+            detail = client.get("/api/chats/" + a, headers=headers).json()
+            self.assertEqual(detail["steps"]["steps"][1]["status"], status)
+            self.assertEqual(detail["own"], [task])
         owned = self.ok("elm", "change_steps", chat=a, version=edited["version"], reason="검토 단계로",
                         changes=[dict(do="own", step=edited["steps"][-1]["step"], task=task)])
         self.assertEqual([s["owned_tasks"] for s in owned["steps"]], [[], [task]])

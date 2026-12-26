@@ -857,6 +857,12 @@ class Web:
             if moved:
                 response.headers["X-Moved"] = moved[0]
             return response
+        # A tab already open during an upgrade only knows the legacy terminal
+        # "stopped" badge. An unknown status prevents it rendering the entire chat.
+        if what[0] == "chats" and out.get("steps") and request.headers.get("X-Step-Homes") != "1":
+            for step in out["steps"]["steps"]:
+                if step["status"] == "dropped":
+                    step["status"] = "stopped"
         response = answered(request, out)
         if mark:
             response.headers["X-Mark"] = mark
