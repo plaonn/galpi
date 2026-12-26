@@ -51,10 +51,11 @@ import re
 
 import contracts as ct
 import review as rv
+from kept import Told
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
 from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
-from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
+from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, UNACKED_STALL, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
 
 REVIEW_TERM = rv.TERM
 SEALED = "읽을 수 없는 다른 대화에서 남긴 조건입니다."  # in place of what an assistant may not read
@@ -3433,6 +3434,24 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         first = next(iter(self._asked(db, t["id"])), None)
         return out | {"chat": f"H-{t['chat']}" if t["chat"] else None, "chat_move": self._shift(db, t["id"]), "origin": {"chat": f"H-{first['chat']}", "message": first["id"]} if first else None}
 
+    def _holds_until(self, db, now):
+        """The first second at which the same records are told differently in `state`: another minute is said, something becomes late, a watch is due,
+        or what was finished goes out of the list. Whatever in `state` looks at the time has its line here."""
+        said = lambda query, *given: db.execute(query, given).fetchone()[0]
+        names = sorted(self.s.members())
+        held = f"state='open' AND holder<>'{USER}' AND holder IN ({','.join('?' * len(names))})"  # of nobody else's turn is lateness told
+        ends = [
+            (now // 60 + 1) * 60,
+            said(f"SELECT MIN(next_check)+1 FROM tasks WHERE {held} AND acked_at IS NOT NULL AND next_check>=?", *names, now),
+            *(said(f"SELECT MIN(handed_at)+? FROM tasks WHERE {held} AND acked_at IS NULL AND requester{same}? AND handed_at>=?", wait + 1, *names, USER, now - wait)
+              for same, wait in (("=", REPLY_STALL), ("<>", UNACKED_STALL))),
+            said("SELECT MIN(at)+? FROM messages WHERE sender=? AND handled_at IS NULL AND at>=?", REPLY_STALL + 1, USER, now - REPLY_STALL),
+            said("SELECT MIN(closed_at)+? FROM tasks WHERE state='closed' AND requester=? AND closed_at>?", RESULT_WINDOW, USER, now - RESULT_WINDOW),
+            said("SELECT MIN(MIN(until,CASE WHEN ?1-COALESCE(NULLIF(last_ok,0),started_at)<=allowed_gap THEN COALESCE(NULLIF(last_ok,0),started_at)+allowed_gap+1 ELSE until END))"
+                 " FROM runs WHERE ended_at IS NULL", now),
+        ]
+        return min(t for t in ends if t is not None)
+
     def state(self):
         """Everything the first screen and the list of conversations need."""
         def work(db, now):
@@ -3485,11 +3504,11 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
-            return {"sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
+            return Told(self._holds_until(db, now), {"sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
-                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]}
+                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]})
 
         return self._read(work)
 

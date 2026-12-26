@@ -282,6 +282,52 @@ class Waiting(CardCase):
             self.assertEqual(first.result().status_code, 200)
             self.assertEqual(second.result().status_code, 401)
 
+    def test_one_list_is_made_for_all_who_ask_while_it_is_still_so(self):
+        made, state = [], self.c.state
+        counted = mock.patch.object(self.c, "state", lambda: made.append(1) or state())
+        self.s.clock = lambda: self.now  # it stands still
+        with counted, ThreadPoolExecutor(8) as pool:
+            answers = list(pool.map(lambda _: self.get("/api/state"), range(8)))
+            self.assertEqual({a.status_code for a in answers}, {200})
+            self.assertEqual(len({a.headers["etag"] for a in answers} | {a.headers["x-mark"] for a in answers}), 2)
+            self.assertEqual(len(made), 1)
+
+            self.c.say(self.h, "새로 쓴 말")  # written: the very next one has it
+            after = self.get("/api/state")
+            self.assertEqual((len(made), after.headers["x-mark"]), (2, self.s.changes.version()))
+            self.assertNotEqual(after.headers["etag"], answers[0].headers["etag"])
+            self.assertEqual(next(c for c in after.json()["chats"] if c["id"] == self.h)["last"]["text"], "새로 쓴 말")
+            self.assertEqual(self.get("/api/state", **{"If-None-Match": after.headers["etag"]}).status_code, 304)
+            self.assertEqual(len(made), 2)
+
+            self.assertEqual(httpx.get(self.url + "/api/state").status_code, 401)  # let in first, whatever is kept
+            self.names = {*self.names, "fern"}
+            self.assertIn("fern", self.get("/api/state").json()["assistants"])
+            self.names = self.names - {"fern"}
+            self.assertNotIn("fern", self.get("/api/state").json()["assistants"])
+            made.clear()
+            self.assertEqual((self.get("/api/state").status_code, len(made)), (200, 0))
+            self.now += 60  # another minute, and later still what is late
+            self.assertNotEqual(self.get("/api/state").json()["now"], after.json()["now"])
+            self.assertEqual(len(made), 1)
+            self.ahead = 400 * 86400
+            self.assertEqual(self.get("/api/state").status_code, 401)
+
+    def test_a_list_read_while_something_was_written_is_not_kept(self):
+        self.s.clock = lambda: self.now
+        ordered = self.c._ordered_chats
+
+        def overtaken(db):
+            out = ordered(db)
+            with mock.patch.object(self.c, "_ordered_chats", ordered):
+                self.c.say(self.h, "읽는 사이에 쓴 말")
+            return out
+
+        with mock.patch.object(self.c, "_ordered_chats", overtaken):
+            old = self.get("/api/state")
+        self.assertNotEqual(old.headers["x-mark"], self.s.changes.version())
+        self.assertEqual(next(c for c in self.get("/api/state").json()["chats"] if c["id"] == self.h)["last"]["text"], "읽는 사이에 쓴 말")
+
     def test_n5_a_version_from_before_a_restart_is_answered_at_once(self):
         self.c.say(self.h, "안녕")
         old = self.s.changes.version()
