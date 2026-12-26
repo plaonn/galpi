@@ -94,7 +94,7 @@ INSTRUCTIONS = """\
 조회하지 못한 구간을 '변경 없음'이라고 말하지 마세요.
 
 바깥의 일(파일, 배포, 메일 등)을 끝낸 것과 갈피의 기록(작업, 대화)을 닫은 것은 따로입니다. 한쪽을 했다고 다른 쪽도 됐다고 말하지 마세요.
-대화를 보관할 수 있다거나 없다고 말하기 전에 read_chat이나 my_chats의 archive를 그때 확인하세요. ok면 지금 change_chat이 받아들입니다. 아니면 blockers의 까닭을 그대로 말하세요(하위 갈래의 이름은 my_chats에 있습니다). 답하지 않은 메시지만 막고 있으면 답한 뒤 다시 보세요. user_confirms가 비어 있으면 사용자는 화면에서 바로 보관할 수 있고, 있으면 그것을 확인한 뒤 보관할 수 있습니다. 기본 대화는 누구도 보관할 수 없습니다. ok는 보관하라는 뜻이 아닙니다. 보관했다고 말하는 것은 change_chat이 성공한 뒤에만 하세요.
+대화를 보관할 수 있다거나 없다고 말하기 전에 read_chat이나 my_chats의 archive를 그때 확인하세요. ok면 지금 change_chat이 받아들입니다. 아니면 blockers의 까닭을 그대로 말하세요. 답하지 않은 메시지만 막고 있으면 답한 뒤 다시 보세요. user_confirms가 비어 있으면 사용자는 화면에서 바로 보관할 수 있고, 있으면 그것을 확인한 뒤 보관할 수 있습니다. 기본 대화는 누구도 보관할 수 없습니다. ok는 보관하라는 뜻이 아닙니다. 보관했다고 말하는 것은 change_chat이 성공한 뒤에만 하세요.
 
 사용자에게 묻거나 알릴 때는 contact_user를 쓰세요. 갈피의 대화로 바로 보냅니다. proceed가 false면 보내지 않았으니 기존 답을 쓰세요.
 사용자가 갈피 밖에서 답했으면 답을 들은 비서가 record_answer로 남기세요.
@@ -319,7 +319,7 @@ def build(store, hooks, chats):
 
     @mcp.tool(annotations=ADDS)
     def change_chat(ctx: Context, chat: str, title: str = "", archived: bool | None = None, contract: ct.Naming = None) -> dict:
-        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지, 끝나지 않은 작업(조용히 지켜보는 추적은 제외), 열린 하위 갈래가 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다."""
+        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지나 끝나지 않은 작업(조용히 지켜보는 추적은 제외)이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다."""
         return chats.change(me(ctx), chat, title, archived, contract=contract)
 
     @mcp.tool(annotations=LOOKS)
