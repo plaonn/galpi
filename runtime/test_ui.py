@@ -1671,6 +1671,15 @@ class PutAway(Page):
                 notice.get_by_role("button").click()
                 self.until(0, lambda: row("상위").get_by_text("보관됨").count())
                 self.assertFalse(self.away(ids["상위"]))
+                # Assistant archiving the parent alone keeps the active child visible and accessible in the UI
+                self.c.change("elm", ids["상위"], archived=True)
+                page.evaluate("refresh(true)")
+                self.until(1, lambda: row("상위").get_by_text("보관됨").count())
+                self.assertEqual(names(), was)
+                row("하위").locator("a").click()
+                page.locator(".head h1", has_text="하위").wait_for()
+                page.locator(".path a", has_text="상위 (보관됨)").wait_for()
+                self.c.change("user", ids["상위"], archived=False)
                 page.close()
 
     def test_from_the_conversation_itself(self):

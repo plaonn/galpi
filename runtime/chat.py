@@ -159,9 +159,9 @@ QUESTION_END = ENDED.format("q.ref", "q.at", "'C-'||q.id", "1")
 
 SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing and is no news
 # What can still be going on in a conversation when it is to be put away. The user is asked about it and may put it away all the
-# same; an assistant is refused. Branches still open below are no reason to ask the user.
+# same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
-ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks", "below")
+ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
 DECIDED = "‘{}’은(는) 이렇게 정했어: {}"
 PLAIN = "요청한 내용을 마치고 결과를 보여줌"  # when nobody said what finished means
 WARNINGS = 10  # of its own warnings an assistant gets at once
@@ -2821,8 +2821,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return {"archived": True}
         mine, users = self._holding(db, c, c["who"]), self._holding(db, c, USER)
         refs = {"words": lambda: {"messages": [m["id"] for m in mine["words"]]},
-                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]},
-                "below": lambda: {"chats": [f"H-{x['id']}" for x in mine["below"]]}}  # numbers only: a name is often the first words said there
+                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]}}
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
@@ -2831,7 +2830,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         Putting away what is away already changes nothing. The user gets `put_away`, which names this one time; with it, opening takes back that time
         only, and not one that came after it from another page or the assistant.
         Work that only keeps an eye on something (`_quiet`) is no reason to ask and none to refuse an assistant either: it goes on (`tracking` counts it).
-        For the user, branches still open below are no reason to ask: they stay in the list with the way to them (`below` counts them). What the program
+        Branches still open below are no reason to ask or refuse: they stay in the list with the way to them (`below` counts them for the user). What the program
         wrote after a button waits for no answer, and neither do words to an assistant that is no longer registered at this very moment.
         unanswered: the words without an answer the user was shown and puts it away in spite of; one more, or an answer after the message `seen`, and it is
         asked again. They stay as they are. Only for the user, like `anyway`, which speaks of the work and never of these words."""

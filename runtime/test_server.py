@@ -354,10 +354,13 @@ class Live(unittest.TestCase):
         self.assertNotIn("archive", self.ok("lark", "read_chat", chat=chat))
         self.assertNotIn(chat, [c["chat"] for c in self.ok("lark", "my_chats")["chats"]])
         self.ok("elm", "reply", chat=chat, messages=[m], text="보관할게요.", result="answered", nothing_left=True)
+        child = self.ok("elm", "open_chat", title="하위 질의", message=m)["id"]
         listed = next(c for c in self.ok("elm", "my_chats")["chats"] if c["chat"] == chat)
-        self.assertEqual((listed["archive"], listed["archived"]), ({"ok": True, "user_confirms": []}, False))  # reading it put nothing away
+        self.assertEqual((listed["archive"], listed["archived"]), ({"ok": True, "user_confirms": []}, False))  # reading it put nothing away, and an open child does not block it
         self.assertTrue(self.ok("elm", "change_chat", chat=chat, archived=True)["archived"])
         self.assertEqual(self.ok("elm", "read_chat", chat=chat)["archive"], {"archived": True})
+        state_chats = {c["id"]: c for c in client.get("/api/state").json()["chats"]}
+        self.assertEqual((state_chats[chat]["archived"], state_chats[child]["archived"], state_chats[child]["parent"]), (True, False, chat))
         said = self.rpc("elm", "initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name": "t", "version": "1"})["result"]["instructions"]
         for line in ("taking으로 따로 맡지 말고", "갈피의 기록(작업, 대화)을 닫은 것은 따로입니다", "archive를 그때 확인하세요", "ok는 보관하라는 뜻이 아닙니다"):
             self.assertIn(line, said)
