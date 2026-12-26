@@ -15,7 +15,7 @@ from server import StepChange, build
 from store import Refused, Store
 
 NOW = 1_800_000_000
-READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "read_steps", "list_attachments", "read_attachment"}
+READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_steps", "list_attachments", "read_attachment"}
 DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
 ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
 AGAIN = {"new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
@@ -93,6 +93,7 @@ class World:
             "record_review_term": [dict(task=self.placed, turn=1, term="hold", source_message=self.placed_msg, quote="자리를 옮길 일", quote_start=0, quote_end=8, scope="task")],
             "record_standing": [dict(action="create", chat=self.other, title="상시 역할", role="계속 보기", source_message=self.source, quote=self.command, quote_start=0, quote_end=len(self.command))],
             "read_context": [{"chat": self.branch}, {"chat": self.branch, "cursor": 1}, {"chat": self.branch, "message": 1}, {"chat": self.side}],
+            "look_back": [{"chat": self.branch}, {"chat": "H-1", "query": "하나"}],
             "settle_warning": [dict(message=self.words, seen=self.chats.warnings("elm")["warnings"][0]["seen"], how=how, reason="r", **more) for how, more in (("not_a_promise", {}), ("tracked", {"work": "W-1"}))],
             "end_watch": [dict(watch="W-1", reason="r")], "succeed": [dict(retired="lark", successor="elm", user_quote="넘겨")],
             "withdraw_decision": [dict(decision="D-1", why="w"), dict(decision="D-1", why="w", options=["다", "라"])],

@@ -53,6 +53,13 @@ class Lookup(ChatCase):
             self.lookup(query='다른말', cursor=cursor)
         with self.assertRaises(Refused):
             self.lookup(query='합성', cursor=cursor[:-1] + ('A' if cursor[-1] != 'A' else 'B'))
+        import base64, json
+        raw = base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4))
+        payload = json.loads(raw[32:])
+        payload['before'] = 999999
+        altered = base64.urlsafe_b64encode(raw[:32] + json.dumps(payload, separators=(',', ':'), ensure_ascii=False).encode()).decode().rstrip('=')
+        with self.assertRaises(Refused):
+            self.lookup(query='합성', cursor=altered)
         with self.assertRaises(Refused):
             lookup(self.s, self.home['lark'], 'elm')
 
@@ -71,3 +78,99 @@ class Lookup(ChatCase):
             page = self.lookup(message=ident, cursor=page['cursor'])
             parts.append(page['message']['text'])
         self.assertTrue(''.join(parts).endswith('끝말'))
+
+    def test_same_second_pages_do_not_repeat_or_omit(self):
+        task = self.take()['id']
+        for i in range(25):
+            self.c.propose('elm', task, f'형식 {i}', ['가', '나'], '', '합성 이유')
+            self.c.decide(f'D-{i+1}', '가')
+        one = self.lookup()
+        two = self.lookup(cursor=one['cursor'])
+        ids = [x['id'] for x in one['items'] + two['items'] if x['kind'] == 'decision']
+        self.assertEqual(len(ids), 25)
+        self.assertEqual(len(set(ids)), 25)
+
+    def test_query_continues_with_bounded_scan(self):
+        from contextlib import closing
+        chat = int(self.home['elm'].split('-')[1])
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN')
+            db.executemany('INSERT INTO messages(chat,sender,text,at,handled_at) VALUES(?,?,?,?,?)',
+                           [(chat, 'elm', '오래된 표적' if i == 0 else '합성 보통말', self.now, self.now) for i in range(2100)])
+            db.execute('COMMIT')
+        first = self.lookup(query='표적')
+        self.assertEqual(first['messages'], [])
+        self.assertFalse(first['searched_to_start'])
+        self.assertLessEqual(first['scanned'], 2000)
+        second = self.lookup(query='표적', cursor=first['cursor'])
+        self.assertEqual(second['messages'][0]['text'], '오래된 표적')
+        self.assertTrue(second['searched_to_start'])
+
+    def test_lookup_while_writer_holds_lock(self):
+        from contextlib import closing
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                self.assertEqual(self.lookup()['chat'], self.home['elm'])
+            finally:
+                db.execute('ROLLBACK')
+
+    def test_current_parent_only(self):
+        top = self.c.open('elm', '상위 합성')['id']
+        child = self.c.start('elm', '하위 합성', parent=top)['id']
+        from look_back import lookup
+        result = lookup(self.s, child, 'elm')
+        self.assertEqual(result['parent']['chat'], top)
+        self.assertTrue(result['parent']['has_parent'])
+        self.assertNotIn('messages', result['parent'])
+
+    def test_large_history_scan_limits_and_full_continuation(self):
+        from contextlib import closing
+        task = self.take()['id']
+        chat = int(self.home['elm'].split('-')[1])
+        tid = int(task.split('-')[1])
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN')
+            db.executemany('INSERT INTO messages(chat,sender,text,at,handled_at) VALUES(?,?,?,?,?)',
+                           ((chat, 'elm', '표적 ' + '가' * 19990 if i == 0 else '합성 일반말', self.now, self.now) for i in range(20000)))
+            db.executemany('INSERT INTO decisions(task,actor,title,options,advice,reason,at,choice,decided_at) VALUES(?,?,?,?,?,?,?,?,?)',
+                           ((tid, 'elm', f'항목 {i}', '[]', '', '합성', self.now, '가', self.now) for i in range(5000)))
+            db.execute('COMMIT')
+        summary = self.lookup()
+        self.assertEqual(summary['settled']['decisions'], 5000)
+        token = None
+        pages, found = 0, []
+        while True:
+            page = self.lookup(query='표적', cursor=token)
+            self.assertLessEqual(page['scanned'], 2000)
+            self.assertLessEqual(page['scanned_chars'], 600000)
+            pages += 1
+            found.extend(page['messages'])
+            if page['searched_to_start']:
+                self.assertEqual(len(found), 1)
+                break
+            self.assertIn('cursor', page)
+            token = page['cursor']
+        self.assertGreaterEqual(pages, 10)
+
+    def test_sources_and_user_later_words_do_not_change_choice(self):
+        task = self.take()['id']
+        self.c.propose('elm', task, '형식', ['가', '나'], '', '합성 이유', 'choice')
+        self.c.decide('D-1', '가')
+        old = next(x for x in self.lookup()['items'] if x['id'] == 'D-1')
+        self.c.say(self.home['elm'], '나로 바꾸자', cards=[])
+        new = next(x for x in self.lookup()['items'] if x['id'] == 'D-1')
+        self.assertEqual((old['value'], new['value']), ('가', '가'))
+        self.assertGreater(new['user_words_since']['count'], old['user_words_since']['count'])
+        q = self.c.contact('elm', 'question', '시간', '언제?', task)['contact']
+        self.c.answer(q, '여섯 시')
+        unread = next(x for x in self.lookup()['items'] if x['id'] == q)
+        self.assertEqual(unread['source'], '사용자가 답함')
+        self.assertEqual(unread['value'], '')
+        self.c.read(self.home['elm'], me='elm')
+        read = next(x for x in self.lookup()['items'] if x['id'] == q)
+        self.assertEqual(read['value'], '여섯 시')
+        q2 = self.c.contact('elm', 'question', '장소', '어디?', task)['contact']
+        self.s.record_answer('elm', q2, '여기')
+        passed = next(x for x in self.lookup()['items'] if x['id'] == q2)
+        self.assertEqual(passed['source'], '비서가 옮긴 답')

@@ -2399,7 +2399,7 @@ function contextBox(data) {
   }
   const body = h('div', { class: 'steps-list' });
   const show = () => {
-    body.replaceChildren(h('p', { class: 'dim' }, '이 갈래에서 정한 기록만 보여요.'),
+    body.replaceChildren(h('div', {}, h('p', { class: 'dim' }, '이 갈래에서 정한 기록만 보여요.'),
       cache.items.map((item) => h('div', { class: 'item' },
         h('p', {}, `${item.title} → ${item.value}${item.cut ? '…' : ''}`),
         h('p', { class: 'dim' }, `${item.source} · ${item.at || '시각 모름'} · 그 뒤 내 말 ${item.user_words_since.count}${item.user_words_since.at_least ? ' 이상' : ''}`),
@@ -2407,7 +2407,7 @@ function contextBox(data) {
         item.message && h('a', { href: chatHash(id, item.message), onclick: (e) => { e.preventDefault(); leadTo({ chat: id, message: item.message }); } }, '원문 보기'))),
       cache.busy && h('p', { role: 'status' }, '불러오는 중…'),
       cache.error && button('다시 시도', () => load(cache.loaded ? cache.cursor : null)),
-      cache.loaded && cache.cursor && !cache.error && !cache.busy && button('더 보기', () => load(cache.cursor)));
+      cache.loaded && cache.cursor && !cache.error && !cache.busy && button('더 보기', () => load(cache.cursor))));
   };
   const load = async (cursor) => {
     if (cache.busy) return;

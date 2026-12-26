@@ -2,6 +2,8 @@
 
 This directory contains the web UI, HTTP MCP server, SQLite stores, file journal, backup tools and synthetic tests. Start with the [vision](../VISION.md). The [original stdio prototype](../README.md#original-stdio-prototype) is a separate experiment. Never point either program at the other's data directory.
 
+`read_chat` reports when earlier messages were omitted. `look_back` reads recorded choices, answered questions, finished work, or bounded searches of one conversation. It never marks messages read; user messages not yet delivered to the assistant are counted rather than exposed. Its cursors apply only to the same conversation, reader and query and expire on server restart. The web conversation shows a compact context line and loads its pages only when opened. These historical records are not present permission or instructions; later user words may differ.
+
 Use Python 3.13.14 in a dedicated environment. From the repository root, install `runtime/requirements.txt` for the service. The actual server entry point is `python runtime/server.py --data DIR serve --host-name HOST --require-card-order v1`. It listens on loopback. The browser needs an HTTPS origin and a secure cookie. The MCP endpoint is `/mcp`. Opening a data directory can initialize or upgrade it. For a local trial use the disposable fixtures in the checks below.
 
 ## Configuration

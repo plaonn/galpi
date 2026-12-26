@@ -23,20 +23,22 @@ def settled(db, chat):
     decision therefore belongs where it was asked; an end belongs where its
     result event was written. Unknown provenance stays unknown.
     """
-    recent = db.execute("SELECT id,at FROM messages WHERE chat=? AND sender=? ORDER BY id DESC LIMIT ?", (chat, USER, WORDS_LIMIT + 1)).fetchall()
+    recent = db.execute("SELECT id,at,sender,task,contact,about,substr(text,1,1400) text FROM messages WHERE chat=? ORDER BY id DESC LIMIT ?", (chat, WORDS_LIMIT + 1)).fetchall()
     bounded = len(recent) > WORDS_LIMIT
     recent = recent[:WORDS_LIMIT]
+    oldest = recent[-1] if recent else None
+    recent = [m for m in recent if m['sender'] == USER]
     entries = []
 
     def add(ident, kind, title, value, at, task, state, message, source, boundary=None, extra=None):
         value, cut = _short(value)
         if boundary is not None:
             after = sum(m['id'] > boundary for m in recent)
-            lower = bounded and recent[-1]['id'] > boundary
+            lower = bounded and oldest['id'] > boundary
         else:
             after = sum(m['at'] > at for m in recent)
             # Equal timestamps cannot establish order, even when all words fit.
-            lower = any(m['at'] == at for m in recent) or (bounded and recent[-1]['at'] >= at)
+            lower = any(m['at'] == at for m in recent) or (bounded and oldest['at'] >= at)
         item = dict(id=ident, kind=kind, title=title, value=value, cut=cut, at=stamp(at),
                     task=task, task_state=state, message=message, source=source,
                     user_words_since={"count": after, "at_least": lower})
@@ -45,18 +47,36 @@ def settled(db, chat):
 
     decisions = db.execute("""SELECT d.*,t.chat,t.state,
         COALESCE((SELECT was FROM task_moves WHERE task=d.task AND decision>=d.id ORDER BY id LIMIT 1),t.chat) home,
-        (SELECT data FROM events WHERE ref='T-'||d.task AND action='결정' AND json_extract(data,'$.decision')='D-'||d.id ORDER BY id DESC LIMIT 1) chosen
+        (SELECT data FROM events WHERE ref='T-'||d.task AND action='결정' AND json_extract(data,'$.decision')='D-'||d.id ORDER BY id DESC LIMIT 1) chosen,
+        (SELECT actor FROM events WHERE ref='T-'||d.task AND action='결정' AND json_extract(data,'$.decision')='D-'||d.id ORDER BY id DESC LIMIT 1) chooser,
+        EXISTS(SELECT 1 FROM events WHERE ref='D-'||d.id AND action='카드' AND json_extract(data,'$.kind')='permission') permission
         FROM decisions d JOIN tasks t ON t.id=d.task WHERE d.choice IS NOT NULL ORDER BY d.id""").fetchall()
+    # The chat's existing button messages use sender=user but are not user
+    # words. Match its existing _written rule in bulk, never once per task.
+    task_ids = {m['task'] for m in recent if m['task']}
+    if task_ids:
+        marks = ','.join('?' for _ in task_ids)
+        tasks = {r['id']: r for r in db.execute(f"SELECT id,state,result,closed_at,title FROM tasks WHERE id IN ({marks})", tuple(task_ids))}
+        refs = [f'T-{i}' for i in task_ids]
+        consent = {r[0] for r in db.execute(f"SELECT json_extract(data,'$.message') FROM events WHERE ref IN ({marks}) AND actor='user' AND action IN ('보고 동의','보고 동의 취소')", refs) if r[0]}
+        native = {r[0] for r in db.execute("SELECT message FROM review_inputs WHERE message IN (SELECT id FROM messages WHERE chat=? ORDER BY id DESC LIMIT ?)", (chat, WORDS_LIMIT))}
+        chosen = {(d['task'], d['decided_at'], f"‘{d['title']}’은(는) 이렇게 정했어: {d['choice']}") for d in decisions if d['task'] in task_ids}
+        def generated(m):
+            if m['id'] in native or m['task'] not in tasks or m['contact'] or m['about']:
+                return False
+            t = tasks[m['task']]
+            return (m['id'] in consent or (m['task'], m['at'], m['text']) in chosen or
+                    t['state'] == 'closed' and t['result'] == 'cancelled' and m['at'] == t['closed_at'] and m['text'].startswith(f"‘{t['title']}’은(는) 그만해도 돼."))
+        recent = [m for m in recent if not generated(m)]
     later = {}
     for d in reversed(decisions):
         key = (d['task'], d['title'])
         if d['home'] == chat:
             data = json.loads(d['chosen']) if d['chosen'] else {}
             # Only the explicit decision event establishes who chose it.
-            actor = db.execute("SELECT actor FROM events WHERE ref=? AND action='결정' AND json_extract(data,'$.decision')=? ORDER BY id DESC LIMIT 1", (f"T-{d['task']}", f"D-{d['id']}")).fetchone()
-            source = "사용자가 선택" if actor and actor[0] == USER else "모름"
+            source = "사용자가 선택" if d['chooser'] == USER else "모름"
             add(f"D-{d['id']}", "decision", d['title'], d['choice'], d['decided_at'] or d['at'], f"T-{d['task']}", d['state'], None, source,
-                data.get('messages_through'), {"same_title_later": later.get(key)})
+                data.get('messages_through'), {"same_title_later": later.get(key), "permission_question": bool(d['permission'])})
         later[key] = f"D-{d['id']}"
 
     for q in db.execute("""SELECT q.*,m.task,t.state,
@@ -193,7 +213,7 @@ def lookup(store, ref, me=None, query=None, message=None, cursor=None):
         matched, carry = set(page.get('matched', [])), page.get('carry', '')
         scanned = chars = unread = 0
         matches = []
-        rows = db.execute('SELECT id,sender,at,length(text) size FROM messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT 2001', (ident, pos)).fetchall()
+        rows = db.execute('SELECT id,sender,at FROM messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT 2001', (ident, pos)).fetchall()
         more = False
         for m in rows:
             if scanned >= 2000 or chars >= 600000 or len(matches) >= 10:
@@ -201,13 +221,14 @@ def lookup(store, ref, me=None, query=None, message=None, cursor=None):
                 break
             if m['id'] != pos:
                 offset, matched, carry = 0, set(), ''
-            part = db.execute('SELECT substr(text,?,?) FROM messages WHERE id=?', (offset + 1, 600000 - chars, m['id'])).fetchone()[0]
+            room = 600000 - chars
+            part = db.execute('SELECT substr(text,?,?) FROM messages WHERE id=?', (offset + 1, room, m['id'])).fetchone()[0]
             chars += len(part)
             text = norm(carry + part)
             matched.update(i for i, term in enumerate(terms) if term in text)
             end = offset + len(part)
             scanned += 1
-            if end < m['size']:
+            if len(part) == room:
                 out['cursor'] = _cursor(expected | {'before': m['id'], 'offset': end, 'matched': sorted(matched), 'carry': (carry+part)[-201:]})
                 more = True
                 break
@@ -215,8 +236,8 @@ def lookup(store, ref, me=None, query=None, message=None, cursor=None):
                 if hidden(m):
                     unread += 1
                 else:
-                    full = db.execute('SELECT id,sender,at,substr(text,1,2000) text,length(text) size FROM messages WHERE id=?', (m['id'],)).fetchone()
-                    matches.append({'id': full['id'], 'from': full['sender'], 'at': stamp(full['at']), 'text': full['text'], 'cut': full['size'] > 2000})
+                    preview = db.execute('SELECT substr(text,1,2001) FROM messages WHERE id=?', (m['id'],)).fetchone()[0]
+                    matches.append({'id': m['id'], 'from': m['sender'], 'at': stamp(m['at']), 'text': preview[:2000], 'cut': len(preview) > 2000})
             pos, offset, matched, carry = m['id'] - 1, 0, set(), ''
         else:
             more = False
