@@ -2,11 +2,15 @@
 
 English · [한국어](README.ko.md)
 
-Galpi is a work conversation prototype for people and AI assistants. Start chatting without creating a task. If the conversation turns into work, attach it to a task so the assistant can pick up the current decision and next action without rereading every conversation.
+Galpi keeps conversations, tasks, decisions and review together while preserving who said what and who is responsible. See [the vision and development principles](VISION.md).
 
-Galpi's goal is to preserve the flow of conversation without losing track of the work, decisions, and responsibilities that emerge from it. See [the vision and development principles](VISION.md).
+The [Galpi runtime](runtime/README.md) serves the web workspace and 38 MCP tools over HTTP. Start there for product development, configuration and [synthetic checks](runtime/README.md#verification).
 
-## How it works
+## Original stdio prototype
+
+The examples and measurements below describe the independent prototype under `src/galpi`. It uses its own database and protocol.
+
+### How it works
 
 - **Work view:** see the goal, next action, open questions, and confirmed decisions. Results are submitted for review; the task stays active until the user accepts them.
 - **Conversation view:** keep the original messages in one or more threads linked to the task. A decision has a detailed view and a one-line checkpoint, both drawn from the same record.
@@ -14,7 +18,7 @@ Galpi's goal is to preserve the flow of conversation without losing track of the
 
 The local MCP server uses SQLite and stdio. Its tools cover creating and reviewing work, creating and linking threads, posting and acknowledging messages, recording decisions, and fetching context or evidence.
 
-## Run locally
+### Run locally
 
 Python 3.11 or newer. No third-party dependencies are required.
 
@@ -33,8 +37,8 @@ PYTHONPATH=src python3 -m galpi.trial \
 
 See the [local trial report](docs/local-trial-report.md) and [raw results](docs/local-trial-result.json).
 
-## Status
+### Status
 
-This is a local prototype tested with synthetic data. It is **not connected to ChatGPT Dot**. The trial measures how much data the MCP server returns; it does not measure a Dot session’s total input tokens. The stdio server is for local testing, not an authenticated multi-user service.
+The local prototype trial uses synthetic data. It measures MCP response size. It does not measure a connected assistant’s total input tokens. Use the stdio server only for local testing.
 
 [MIT](LICENSE)

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>갈피</title>
+  <link rel="stylesheet" href="UI_CSS">
+  <link rel="manifest" href="APP_AT">
+  <link rel="icon" href="ICON_AT">
+  <link rel="apple-touch-icon" href="ICON_AT">
+  <meta name="theme-color" content="#f5f3ee">
+</head>
+<body data-screen="now">
+  <aside class="sidebar">
+    <div class="brand">갈피</div>
+    <a id="nav-now" class="nav" href="#now">지금<span class="count" hidden></span></a>
+    <div id="chats" class="chats"></div>
+    <a class="records" href="/records">전체 기록 ›</a>
+    <button id="looks-open" class="records looks-open" type="button" aria-haspopup="dialog">비서 모양 ›</button>
+  </aside>
+  <main id="main"></main>
+  <aside id="panel" aria-label="이 대화의 작업" hidden></aside>
+  <nav class="bottom" aria-label="화면">
+    <a id="tab-now" href="#now">지금<span class="count" hidden></span></a>
+    <a id="tab-chats" href="#chats">대화<span class="unread" hidden></span></a>
+  </nav>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="away" role="status" aria-live="polite"></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="UI_JS" defer></script>
+</body>
+</html>

@@ -1,0 +1,222 @@
+"""The rows of the list of conversations: as high as the name needs and no higher, and every kind of state in a place of its own that is there also when empty.
+Needs playwright, Chrome and playwright's WebKit; skipped without them."""
+
+from datetime import datetime, timedelta, timezone
+import re
+import unittest
+
+from test_ui import Page, sync_playwright
+
+LONG = "작은 도서관 책장 배치와 주제 분류를 폰과 PC에서 똑같이 보이게 다듬는 일의 남은 부분 정리"
+# Every row that is seen: where it, its name, its time and its three places are. Against its own top, so that rows can be compared with each other.
+BOXES = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r) => r.checkVisibility()).map((r) => {
+  const top = r.getBoundingClientRect(), box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.x, b.y - top.y, b.width, b.height].map(Math.round); };
+  return { name: r.querySelector("strong").textContent, root: r.classList.contains("root"), height: Math.round(top.height), node: box(r.querySelector(".node, .arrow")),
+    title: box(r.querySelector(".row-top")), when: box(r.querySelector("time"))?.slice(0, 2) ?? null, places: [...r.querySelectorAll(".slot")].map(box) }; })"""
+# What sticks out of its place, lies on the name or on a button, or leaves the list.
+WRONG = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r) => r.checkVisibility()).flatMap((r) => {
+  const out = [], name = r.querySelector("strong").textContent, at = (e) => e.getBoundingClientRect(), places = at(r.querySelector(".marks"));
+  const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+  for (const b of r.querySelectorAll(".marks .badge")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
+  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
+  if (at(r).right > innerWidth || r.scrollWidth > r.clientWidth + 1) out.push([name, "over the edge"]);
+  return out; })"""
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class SidebarBase(Page):
+    names = {"elm"}
+    engine = "chromium"
+
+    def setUp(self):
+        super().setUp()
+        if self.engine == "webkit":
+            self.browser = self.play.webkit.launch()
+            self.addCleanup(self.browser.close)
+
+    def open_at(self, width, to="#chats", **more):
+        page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500, **more).new_page()
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(self.url + to)
+        page.locator(".chat-row:visible").first.wait_for()
+        return page, errors, lambda name: page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{re.escape(name)}$")))
+
+    def work(self, chat, title):
+        self.c.say(chat, title)
+        m = self.c.read(chat)["waiting"][-1]["id"]
+        return self.c.reply("elm", chat, [m], "맡을게요", "taking", title, "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+
+    def again(self, page):
+        """One more answer of the server, drawn."""
+        with page.expect_response(lambda r: r.url.endswith("/api/state")):
+            page.evaluate("refresh()")
+        page.wait_for_timeout(100)
+
+
+class Sidebar(SidebarBase):
+    def test_nothing_moves_when_states_come_and_go(self):
+        ids = self.grow("여행", ("숙소", "여행"), LONG, "걸음", "지난 일")
+        self.c.change("user", ids["지난 일"], archived=True, anyway=True)
+        for chat in ids.values():
+            if chat:
+                self.c.seen(chat, 1 << 40)
+        for width in (320, 390, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                page.locator(".keep input:visible").click()
+                row("지난 일").wait_for()
+                before = page.evaluate(BOXES)
+                one = 46 if width < 500 else 45  # one line of a name, and one of the time
+                self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
+                self.assertEqual({len(r["places"]) for r in before}, {3})
+                columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
+                self.assertEqual(len(columns([r for r in before if not r["root"]], 0)), 1, before)  # each state in its column
+                self.assertEqual(len(columns(before, 1)), 1, before)  # what is new and what goes on also on the first row, which has its buttons beside the name
+                self.assertEqual(len({r["height"] - r["when"][1] for r in before}), 1, before)  # one line or two of a name: the time is as far from the foot
+                self.assertEqual(page.evaluate(WRONG), [])
+                chat = ids["여행"] if width == 320 else ids["숙소"] if width == 390 else ids[LONG]
+                name = next(n for n, i in ids.items() if i == chat)
+                task = self.work(chat, f"일 {width}")
+                self.again(page)
+                row(name).get_by_role("img", name="진행 중인 작업 1개").wait_for()
+                self.assertEqual(page.evaluate(BOXES), before)
+                self.s.done("elm", task, 1, "completed", "요약")
+                self.c.change_steps("elm", chat, 0, "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
+                self.again(page)
+                row(name).get_by_role("img", name="남은 걸음 2").wait_for()
+                self.assertEqual(row(name).locator(".marks .badge").count(), 3)  # the user's turn, something to read and steps at once
+                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent.replace(/\\d+/, 'n'))"), ["내 차례 n", "새 글 n", "남음 n"])
+                self.assertEqual((page.evaluate(BOXES), page.evaluate(WRONG), errors), (before, [], []))
+                page.context.close()
+
+    def test_folded_and_drafts_and_hidden_keep_the_same_places(self):
+        ids = self.grow("여행", ("숙소", "여행"))
+        self.work(ids["숙소"], "숙소 고르기")
+        for width in (390, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width, "#chats" if width < 500 else "#new/H-1")  # on a phone the draft's screen has no list
+                if width > 500:
+                    row("새 갈래").wait_for()
+                rows = page.evaluate(BOXES)
+                self.assertEqual(len({r["height"] for r in rows if not r["root"]}), 1, rows)
+                open_height = row("여행").bounding_box()["height"]
+                row("여행").locator(".arrow").click()
+                self.assertEqual(row("여행").bounding_box()["height"], open_height)
+                self.assertEqual(row("여행").locator(".num.kids").get_attribute("aria-label"), "접힌 하위 갈래 1개, 진행 중인 작업 1개")
+                self.assertEqual((page.evaluate(WRONG), errors), ([], []))
+                row("여행").locator(".arrow").click()
+                page.context.close()
+        self.c.seen("H-1", 1 << 40)
+        self.c.hide("elm", True)
+        for width in (390, 1200):
+            with self.subTest(width=width, hidden=True):
+                page = self.browser.new_context(viewport={"width": width, "height": 850}).new_page()
+                page.goto(self.url + "#chats")
+                head = page.locator(".tucked-head:visible")
+                head.wait_for()
+                quiet = head.bounding_box()["height"]
+                self.c.say("H-1", "새 말")
+                self.c.reply("elm", "H-1", [self.c.read("H-1")["waiting"][-1]["id"]], f"새 답 {width}", "noted")
+                self.again(page)
+                head.get_by_role("img", name=re.compile("새 메시지")).wait_for()
+                self.assertEqual(head.bounding_box()["height"], quiet)
+                page.context.close()
+                self.c.seen("H-1", 1 << 40)
+
+    def test_time_goes_on_in_place(self):
+        ids = self.grow("여행", ("숙소", "여행"), *(f"옆{n}" for n in range(12)))
+        for width in (390, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                if width < 500:  # there the list is the screen: the row stays and only its words change
+                    spot = row("숙소").locator(".chat-row")
+                    spot.focus()
+                    page.evaluate("() => { window.kept = document.activeElement; }")
+                    was, real = spot.locator("time > span:last-child").inner_text(), self.s.clock
+                    self.s.clock = lambda: real() + 600
+                    try:
+                        self.again(page)
+                        self.until("10분 전", spot.locator("time > span:last-child").inner_text)
+                    finally:
+                        self.s.clock = real
+                    self.assertEqual((was, page.evaluate("() => window.kept.isConnected && document.activeElement === window.kept"), errors), ("방금", True, []))
+                    page.context.close()
+                    continue
+                box = page.locator("#chats")
+                box.evaluate("(e) => { e.scrollTop = 150; window.kept = e.firstElementChild; }")
+                spot = row("숙소").locator(".chat-row")
+                spot.focus()
+                at = box.evaluate("(e) => e.scrollTop")
+                self.s._run(lambda db, now: db.execute("UPDATE messages SET at=at-3*3600 WHERE chat=?", (int(ids["숙소"][2:]),)) and db.execute("UPDATE chats SET created_at=created_at-3*3600 WHERE id=?", (int(ids["숙소"][2:]),)))
+                self.again(page)
+                self.until("3시간 전", row("숙소").locator("time > span:last-child").inner_text)
+                self.assertRegex(row("숙소").locator("time").get_attribute("title"), "^마지막 활동 ")
+                self.assertTrue(box.evaluate("(e) => e.firstElementChild === window.kept"))  # nothing was drawn again
+                self.assertTrue(spot.evaluate("(e) => e === document.activeElement"))
+                self.assertEqual((box.evaluate("(e) => e.scrollTop"), errors), (at, []))
+                page.context.close()
+
+    def test_what_comes_up_under_the_mouse_is_in_nothings_way(self):
+        ids = self.grow("여행", ("숙소", "여행"), ("깊이2", "숙소"), ("깊이3", "깊이2"))
+        for width in (344, 1200):
+            with self.subTest(width=width):
+                page = self.browser.new_context(viewport={"width": width, "height": 850}).new_page()
+                page.goto(self.url + "#chats")
+                page.locator(".chat-row:visible").first.wait_for()
+                for name in ids:
+                    if name is None:
+                        continue
+                    row = page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{name}$")))
+                    row.hover()
+                    self.assertEqual(row.evaluate("""(r) => { const link = r.querySelector(".chat-row"), at = (e) => e.getBoundingClientRect(), words = document.createRange();
+                      words.selectNodeContents(r.querySelector("strong"));
+                      const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;
+                      const under = [...r.querySelectorAll(".slot"), r.querySelector(":scope > .arrow, :scope > .node")].map(at);
+                      const icons = [...r.querySelectorAll(":scope > button:not(.arrow)")].filter((b) => b.checkVisibility()).map(at);
+                      return [icons.length > 0, opens(at(link)), opens(words.getClientRects()[0]), icons.some((a) => under.some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1))]; }"""),
+                        [True, True, True, False], name)
+                page.context.close()
+
+    def test_said_by_name_reached_by_keys_and_a_name_for_now_looks_it(self):
+        ids = self.grow("정한 이름")
+        self.c.say("H-1", "제주 숙소 알아보자")
+        first = self.c.start("elm", message=self.c.read("H-1")["waiting"][-1]["id"])["id"]
+        task = self.work(ids["정한 이름"], "예약")
+        self.s.done("elm", task, 1, "completed", "요약")
+        said = {c["id"]: c.get("provisional", False) for c in self.c.state()["chats"]}
+        self.assertEqual((said[first], said[ids["정한 이름"]], said["H-1"]), (True, False, False))
+        for width in (390, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                temp, named = row("새 갈래"), row("정한 이름")
+                style = lambda r: r.locator("strong").evaluate("(e) => getComputedStyle(e).fontStyle")
+                self.assertEqual((style(temp), style(named)), ("italic", "normal"))
+                self.assertIn("임시 제목", temp.locator(".chat-row").inner_text())
+                link = page.get_by_role("link", name=re.compile(r"정한 이름.*마지막 활동.*전|정한 이름.*마지막 활동.*방금"))
+                self.assertEqual(link.count(), 1)
+                self.assertEqual(page.get_by_role("link", name=re.compile("정한 이름.*내 차례 1")).count(), 1)
+                named.locator(".chat-row").focus()
+                page.keyboard.press("Enter")
+                page.locator(".head h1", has_text="정한 이름").wait_for()
+                self.assertEqual(errors, [])
+                page.context.close()
+        self.c.change("user", first, title="제주 여행")
+        self.assertNotIn("provisional", next(c for c in self.c.state()["chats"] if c["id"] == first))
+
+
+class ForcedColors(SidebarBase):
+    def test_states_are_outlined_where_colours_are_forced(self):
+        ids = self.grow("여행")
+        task = self.work(ids["여행"], "일")
+        self.s.done("elm", task, 1, "completed", "요약")
+        page, errors, row = self.open_at(1200, forced_colors="active")
+        self.assertTrue(page.evaluate("matchMedia('(forced-colors: active)').matches"))
+        self.assertEqual({b for b in row("여행").locator(".marks .badge").evaluate_all("(all) => all.map((e) => getComputedStyle(e).borderTopStyle)")}, {"solid"})
+        self.assertEqual(errors, [])
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class SidebarInWebKit(Sidebar):
+    engine = "webkit"
