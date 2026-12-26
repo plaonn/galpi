@@ -787,11 +787,13 @@ const unresolvedLine = (t) => {
 const EFFECT = { grant: "허용", deny: "허용하지 않음" };
 const effectMark = (effect) => effect && h("small", { class: `effect ${effect}` }, EFFECT[effect]);
 const NO_EFFECT = "허용 여부 구분 없음";
+/** Said after a choice wherever it is about to be made or was just made: what the choice does, for a permission. */
+const does = (d, choice) => (d.permission ? ` (${EFFECT[d.effects?.[d.options.indexOf(choice)]] || NO_EFFECT})` : "");
 /** Choosing, on what this screen shows. Where unanswered words may be about this decision or another one, the user says which. */
 async function decide(d, choice) {
   if (d.unsure && !d.talk) await new Promise((go, stay) => {
     const closed = () => { if (dialog.open) return; dialog.removeEventListener("close", closed); stay({ stayed: true }); };
-    openDialog("지금 정할까요?", "이대로 정하기", [h("p", {}, "비서가 아직 답하지 않은 말이 있어요. 이 결정 이야기였다면 답을 기다려 주세요."), h("p", { class: "goal" }, `${d.title}: ${choice}`)], async () => {}, go);
+    openDialog("지금 정할까요?", "이대로 정하기", [h("p", {}, "비서가 아직 답하지 않은 말이 있어요. 이 결정 이야기였다면 답을 기다려 주세요."), h("p", { class: "goal" }, `${d.title}: ${choice}${does(d, choice)}`)], async () => {}, go);
     dialog.addEventListener("close", closed);
   });
   // effect: what this screen showed beside the button, so that a card is not pressed without it
@@ -808,7 +810,7 @@ function decisionBox(d, t = null) { // t: in a conversation, the task it belongs
   if (d.status === "open") {
     top.push(cameAfter(d));
     if (d.talk || d.talked) top.push(h("p", { class: "dim" }, d.talk ? "아직 답을 기다리는 말이 있어요." : "이 카드 뒤에 대화가 더 있었어요."));
-    const choose = (choice) => (e) => send(e.currentTarget, () => decide(d, choice), () => toast(`‘${choice}’ 쪽으로 정하고 비서에게 전했어요.`));
+    const choose = (choice) => (e) => send(e.currentTarget, () => decide(d, choice), () => toast(`‘${choice}’${does(d, choice)} 쪽으로 정하고 비서에게 전했어요.`));
     const ask = (label, placeholder, button) => [`ask/${d.id}`, label, { placeholder, label: button, to, work: (text) => api(`ask/${d.id}`, { text }), after: () => toast("물어봤어요. 답이 올 때까지 이 결정은 멈춰 둘게요.") }];
     return h("div", { class: "decide" }, top,
       h("div", { class: "options" }, d.options.map((o) => h("button", { class: `option ${o === d.advice ? "advised" : ""}`, type: "button", onclick: choose(o) },
@@ -848,16 +850,20 @@ const goneQuestion = (q, t) => pastCard(`gone/${q.id}`, [h("b", {}, q.about), h(
 /** A question the user already answered: collapsed to its first line and the chosen answer; no buttons, nothing to answer again. */
 const answeredQuestion = (q, t) => {
   const title = String(q.text || "").split("\n").find((l) => l.trim()) || "질문";
-  return pastCard(`done/${q.id}`, [h("b", {}, title), h("span", {}, q.answer ? `답: ${q.answer}` : "답함")], "answered", ofTask(t), prose(q.text, "asks"),
+  return pastCard(`done/${q.id}`, [h("b", {}, title), h("span", {}, `${q.permission && !q.effect ? `${NO_EFFECT} · ` : ""}${q.answer ? `답: ${q.answer}` : "답함"}`)], "answered", ofTask(t), prose(q.text, "asks"),
     q.answer ? labelled("답: ", q.answer) : h("p", { class: "dim" }, "답한 내용이 기록되지 않았어요."),
     q.permission && !q.effect && h("p", { class: "dim noeffect" }, `${NO_EFFECT}: 이 답은 권한 근거가 아니에요.`));
 };
 function questionBox(q, to) {
   const key = `answer/${q.id}`, asking = q.asking && h("p", { class: "dim" }, "되물은 말에 답을 기다리고 있어요. 지금 답해도 돼요.");
-  const ask = (label, placeholder, button) => linksOr([`ask/${q.id}`, label, { placeholder, label: button, to, work: (text) => api(`ask/${q.id}`, { text }), after: () => toast("물어봤어요. 질문은 그대로 남아 있어요.") }]);
-  if (q.permission) return h("div", { class: "question" }, asking,
+  const ask = (label, placeholder, button) => linksOr([`ask/${q.id}`, label, { placeholder, label: button, to, work: (text) => api(`ask/${q.id}`, { text }), after: () => toast(
+    // outside a conversation a question that was asked back about is not shown until the assistant replies
+    location.hash.startsWith("#chat/") ? "물어봤어요. 질문은 그대로 남아 있어요." : "물어봤어요. 질문은 남아 있고, 비서가 답하면 이 화면에 다시 보여요. 그동안은 대화에서 볼 수 있어요.") }]);
+  // a permission waits for the reply to what was asked back, as a decision does
+  if (q.permission && q.asking) return h("div", { class: "question" }, asked({ asking: q.asked_back }));
+  if (q.permission) return h("div", { class: "question" },
     h("div", { class: "options" }, Object.entries(EFFECT).map(([effect, name]) => h("button", { class: "option", type: "button",
-      onclick: (e) => send(e.currentTarget, () => api(`answer/${q.id}`, { effect, card: true }), () => toast(`‘${name}’으로 답하고 ${q.by}에게 전했어요.`)) }, h("span", {}, name)))),
+      onclick: (e) => send(e.currentTarget, () => api(`answer/${q.id}`, { effect, card: true, seen: q.upto }), () => toast(`‘${name}’으로 답하고 ${q.by}에게 전했어요.`)) }, h("span", {}, name)))),
     h("p", { class: "dim" }, "글로 쓴 말은 답이 되지 않아요. 비서에게 전해지고, 버튼을 누를 때까지 질문은 남아요."),
     ask("직접 쓰기 · 물어보기", "직접 쓰거나 물어볼 말", "보내기"));
   return h("div", { class: "question" }, asking,
@@ -1182,7 +1188,7 @@ function stuckCard(item) {
   return h("div", { class: "whole" }, h("blockquote", {}, h("small", {}, words ? item.who : m.asks_about ? "내가 되물은 말" : "나"), m.text),
     item.declared && h("p", { class: "dim" }, "비서는 남은 일이 없다고 했지만, 시각이나 할 일을 말해서 남겨 뒀어요."),
     h("div", { class: "buttons" },
-      !item.gone && !m.asks_about && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
+      !item.gone && !m.asks_about && !m.effect && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
       button("괜찮아요", (e) => send(e.currentTarget, () => api(`dismiss/${m.id}`, {})))),
     link("대화 보기", chatHash(item.chat, m.id)));
 }

@@ -8,10 +8,11 @@ import unittest
 
 import httpx
 
+import review_migration
+import test_cards_screen
 import test_server
 from store import Refused, USER
 from test_cards import CardCase
-from test_cards_screen import Ended
 from test_ui import Page
 
 # Sentences that read as a refusal, a postponement or a grant. What they say never matters.
@@ -252,7 +253,7 @@ class Buttons(Permissions):
         self.settle_words()
         self.passes(t)
 
-    def test_work_with_a_refusal_is_not_made_a_standing_role_nor_offered_a_report(self):
+    def test_work_with_a_refusal_is_not_made_a_standing_role(self):
         t = self.work()
         self.c.answer(self.question(t), effect="deny")
         self.settle_words()
@@ -423,6 +424,157 @@ class OlderRecords(Permissions):
         self.passes(t)
 
 
+class Finishing(Permissions):
+    """Work between assistants is never shown to the user as a result, so a permission card still to be pressed has to hold its end."""
+
+    def own(self, title, requester="elm", **more):
+        return self.s.create_task(requester, title, "목적", "끝", "elm", next_check=self.at(100), **more)["task"]["id"]
+
+    def not_done(self, t, card):
+        with self.assertRaisesRegex(Refused, f"권한 카드.*{card}"):
+            self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+        self.assertEqual(self.s.get(t)["state"], "open")
+
+    def done(self, t):
+        self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+        self.assertNotEqual(self.s.get(t)["holder"], "elm") if self.s.get(t)["state"] == "open" else None
+
+    def test_a_waiting_permission_card_holds_work_between_assistants(self):
+        for requester in ("elm", "lark"):
+            for kind in ("question", "decision"):
+                for asked_back in (False, True):
+                    with self.subTest(requester=requester, kind=kind, asked_back=asked_back):
+                        title = f"{requester} {kind} {asked_back}"
+                        t = self.own(title, requester)
+                        card = self.question(t, title) if kind == "question" else self.decision(t, title=title)
+                        if asked_back:
+                            self.c.ask(card, "어떤 파일이야? 아직 하지 마")
+                            self.settle_words()
+                        else:
+                            with suppress(Refused):
+                                self.c.answer(card, "허용") if kind == "question" else self.c.decide(card, "허용")
+                        self.not_done(t, card)
+
+    def test_a_card_waiting_below_holds_it_too(self):
+        for kind in ("question", "decision"):
+            with self.subTest(kind):
+                top = self.own(f"상위 {kind}")
+                below = self.own(f"하위 {kind}", parent=top)
+                card = self.question(below, f"하위 {kind}") if kind == "question" else self.decision(below, title=f"하위 {kind}")
+                self.not_done(top, card)
+                self.c.done("elm", below, 1, "not_completed", "못 함")  # closed with the card never pressed
+                if self.s.get(below)["state"] == "open":
+                    self.c.done("elm", below, 2, "cancelled", "그만")
+                with self.assertRaisesRegex(Refused, f"{HELD}.*{card}"):
+                    self.c.done("elm", top, 1, "completed", "끝냄", ["근거"])
+
+    def test_the_grant_button_lets_it_end(self):
+        t = self.own("허락받고 끝")
+        q, card = self.question(t), self.decision(t)
+        self.c.answer(q, effect="grant")
+        self.not_done(t, card)
+        self.c.decide(card, OPTIONS[0])
+        self.done(t)
+
+    def test_a_card_that_is_no_permission_holds_it_no_more_than_before(self):
+        t = self.own("사실만 물음")
+        self.c.contact("elm", "question", "시각", "언제?", t, asks="answer")
+        self.decision(t, None, ["가", "나"], "색", "choice")
+        self.done(t)
+
+
+class Screens(Permissions):
+    """What a button press is checked against, and what else looks at an unsettled permission."""
+
+    def test_a_question_button_from_before_the_assistants_new_words_is_not_taken(self):
+        t = self.work()
+        q = self.question(t)
+        seen = next(x for x in self.c.show(self.h)["questions"] if x["id"] == q)["upto"]
+        self.assertEqual(next(i for i in self.c.state()["mine"] if i["kind"] == "question")["question"]["upto"], seen)
+        self.c.contact("elm", "notice", "덧붙임", "운영 자료도 포함돼요", t)
+        with self.assertRaisesRegex(Refused, "그 사이"):
+            self.c.answer(q, effect="grant", seen=seen)
+        self.assertEqual((self.status(q), self.data(q, "답")), ("open", []))
+        self.c.answer(q, effect="grant", seen=self.c.show(self.h)["messages"][-1]["id"])
+        self.assertEqual(self.s.get(q)["effect"], "grant")
+
+    def test_a_question_button_waits_while_what_was_asked_back_is_unanswered(self):
+        t = self.work()
+        q = self.question(t)
+        self.c.ask(q, "어떤 파일?")
+        shown = next(x for x in self.c.show(self.h)["questions"] if x["id"] == q)
+        for more in ({}, {"seen": shown["upto"]}):
+            with self.subTest(more), self.assertRaisesRegex(Refused, "아직 답하지"):
+                self.c.answer(q, effect="grant", **more)
+        for m in shown["asked_back"]:  # "choose without waiting for the answer", as on a decision
+            self.c.dismiss(m)
+        self.c.answer(q, effect="deny")
+        self.assertEqual(self.s.get(q)["effect"], "deny")
+
+    def test_a_question_that_is_no_permission_is_answered_as_before(self):
+        t = self.work()
+        plain = self.c.contact("elm", "question", "시각", "언제?", t, asks="answer")["contact"]
+        seen = self.c.show(self.h)["messages"][-1]["id"]
+        self.c.ask(plain, "왜?")
+        self.c.contact("elm", "notice", "덧붙임", "참고", t)
+        self.c.answer(plain, "세 시", seen=seen)
+        self.assertEqual(self.status(plain), "answered")
+
+    def offered(self, t):
+        return self.c.task(t).get("report_consent")
+
+    def withdrawn_result(self, title):
+        """A result taken back from review: what a report without review may be agreed to."""
+        t = self.work(title, ask=f"{title} 비교해 줘. 내가 검수할게", hold=True)
+        self.c.done("elm", t, 1, "completed", "결과", ["근거"])
+        self.now += 60
+        self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
+        return t
+
+    def refuse_below(self, top, effect="deny"):
+        below = self.s.create_task("elm", f"하위 {top}", "목적", "끝", "elm", parent=top, next_check=self.at(100))["task"]["id"]
+        q = self.question(below, f"하위 공개 {top}")
+        if effect:
+            self.c.answer(q, effect=effect)
+        self.c.done("elm", below, 1, "not_completed", "못 함")
+        if self.s.get(below)["state"] == "open":
+            self.c.done("elm", below, 2, "cancelled", "그만")
+        self.settle_words()
+
+    def test_no_report_is_offered_or_agreed_to_over_a_refusal(self):
+        for where in ("here", "below", "below, never pressed"):
+            with self.subTest(where):
+                t = self.withdrawn_result(where)
+                if where == "here":
+                    self.c.answer(self.question(t, where), effect="deny")
+                    self.settle_words()
+                else:
+                    self.refuse_below(t, "deny" if where == "below" else None)
+                with self.assertRaises(Refused):
+                    self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?")
+                self.assertIsNone(self.offered(t))
+
+    def test_an_offer_made_before_a_refusal_below_is_not_agreed_to(self):
+        t = self.withdrawn_result("먼저 제안")
+        self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?")
+        basis = self.offered(t)["basis"]
+        self.refuse_below(t)
+        with self.assertRaises(Refused):
+            self.c.act(t, 3, "consent_report", scope="same", basis=basis, seen=self.c.show(self.h)["messages"][-1]["id"])
+        self.assertFalse(self.data(t, "보고 동의"))
+
+    def test_the_sentence_of_a_button_is_not_made_into_work(self):
+        t = self.work()
+        self.c.answer(self.question(t), effect="grant")
+        said = self.c.show(self.h)["messages"][-1]
+        self.assertEqual(said.get("effect"), "grant")
+        self.now += 25 * 3600
+        quiet = next(i for i in self.c.state()["stalled"] if i["kind"] == "silence" and i["message"]["id"] == said["id"])
+        self.assertEqual(quiet["message"]["effect"], "grant")  # so the screen can leave the button out
+        with self.assertRaises(Refused):
+            self.c.give_message(said["id"])
+
+
 class AfterARollback(Permissions):
     """Older code that runs on these records for a while takes words for a choice or an answer. Back on this code they permit nothing."""
 
@@ -482,6 +634,13 @@ class Web(unittest.TestCase):
         new = self.ok("elm", "withdraw_decision", decision=made["id"], why="바꿈", options=["가", "나"], effects=["deny", "grant"])["new"]
         self.assertEqual(new["effects"], ["deny", "grant"])
 
+    def test_the_approval_card_of_the_review_cleanup_goes_through_the_tool_as_printed(self):
+        client = self.browser()
+        t = self.work(client, "정리 승인")
+        card = review_migration.approval_card([{"task": t, "message": 1}])
+        made = self.ok("elm", "propose_decision", task=t, **card)["decision"]
+        self.assertEqual((made["effects"], made["options"]), (["grant", "deny"], review_migration.CARD_OPTIONS))
+
     def test_no_tool_and_no_claim_in_a_request_gives_an_effect(self):
         client = self.browser()
         t = self.work(client, "출처")
@@ -516,6 +675,11 @@ class Web(unittest.TestCase):
             self.assertNotEqual(r.status_code, 200, (path, body))
             self.assertIn(words, r.text)
         self.assertEqual(self.ok("elm", "get_record", ref=q)["status"], "open")
+        seen = client.get("/api/chats/H-1").json()["messages"][-1]["id"]
+        self.ok("elm", "contact_user", kind="notice", about="삭제 덧붙임", text="범위가 넓어졌어요", ref=t)
+        r = self.post(client, f"answer/{q}", {"card": True, "effect": "grant", "seen": seen})
+        self.assertNotEqual(r.status_code, 200)
+        self.assertIn("그 사이", r.text)
         self.assertEqual(self.post(client, f"answer/{q}", {"card": True, "effect": "deny"}).status_code, 200)
         self.assertEqual(self.post(client, f"decide/{card}", {"choice": OPTIONS[0], "effect": "grant"}).status_code, 200)
         self.assertEqual(self.ok("elm", "get_record", ref=q)["effect"], "deny")
@@ -525,7 +689,7 @@ class Web(unittest.TestCase):
 
 
 class Screen(Page):
-    pages, room, age = Ended.pages, Ended.room, Ended.age
+    pages, room, age = test_cards_screen.Ended.pages, test_cards_screen.Ended.room, test_cards_screen.Ended.age
 
     def show_card(self, name):
         task = self.take(f"공개 {name}")
@@ -588,6 +752,60 @@ class Screen(Page):
             shown.first.wait_for()
             self.assertEqual([(b.locator("span").inner_text(), b.locator(".effect").inner_text()) for b in shown.all()],
                              [("하지 않음", "허용"), ("진행", "허용하지 않음")])
+            self.c.act(task, 1, "stop")
+            page.close()
+
+    def test_what_is_asked_back_and_what_was_answered_in_words_read_as_they_are(self):
+        for name, room in self.pages():
+            task = self.take(f"되묻기 {name}")
+            q = self.c.contact("elm", "question", f"삭제 {name}", "임시 파일을 지워도 될까요?", task, asks="permission")["contact"]
+            old = self.c.contact("elm", "question", f"옛 {name}", "옛날에 물은 권한?", task, asks="permission")["contact"]
+            with closing(self.s._connect()) as db:  # as older code stored an answer in words
+                db.execute("UPDATE contacts SET status='answered',answer='허용',answered_at=at WHERE id=?", (int(old[2:]),))
+                self.s._log(db, db.execute("SELECT at FROM contacts WHERE id=?", (int(old[2:]),)).fetchone()[0], USER, old, "답", text="허용")
+                db.commit()
+            self.age()
+            page = room()
+            page.locator("details.made summary", has_text="허용 여부 구분 없음").last.wait_for()  # the sizes share one record
+
+            card = page.locator(f"#ask-{q}")
+            card.get_by_role("button", name="직접 쓰기 · 물어보기").click()
+            card.locator("textarea").fill("어떤 파일?")
+            card.locator("[type=submit]").click()
+            card.get_by_role("button", name="답을 기다리지 않고 고르기").wait_for()
+            self.assertEqual(card.get_by_role("button", name="허용", exact=True).count(), 0)
+
+            # the dialog that asks before choosing shows what the choice does
+            page.evaluate("""() => { decide({ id: "D-0", title: "일", permission: true, effects: ["grant", "deny"], options: ["하지 않음", "진행"], unsure: [1], upto: 0 }, "하지 않음").catch(() => {}); }""")
+            page.locator("dialog[open]", has_text="하지 않음 (허용)").wait_for()
+            page.keyboard.press("Escape")
+
+            page.goto(self.url + f"#task/{task}")
+            card.get_by_role("button", name="답을 기다리지 않고 고르기").count()
+            waiting = [m["id"] for m in self.c.read("H-1", me="elm")["waiting"]]
+            self.c.reply("elm", "H-1", waiting, "답해 드려요.", "answered")
+            self.age()
+            page.evaluate("refresh(true)")
+            card.wait_for()
+            card.get_by_role("button", name="직접 쓰기 · 물어보기").click()
+            card.locator("textarea").fill("한 번 더 물어볼게")
+            card.locator("[type=submit]").click()
+            page.locator("#toast", has_text="비서가 답하면 이 화면에 다시").wait_for()
+            self.c.act(task, 1, "stop")
+            page.close()
+
+    def test_the_sentence_of_a_button_has_no_take_button(self):
+        for name, room in self.pages():
+            task = self.take(f"맡기기 {name}")
+            q = self.c.contact("elm", "question", f"정리 {name}", "지워도 될까요?", task, asks="permission")["contact"]
+            self.c.answer(q, effect="grant")
+            self.s._run(lambda db, now: db.execute("UPDATE messages SET at=at-90000 WHERE contact=? AND sender=?", (int(q[2:]), USER)))
+            page = room()
+            page.goto(self.url + "#now")
+            row = page.locator("details.stuck", has_text=f"정리 {name}")
+            row.locator("summary").click()
+            row.get_by_role("button", name="괜찮아요").wait_for()
+            self.assertEqual(row.get_by_role("button", name="작업으로 맡기기").count(), 0)
             self.c.act(task, 1, "stop")
             page.close()
 

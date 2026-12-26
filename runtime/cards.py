@@ -28,6 +28,8 @@ UNSETTLED = ("사용자가 {} 요청이 남아 있습니다: {}. 아직 답이 �
              "필요 없어졌으면 withdraw_decision이나 withdraw_request로 거두세요. 권한을 물은 것이거나 종류를 적지 않은 것은 그 일을 실행하지 않았을 때만 no_action=true로 거둘 수 있습니다. "
              "대화의 말, record_answer, 전달 실패, 만료, 거두기는 권한이 되지 않습니다.")
 DENIED = " ‘허용하지 않음’은 답이 끝난 것이라 다시 묻지 않아도 되지만 권한은 아닙니다. 그 일을 실행하지 않고 withdraw_decision이나 withdraw_request에 no_action=true로 남기세요."
+NOT_PRESSED = ("사용자가 아직 누르지 않은 권한 카드가 남아 있어 완료로 끝낼 수 없습니다: {}. 글로 온 말은 허락도 거절도 아니니 버튼을 누를 때까지 기다리세요. "
+               "필요 없어졌으면 withdraw_decision이나 withdraw_request로 거두고, 그 일을 실행하지 않았을 때만 no_action=true를 적으세요.")
 SETTLE = "이 요청들은 사용자가 답하지 않고 이야기를 이어 가서 끝났습니다. 답, 선택, 승인으로 여기지 마세요. 먼저 그 말에 답하고, 아직 필요하면 새 카드로 다시 묻고 필요 없으면 거두세요."
 UNREAD = "그 사이 사용자가 한 말이 있어 다시 묻지 않았습니다. read_chat으로 읽고 다시 정해 주세요."
 
@@ -176,19 +178,21 @@ class Cards:
         # A failed child can be closed and still block its parent. Only a
         # previous lifetime (closed before this turn) ends that check.
         name, out = f"T-{t['id']}", []
+        # a permission card nobody pressed before the work closed: it cannot be pressed any more, and nobody permitted anything
+        left_open = lambda ref: t["state"] == "closed" and self._kind(db, ref) == "permission"
         for d in db.execute("SELECT * FROM decisions WHERE task=? AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.replaces=decisions.id) ORDER BY id", (t["id"],)).fetchall():
             before = ended_after(db, name, d["at"], f"D-{d['id']}", t["turn"])
             if d["choice"] is not None:
                 effect = self._decided_effect(db, f"D-{d['id']}", json.loads(d["options"]), d["choice"])
                 if effect != "grant" and self._effects(db, f"D-{d['id']}"):
                     out.append((f"D-{d['id']}", d["title"], False, before, effect))
-            elif d["gone_at"] or before:
+            elif d["gone_at"] or before or left_open(f"D-{d['id']}"):
                 out.append((f"D-{d['id']}", d["title"], bool(d["gone_at"]), before, None))
         for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' ORDER BY id", (name,)).fetchall():
             before = ended_after(db, name, q["at"], f"C-{q['id']}", t["turn"])
             answered = q["status"] == "answered" and self.s._answerer(db, q) == USER
             effect = self.s._effect(db, q) if answered else None
-            if q["status"] == "open" and not q["gone_at"] and not before or self._event(db, f"C-{q['id']}", SUCCEEDED):
+            if q["status"] == "open" and not q["gone_at"] and not before and not left_open(f"C-{q['id']}") or self._event(db, f"C-{q['id']}", SUCCEEDED):
                 continue
             if answered and (effect == "grant" or not effect and not self._effects(db, f"C-{q['id']}")):
                 continue  # granted, or answered in words on a card that never had buttons
@@ -203,9 +207,24 @@ class Cards:
             left.append({"id": ref, "title": title, "kind": kind or "unknown", "status": "denied" if effect == "deny" else "expired" if over else "no_answer"})
         return left
 
+    def _descendants(self, db, t):
+        return db.execute("WITH RECURSIVE b(id) AS (SELECT id FROM tasks WHERE parent=? UNION SELECT t.id FROM tasks t JOIN b ON t.parent=b.id) SELECT tasks.* FROM b JOIN tasks USING(id)", (t["id"],)).fetchall()
+
+    def _unresolved_below(self, db, t):
+        return [x for c in self._descendants(db, t) for x in self._unresolved(db, c, True)]
+
+    def _not_pressed_first(self, db, t):
+        """A permission card still waiting, of this work or below it. Where nobody is shown the result, this is all that keeps it in the user's hands."""
+        waiting = []
+        for x in [t, *self._descendants(db, t)]:
+            waiting += [d["id"] for d in self._decisions(db, x["id"]) if d["status"] in WAITS and d["permission"]]
+            waiting += [f"C-{q['id']}" for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' AND status='open' ORDER BY id", (f"T-{x['id']}",))
+                        if not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
+        if waiting:
+            raise Refused(NOT_PRESSED.format(", ".join(waiting)))
+
     def _settled_first(self, db, t, hard=False):
-        below = db.execute("WITH RECURSIVE b(id) AS (SELECT id FROM tasks WHERE parent=? UNION SELECT t.id FROM tasks t JOIN b ON t.parent=b.id) SELECT tasks.* FROM b JOIN tasks USING(id)", (t["id"],)).fetchall()
-        left = self._unresolved(db, t, hard) + [x for c in below for x in self._unresolved(db, c, True)]
+        left = self._unresolved(db, t, hard) + self._unresolved_below(db, t)
         if left:
             denied = [x for x in left if x["status"] == "denied"]
             raise Refused(UNSETTLED.format("허용하지 않은" if len(denied) == len(left) else "답하지 않은",

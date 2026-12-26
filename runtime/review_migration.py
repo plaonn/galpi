@@ -5,7 +5,7 @@ from contextlib import closing
 
 import contracts as ct
 import review as rv
-from store import USER, Refused, clean, number
+from store import CARD, USER, Refused, clean, number
 from chat import Chats, prepare, REVIEW_TERM, _command_target, _mentioned_task_ids
 
 # Frozen v1 rules. Used only inside the offline snapshot transaction.
@@ -174,6 +174,7 @@ class Snapshot(Chats):
 ROUTINE = ("맡음", "기록", "추적으로 표시", "일반 작업으로 표시")
 # The two answers of the card on which the user approves a list. A card with just these changes nothing about the task it is put on.
 CARD_OPTIONS = ["이 목록의 검수 보류를 정리", "정리하지 않음"]
+CARD_EFFECTS = ["grant", "deny"]  # what the screen shows beside the two
 # How the user's words are tied to a task by where they were put or what they answer. Words merely said in its conversation ('unassigned') are not.
 ABOUT = ("direct", "reply", "request", "command")
 
@@ -249,7 +250,8 @@ def approval_card(manifest):
               "정리하면 이 보류만 더 적용하지 않습니다. 작업과 원문, 기록은 그대로이고 결과 수락이나 외부 실행 허가가 아닙니다.\n"
               f"검수 보류 정리 v3 · 목록 식별값 {digest}")
     ct.require(len(reason) <= 2000, "한 카드에 담기에는 목록이 깁니다. 나눠 주세요.")
-    return dict(title=f"검수 보류 정리 승인 (목록 {digest[:12]})", options=list(CARD_OPTIONS), advice="", reason=clean("이유", reason, limit=2000), kind="permission")
+    return dict(title=f"검수 보류 정리 승인 (목록 {digest[:12]})", options=list(CARD_OPTIONS), advice="", reason=clean("이유", reason, limit=2000), kind="permission",
+                effects=list(CARD_EFFECTS))
 
 
 def authorized(db, manifest, decision):
@@ -259,6 +261,9 @@ def authorized(db, manifest, decision):
     d = db.execute("SELECT * FROM decisions WHERE id=?", (number(decision, "D"),)).fetchone()
     ct.require(d and (d["title"], json.loads(d["options"]), d["advice"], d["reason"]) == (card["title"], card["options"], card["advice"], card["reason"]),
                "이 목록으로 만든 승인 카드가 아닙니다.")
+    # A card from before there were effects says nothing of them. One that says them has to say them as the list's card does.
+    said = db.execute("SELECT json_extract(data,'$.effects') FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"D-{d['id']}", CARD)).fetchone()
+    ct.require(not said or said[0] is None or json.loads(said[0]) == card["effects"], "허용 여부를 뒤바꿔 표시한 카드는 이 목록의 승인 카드가 아닙니다.")
     worker = db.execute("SELECT worker FROM tasks WHERE id=?", (d["task"],)).fetchone()[0]
     ct.require(all(x["owner"] == d["actor"] == worker for x in manifest), "담당 비서가 자기 작업의 목록만 물을 수 있습니다.")
     ct.require(d["choice"] == CARD_OPTIONS[0] and d["gone_at"] is None, "사용자가 이 목록을 정리하기로 고르지 않았습니다.")

@@ -816,7 +816,7 @@ class Web:
             ("POST", "place", 2): lambda: c.shift(what[1], text("to"), text("from"), self._whole(data["turn"]), self._whole(data["seen"])),
             ("POST", "track", 2): lambda: c.track(what[1], self._whole(data["turn"]), self._sure(data["tracking"])),
             ("POST", "unmove", 2): lambda: c.move_back(what[1], self._whole(data["seen"])),
-            ("POST", "answer", 2): lambda: c.answer(what[1], text("text"), data.get("effect")) if data.get("card") is True else self._old_page(),
+            ("POST", "answer", 2): lambda: c.answer(what[1], text("text"), data.get("effect"), data.get("seen")) if data.get("card") is True else self._old_page(),
             ("POST", "ask", 2): lambda: c.ask(what[1], text("text")),
             ("POST", "decide", 2): lambda: c.decide(what[1], text("choice"), data.get("seen"), data.get("despite") or (), data.get("effect")),
             ("POST", "give", 1): lambda: c.give(text("who"), text("text"), text("title")),

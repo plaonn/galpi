@@ -1925,7 +1925,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 return None
         elif not summary or not evidence:
             return None
-        if self._waits_on(db, t) or self._unresolved(db, t):
+        if self._waits_on(db, t) or self._unresolved(db, t) or self._unresolved_below(db, t):
             return None
         facts = [t["id"], t["turn"], t["worker"], t["goal"], t["done_when"], result["event"], summary, evidence,
                  [[d["id"], d["status"]] for d in self._decisions(db, t["id"])],  # what was chosen or asked since is another situation
@@ -2829,6 +2829,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         def validate(db, now, t, proof):
             if outcome == "completed" and t["role"] == "worker" and t["requester"] != USER:  # nobody would show the user what never got an answer
                 self._settled_first(db, t, hard=True)
+                self._not_pressed_first(db, t)
             self._validate_result(db, now, t, me, outcome, proof, contract)
         return self.s.done(me, task, turn, outcome, summary, evidence, check, accept_if, then=lambda db, t: self._reopen(db, t["chat"]),
                            contract=contract and contract.model_dump(),
@@ -3508,14 +3509,14 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 about = self.s._task(db, number(c["ref"], "T")) if (c["ref"] or "").startswith("T-") else None
                 if not (about and about["state"] == "open" and about["chat"] == c["chat"]):  # else it is counted with its task
                     add(turns, f"H-{c['chat']}")
-                mine.append({"kind": "question", "question": self.s._contact(db, c), "title": about["title"] if about else None, "chat": f"H-{c['chat']}" if c["chat"] else None, "at": stamp(c["at"])})
+                mine.append({"kind": "question", "question": self.s._contact(db, c) | {"upto": self._question_upto(db, c, c["chat"])}, "title": about["title"] if about else None, "chat": f"H-{c['chat']}" if c["chat"] else None, "at": stamp(c["at"])})
             members = self.s.members()
             for m in db.execute("SELECT m.*,c.who,c.title chat_title,c.base FROM messages m JOIN chats c ON c.id=m.chat WHERE"
                                 " (m.sender=?1 AND m.handled_at IS NULL AND m.at<?2) OR m.loose",
                                 (USER, now - REPLY_STALL)):
                 if self._settled(db, m):
                     continue
-                stalled.append({"kind": "words" if m["loose"] else "silence", "message": self._message(m), "who": m["who"], "declared": bool(m["loose"]) and bool(db.execute("SELECT 1 FROM loose_log WHERE message=? AND how='declared'", (m["id"],)).fetchone()),
+                stalled.append({"kind": "words" if m["loose"] else "silence", "message": self._message(m) | self._link(db, m), "who": m["who"], "declared": bool(m["loose"]) and bool(db.execute("SELECT 1 FROM loose_log WHERE message=? AND how='declared'", (m["id"],)).fetchone()),
                                 "gone": m["who"] not in members, "chat": f"H-{m['chat']}", "at": stamp(m["at"])})
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
@@ -3552,9 +3553,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     tasks.setdefault(number(step["task"], "T"), self.s._task(db, number(step["task"], "T")))
             for i in {m["task"] for m in rows if m["task"]} | {t for m in rows for t in noted.get(m["id"], ())}:
                 tasks.setdefault(i, self.s._task(db, i))
-            asked = db.execute("SELECT q.*,(SELECT COUNT(*) FROM messages WHERE about='C-'||q.id AND handled_at IS NULL) asking FROM contacts q JOIN messages m ON m.contact=q.id"
+            asked = db.execute("SELECT q.*,(SELECT group_concat(id) FROM messages WHERE about='C-'||q.id AND handled_at IS NULL) asking FROM contacts q JOIN messages m ON m.contact=q.id"
                                " WHERE m.chat=? AND m.sender<>? AND q.status='open' ORDER BY q.id", (c["id"], USER)).fetchall()
-            open_questions = [self.s._contact(db, q) | self._came_after(db, f"C-{q['id']}") | {"asking": bool(q["asking"])} for q in asked if not self._over(db, q)]
+            open_questions = [self.s._contact(db, q) | self._came_after(db, f"C-{q['id']}") | {"asking": bool(q["asking"]), "upto": self._question_upto(db, q, c["id"])}
+                              | ({"asked_back": [int(i) for i in q["asking"].split(",")]} if q["asking"] else {}) for q in asked if not self._over(db, q)]
             answered = db.execute("SELECT DISTINCT q.* FROM contacts q JOIN messages m ON m.contact=q.id"
                                   " WHERE m.chat=? AND m.sender<>? AND q.status='answered' AND q.kind='question' ORDER BY q.id", (c["id"], USER)).fetchall()
             after = lambda at: db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=? AND at<=?", (c["id"], at)).fetchone()[0]  # the message something came after
@@ -3835,11 +3837,22 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return {"chat": f"H-{c['id']}"} | ({"ended": ended} if ended else {})
         return self._run(work)
 
-    def answer(self, ref, text="", effect=None):
+    def _question_talk(self, db, q, chat):
+        """Where a question is talked of: the conversation it was asked in, and the one its work is in now. With the ID of that work."""
+        t = self.s._task(db, number(q["ref"], "T")) if (q["ref"] or "").startswith("T-") else None
+        return (chat, t["chat"] if t else None), t["id"] if t else None
+
+    def _question_upto(self, db, q, chat):
+        """The last message of those conversations: what a screen that shows the question has seen."""
+        return db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat IN (?,?)", self._question_talk(db, q, chat)[0]).fetchone()[0]
+
+    def answer(self, ref, text="", effect=None, seen=None):
         """The answer closes the question and goes to the assistant as a message, which has to be handled like any other.
         What an assistant passed on or noted while the user was writing does not stand before the user's own answer.
-        effect: which button of a permission question was pressed, the only answer such a question takes; words never stand for it."""
+        effect: which button of a permission question was pressed, the only answer such a question takes; words never stand for it.
+        seen: the last message on the screen it was pressed on (`upto`). Like a decision, a permission is not pressed past the assistant's newer words."""
         text = clean("답", text, False, 4000)
+        seen = None if seen is None else int(seen)
 
         def work(db, now):
             q = self.s._row(db, "contacts", ref, "C")
@@ -3860,6 +3873,13 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             words = ANSWERS[effect] if permission else clean("답", text, limit=4000)
             asked = db.execute("SELECT * FROM messages WHERE contact=? AND sender<>?", (q["id"], USER)).fetchone()
             c = db.execute("SELECT * FROM chats WHERE id=?", (asked["chat"],)).fetchone() if asked else self._base(db, q["actor"])
+            if permission:
+                if db.execute("SELECT 1 FROM messages WHERE about=? AND handled_at IS NULL", (f"C-{q['id']}",)).fetchone():
+                    raise Refused("물어본 말에 비서가 아직 답하지 않았습니다. 답이 오면 다시 고를 수 있습니다.")
+                chats, task = self._question_talk(db, q, c["id"])
+                if seen is not None and db.execute("SELECT 1 FROM messages WHERE chat IN (?,?) AND id>? AND sender NOT IN (?,?) AND (task IS NULL OR task=?)",
+                                                   (*chats, seen, USER, SYSTEM, task)).fetchone():
+                    raise Refused("그 사이 비서가 한 말이 있어 아직 답하지 않았습니다. 확인하고 다시 눌러 주세요.")
             db.execute("UPDATE contacts SET status='answered',answer=?,answered_at=? WHERE id=?", (words, now, q["id"]))
             self._reopen(db, c["id"])
             sent = self._post(db, now, self._chat(db, f"H-{c['id']}"), USER, ANSWERED.format(q["about"], words) if permission else words,
@@ -3954,7 +3974,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             m = db.execute("SELECT * FROM messages WHERE id=?", (int(ident),)).fetchone()
             if not m:
                 raise Refused("없는 메시지입니다.")
-            if m["how"] == "taken" or m["about"] or (m["sender"] != USER and not m["loose"]):
+            if m["how"] == "taken" or m["about"] or (m["sender"] != USER and not m["loose"]) or self._written(db, m) == "answered":
                 raise Refused("이미 맡긴 일이거나 맡길 수 없는 메시지입니다.")
             goal = m["text"] if m["sender"] == USER else f"비서가 이렇게 말했지만 맡은 기록이 없었습니다: “{m['text']}”"
             task = self._user_task(db, now, self._chat(db, f"H-{m['chat']}"), title or first_line(m["text"]), goal, parent=m["task"], typed=bool(naming), explicit=bool(title))

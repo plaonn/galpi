@@ -81,7 +81,7 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 ## Permission cards
 
-A permission comes only from a button the user presses. A decision asked with `propose_decision(kind="permission")` needs `effects`, one `grant` or `deny` per option; a question asked with `contact_user(asks="permission")` gets two fixed buttons. Written text on such a card is a question back to the assistant, not an answer. An MCP call has to name `kind` for a decision and `asks` for a question about a task. Records made before this have no effect (`null`) and are not reinterpreted. See [the rules and rollback limits](../docs/review-boundary.md#권한-카드의-효과) (Korean).
+A permission comes only from a button the user presses. A decision asked with `propose_decision(kind="permission")` needs `effects`, one `grant` or `deny` per option; a question asked with `contact_user(asks="permission")` gets two fixed buttons. Written text on such a card is a question back to the assistant, not an answer. Work between assistants cannot be completed while a permission card is still waiting. An MCP call has to name `kind` for a decision and `asks` for a question about a task. Records made before this have no effect (`null`) and are not reinterpreted. See [the rules and rollback limits](../docs/review-boundary.md#권한-카드의-효과) (Korean).
 
 After upgrading, refresh the connector's tool list and reload open screens.
 

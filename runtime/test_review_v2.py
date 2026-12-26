@@ -489,7 +489,7 @@ class Snapshot(CardCase):
             self.cards_on = getattr(self, "cards_on", None) or self.work("정리 승인 받기")
             task = self.cards_on
         card = migration.approval_card(manifest) | wording
-        return c.propose(who, task, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+        return c.propose(who, task, card["title"], card["options"], card["advice"], card["reason"], card["kind"], effects=card.get("effects"))["decision"]["id"]
 
     def press(self, ref, choice=None, chats=None):
         """The user's button."""
@@ -535,7 +535,7 @@ class Snapshot(CardCase):
         copy = store.Store(data / "handoff.sqlite3", self.s.members, self.s.clock)
         c = chat.Chats(copy)
         self.assertEqual(c.about(t)["review_terms"]["state"], "held")
-        d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+        d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"], effects=card["effects"])["decision"]["id"]
         apply = ("apply", "--manifest", manifest, "--decision", d, "--writes-stopped")
         self.assertIn("고르지 않았", run(*apply, ok=False))
         c.decide(d, card["options"][0])
@@ -799,6 +799,13 @@ class Snapshot(CardCase):
             self.s._log(db, int(self.s.clock()), "elm", task, "업무 범위 변경", 1)
             db.commit()
         self.not_applied(manifest, approval, "일치하는 목록")
+
+    def test_a_card_whose_effects_are_turned_round_is_no_approval(self):
+        self.held("표")
+        manifest = self.manifest()
+        asked = self.press(self.propose(manifest, effects=["deny", "grant"]))  # "clean up" shown as not allowed
+        with self.assertRaisesRegex(Refused, "승인 카드"):
+            migration.apply_once(self.s, manifest, asked)
 
     def test_only_the_exact_approval_card_is_left_out_of_what_a_list_was_made_against(self):
         task, other = self.held("표", "보고서")
