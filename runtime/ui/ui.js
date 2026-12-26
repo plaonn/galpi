@@ -1,0 +1,2644 @@
+"use strict";
+// Screens: #now (one line for each thing that needs the user, is stuck or moves), #chats, #chat/H-1[/message[/T-1]], #task/T-1,
+// #new/H-1 or #new/P-1: a branch below that conversation, or from that project, which is not there before its first words are sent.
+// Instead of a message, #chat can name a card in it: D-1 (a decision), C-1 (a question), R-T-1 (a result).
+// The last part of #chat is the task one came from, and the way back to it; without it the way back is the conversation above.
+// The tasks of a conversation are beside it (#panel) where there is room; where there is not, they drop down (#drop) from the line on top of it (#strip).
+// Every screen is drawn from the server's answer; drafts and the focus survive the redraw that follows each refresh.
+// The text box that has the keyboard is never replaced by such a redraw: the new screen is put around it (putAround).
+
+const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits for an answer
+const $ = (id) => document.getElementById(id);
+const main = $("main"), dialog = $("dialog");
+const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
+const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
+const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
+const talkingOf = new Map(); // conversation -> the task the next message is said to be about
+const besides = new Set(); // conversations with nothing going on whose tasks the user opened anyway
+let folded = false, dropped = null, picked = null, cameFrom = "#chats"; // dropped: the conversation whose tasks are let down; picked: the message that was tapped, whose actions show
+try { folded = localStorage.getItem("panel") === "folded"; } catch { /* open, then */ }
+let tree = { folds: {}, kept: false }; // kept: are the branches put away shown too; tucked: are the hidden assistants unfolded; folds: from before they were kept in FOLDS, until they are moved there
+try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
+const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
+let folds = {};
+let state = null, shown = null, drawn = "", listed = "", turn = 0;
+let onScreen = null; // the route main was last drawn for; shown is also cleared to have the same one scrolled as if new
+
+/* ---------- the first words of branches that are not there yet ---------- */
+
+const FRESH = "fresh"; // in this browser, for all its tabs: where it starts (H-1 or P-1) -> { text, once: names the draft, so that it makes one branch however often it is sent, at: the conversation it goes below }
+let sprouts = {};
+const draftKey = (id) => `new/${id}`;
+/** Again from the browser, because another tab may have written or sent it. What cannot be read is left out. */
+function readFresh() {
+  let kept;
+  try { kept = JSON.parse(localStorage.getItem(FRESH)) ?? {}; } catch { return; } // no storage: what is in this page goes on
+  if (typeof kept !== "object" || Array.isArray(kept)) kept = {};
+  for (const id of Object.keys(sprouts)) drafts.delete(draftKey(id));
+  sprouts = Object.fromEntries(Object.entries(kept).filter(([id, d]) => /^[HP]-\d+$/.test(id) && typeof d?.text === "string" && d.text.trim() && typeof d.once === "string"));
+  for (const [id, d] of Object.entries(sprouts)) drafts.set(draftKey(id), d.text);
+}
+const newOnce = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** One draft at a time into what is there now. Without words it is gone, and so is its line in the list. */
+function keepFresh(id, text, at) {
+  readFresh();
+  const had = sprouts[id];
+  if (text.trim()) sprouts[id] = { text, once: had?.once || newOnce(), at: at || had?.at };
+  else delete sprouts[id];
+  if (text) drafts.set(draftKey(id), text); else drafts.delete(draftKey(id));
+  try { localStorage.setItem(FRESH, JSON.stringify(sprouts)); } catch { /* until the page is closed */ }
+  return Boolean(had) !== Boolean(sprouts[id]);
+}
+readFresh();
+addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage || (e.key !== FRESH && e.key !== null)) return;
+  readFresh();
+  if (!state || shown !== route().key) return;
+  const box = main.querySelector('.composer [data-key^="new/"]');
+  if (composingIn(box)) drafts.set(box.dataset.key, box.value); // not under the hands: what is written on here is what stays
+  else if (box) { box.value = drafts.get(box.dataset.key) || ""; box.dispatchEvent(new Event("fit")); }
+  draw(route().screen === "chats");
+});
+/** Where a draft starts: { id, at: the conversation above it, project: what it is started from, gone: that is no longer on the list }. */
+function origin(id) {
+  const project = id.startsWith("P-") ? state.projects.find((p) => p.id === id) : null;
+  return { id, project, gone: id.startsWith("P-") && !project, at: chat(project ? project.parent : id.startsWith("P-") ? sprouts[id]?.at : id) };
+}
+const newName = (o) => o.project?.name || "새 갈래";
+const newHash = (id) => `#new/${id}`;
+/** The words go on somewhere else, after what is written there already. */
+function carry(id, key) {
+  const text = drafts.get(draftKey(id)) || "", there = drafts.get(key) || "", both = [there, text].filter((x) => x.trim()).join("\n");
+  if (key.startsWith("new/")) keepFresh(key.slice(4), both); else drafts.set(key, both);
+  keepFresh(id, "");
+}
+/** At once, before the server is asked anything: there is nothing to ask. */
+function startNew(id) {
+  saveListPlace();
+  if (dialog.open) dialog.close();
+  if (location.hash !== newHash(id)) location.hash = newHash(id);
+  current = null;
+  draw(true);
+  main.querySelector(".composer textarea")?.focus();
+}
+
+/* ---------- helpers ---------- */
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key === "class") el.className = value;
+    else if (key in el) el[key] = value;
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false && c !== ""));
+  return el;
+}
+
+/** A line that branches off, as in git: a new branch from here. */
+function sprout() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 24 24", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M6 3v12" }), make("circle", { cx: 18, cy: 6, r: 3 }), make("circle", { cx: 6, cy: 18, r: 3 }), make("path", { d: "M18 9a9 9 0 0 1-9 9" }));
+  return svg;
+}
+const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
+
+let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
+function toLogin() {
+  if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
+  return new Promise(() => {});
+}
+const answers = new Map(), ANSWERS = 8; // question -> { tag, text }: the last answer to each, in this page's memory only
+async function api(path, body) {
+  const had = body === undefined ? answers.get(path) : null;
+  const r = await fetch(`/api/${path}`, body === undefined ? { cache: "no-store", headers: had ? { "If-None-Match": had.tag } : {} } : { // Chrome lets a second question for the same address wait for the first answer otherwise
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (r.status === 401) return toLogin();
+  if (r.status === 304 && had) { // nothing but the time has changed
+    const same = JSON.parse(had.text), now = r.headers.get("X-Now");
+    return now ? { ...same, now } : same;
+  }
+  const text = await r.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { /* no words then */ }
+  if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
+  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left });
+  const tag = body === undefined && r.headers.get("ETag");
+  if (tag) {
+    answers.delete(path);
+    answers.set(path, { tag, text });
+    if (answers.size > ANSWERS) answers.delete(answers.keys().next().value);
+  }
+  return data;
+}
+
+let toastTimer = null;
+function toast(text, more = null) { // more: [label, what to do], a way on from here
+  $("toast").replaceChildren(text, ...(more ? [h("button", { type: "button", onclick: () => { $("toast").hidden = true; more[1](); } }, more[0])] : []));
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, more ? 10000 : 5000);
+}
+
+addEventListener("pointerdown", (e) => { // a notice with a way on takes room: a touch anywhere else puts it away
+  if (!accepting && $("toast").querySelector("button") && !$("toast").contains(e.target)) $("toast").hidden = true;
+});
+
+/** One write with its button locked, so a double tap cannot send twice. */
+async function send(button, work, after) {
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const out = await work();
+    if (after) after(out);
+    await refresh(true);
+  } catch (err) {
+    if (err.stayed) return; // the user thought better of it
+    toast(err.told ? err.message : "연결하지 못했어요. 쓴 내용은 그대로 있어요.", err.way);
+    if (err.told) refresh(true); // refused: what is on the screen is no longer so
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function josa(word, closed, open) {
+  const code = word.charCodeAt(word.length - 1) - 0xac00;
+  return word + (code >= 0 && code < 11172 && code % 28 > 0 ? closed : open);
+}
+
+const clock = (d) => d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+function day(d) {
+  const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const gap = Math.round((start(d) - start(new Date(state.now))) / 86400000);
+  return { "-1": "어제", 0: "오늘", 1: "내일" }[gap] || d.toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
+}
+function moment(iso) { // a point in time, as short as it can be said
+  const d = new Date(iso), label = day(d);
+  return label === "오늘" ? clock(d) : `${label} ${clock(d)}`;
+}
+function span(from, to = state.now) {
+  const m = Math.max(0, Math.floor((new Date(to) - new Date(from)) / 60000));
+  return m < 1 ? "방금" : m < 60 ? `${m}분` : m < 48 * 60 ? `${Math.floor(m / 60)}시간` : `${Math.floor(m / 1440)}일`;
+}
+const ago = (iso) => (span(iso) === "방금" ? "방금" : `${span(iso)} 전`);
+
+const chat = (id) => state.chats.find((c) => c.id === id);
+const chatHash = (id, message, from) => `#chat/${id}${message || from ? `/${message || ""}` : ""}${from ? `/${from}` : ""}`;
+const taskHash = (id) => `#task/${id}`;
+const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick }, label);
+const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
+// How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
+// else by its place among the assistants.
+const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
+const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
+const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
+const lookOf = (name, plain) => (ownOf(name) ? `own ${plain}-${turnOf(name)}` : brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
+/** The circle of one the owner set: the picture, or the initial on the colour. A picture that does not come leaves the initial. */
+function ownFace(look, initial, css) {
+  const el = h("span", { class: `avatar ${css}`, "aria-hidden": "true" }, initial);
+  if (look.color) {
+    for (const [name, value] of [["--fill", look.color], ["--ink", look.ink], ["--ring", look.line]]) el.style.setProperty(name, value);
+    el.classList.add("tinted");
+  }
+  if (look.picture) {
+    el.classList.add("pic");
+    el.replaceChildren(h("img", { src: look.picture, alt: "", onerror: () => { el.classList.remove("pic"); el.replaceChildren(initial); } }));
+  }
+  return el;
+}
+function avatar(name) {
+  if (ownOf(name)) return ownFace(ownOf(name), name.slice(0, 1).toUpperCase(), lookOf(name, "tone"));
+  return h("span", { class: `avatar ${lookOf(name, "tone")}`, "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+}
+/** From a task to where it is talked about: the words that asked for it, in the conversation it belongs to. Never a guess. */
+const talkHash = (t) => (t.chat ? chatHash(t.chat, t.origin?.chat === t.chat ? t.origin.message : null, t.id) : t.origin ? chatHash(t.origin.chat, t.origin.message, t.id) : null);
+const canTalk = (t) => t.state === "open" && state.assistants.includes(t.worker);
+function talkLink(t) {
+  if (talkHash(t)) return link("대화 보기", talkHash(t));
+  return h("p", { class: "talk" }, h("span", {}, "연결된 대화 없음"), canTalk(t) && link("말 걸기", taskHash(t.id)));
+}
+const by = (name, ...more) => h("p", { class: "by" }, avatar(name), h("span", {}, name), more.map((m) => m && h("span", {}, m)));
+
+function textBox(key, placeholder, rows = 1, to = null) { // to: where the words can still go when the box is gone
+  const box = h("textarea", { rows, placeholder, "aria-label": placeholder, "data-key": key, "data-to": to });
+  box.value = drafts.get(key) || "";
+  const fit = () => { box.style.height = "auto"; if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`; };
+  box.addEventListener("input", () => {
+    drafts.set(key, box.value);
+    fit();
+    if (!key.startsWith("new/") || !keepFresh(key.slice(4), box.value, origin(key.slice(4)).at?.id)) return;
+    main.querySelector("[data-drop]").hidden = !sprouts[key.slice(4)];
+    draw(); // its line in the list comes or goes
+  });
+  box.addEventListener("fit", fit);
+  requestAnimationFrame(fit);
+  return box;
+}
+
+const sending = new Set(); // keys of the boxes whose words are on their way: a form drawn again meanwhile must not send them twice
+
+/** What was sent leaves the box, and what was written on while it was on its way stays. Not before a syllable begun meanwhile is done. */
+function clearSent(key, box, raw) {
+  const now = () => main.querySelector(`[data-key="${CSS.escape(key)}"]`) || box; // the one on the screen by now
+  const clear = () => {
+    const at = now(), rest = at.value.startsWith(raw) ? at.value.slice(raw.length).trimStart() : at.value.trim() === raw.trim() ? "" : at.value;
+    if (at.value !== rest) at.value = rest;
+    if (rest && !key.startsWith("new/")) drafts.set(key, rest); else drafts.delete(key);
+    at.dispatchEvent(new Event("fit"));
+  };
+  if (composingIn(now())) return calm(now()).then(clear);
+  clear();
+  return Promise.resolve();
+}
+
+/** A text box with its button. `work` gets the text; the draft is dropped only once it was saved. */
+function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told }) { // told: the id of what is said about sending
+  const box = textBox(key, placeholder, rows, to);
+  if (told) box.setAttribute("aria-describedby", told);
+  const go = h("button", { class: "btn primary", type: "submit" }, label);
+  const form = h("form", { class: css, onsubmit: (e) => {
+    e.preventDefault();
+    e.currentTarget.write(e.currentTarget);
+  } }, before, box, h("div", { class: "buttons" }, go, cancel));
+  // Kept on the form, for a form that stays on the screen takes over what the one drawn after it would do.
+  form.write = (at) => {
+    const box = at.querySelector("textarea"), go = at.querySelector("[type=submit]"), raw = box.value, text = raw.trim();
+    if (!text) { box.focus(); empty?.(); return; }
+    if (go.disabled || sending.has(key)) return;
+    sending.add(key);
+    send(go, () => work(text).catch((err) => { sending.delete(key); if (err.told) refusals.set(key, err.message); throw err; }),
+      (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); });
+  };
+  box.addEventListener("keydown", (e) => { // Enter that only confirms a Korean syllable must not send. WebKit can give it after the syllable is done, with only the code 229 to tell
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    e.preventDefault();
+    form.requestSubmit();
+  });
+  return form;
+}
+
+/* ---------- files that go with what is said ---------- */
+
+const MOST_BYTES = 20 * 1024 * 1024, MOST_FILES = 5; // the server holds to these too
+const uploads = new Map(); // conversation -> the files on their way to it, each { file }
+const bytes = (n) => (n < 1024 ? `${n}B` : n < 1024 * 1024 ? `${Math.round(n / 1024)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`);
+let picker = null; // outside main, so that a redraw while the file chooser is open does not lose what is chosen
+function pickFiles(id) {
+  picker?.remove();
+  picker = h("input", { type: "file", id: "picker", multiple: true, hidden: true, onchange: (e) => { const files = [...e.target.files]; e.target.remove(); addFiles(id, files); } });
+  document.body.append(picker);
+  picker.click();
+}
+async function upload(id, file) {
+  const r = await fetch(`/api/upload/${id}`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) }, body: file });
+  if (r.status === 401) return toLogin();
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.message || (r.status === 413 ? "파일이 너무 커서 받지 않았어요." : "올리지 못했어요.")), { told: true });
+  if (data.picture) await makeThumbnail(data.id, file);
+  return data;
+}
+const THUMB_SIDE = 400, THUMB_BYTES = 64 * 1024; // the server holds to these too
+/** A small picture of what was just uploaded, made here so that the conversation need not fetch the original. Without one there is a button. */
+async function makeThumbnail(id, file) {
+  try {
+    const whole = await createImageBitmap(file), fit = Math.min(1, THUMB_SIDE / Math.max(whole.width, whole.height));
+    const canvas = h("canvas", { width: Math.max(1, Math.round(whole.width * fit)), height: Math.max(1, Math.round(whole.height * fit)) }), paint = canvas.getContext("2d");
+    paint.fillStyle = "#fff"; // what was see-through
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    paint.drawImage(whole, 0, 0, canvas.width, canvas.height);
+    whole.close();
+    const small = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.7));
+    if (small && small.size <= THUMB_BYTES) await fetch(`/api/thumb/${id}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: small });
+  } catch { /* the button, then */ }
+}
+/** One after another, each shown as on its way until the screen has it as waiting to be sent. */
+async function addFiles(id, files) {
+  const staged = current?.chat?.id === id ? current.staged?.length || 0 : 0;
+  if (staged + (uploads.get(id)?.length || 0) + files.length > MOST_FILES) return toast(`한 번에 ${MOST_FILES}개까지 첨부할 수 있어요.`);
+  const bad = files.find((f) => !f.size || f.size > MOST_BYTES);
+  if (bad) return toast(bad.size ? `‘${bad.name}’ 파일은 20MB를 넘어 올릴 수 없어요.` : `‘${bad.name}’ 파일은 비어 있어요.`);
+  const mine = files.map((file) => ({ file }));
+  uploads.set(id, [...(uploads.get(id) || []), ...mine]);
+  draw(true);
+  for (const item of mine) {
+    try {
+      await upload(id, item.file);
+    } catch (err) {
+      toast(err.told ? `‘${item.file.name}’: ${err.message}` : `‘${item.file.name}’ 파일을 올리지 못했어요. 다시 골라 주세요.`);
+    }
+    await refresh(true);
+    uploads.set(id, uploads.get(id).filter((x) => x !== item));
+    draw(true);
+  }
+}
+/** What waits beside the box to be sent, and who will be able to read it. */
+function tray(c, staged, coming) {
+  if (!staged.length && !coming.length) return null;
+  return h("div", { class: "tray" }, h("ul", { "aria-label": "보낼 파일" },
+    staged.map((f) => h("li", {}, h("span", { class: "file-name" }, f.name), h("span", { class: "dim" }, bytes(f.size)),
+      (f.for !== c.who || f.changed) && h("span", { class: "warn" }, "담당 비서나 그 연결이 바뀌었어요. 빼고 다시 올려 주세요"),
+      h("button", { type: "button", "aria-label": `‘${f.name}’ 빼기`, onclick: (e) => send(e.currentTarget, () => api(`unstage/${f.id}`, {})) }, "×"))),
+    coming.map((x) => h("li", {}, h("span", { class: "file-name" }, x.file.name), h("span", { class: "dim", role: "status" }, "올리는 중…")))),
+    h("p", { class: "dim" }, `보내면 ${c.who}만 읽을 수 있어요. 함께 보낼 말을 적어 주세요.`));
+}
+/** A file on a message: a small picture when it is one, its name to save it by, and who may read it. Of a deleted one, only that it was.
+ * The original is never fetched by drawing the conversation: only when the user opens or saves it. */
+function fileItem(f) {
+  if (f.deleted || f.locked) forget(f.id);
+  if (f.locked) return h("li", { class: "gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
+  if (f.deleted) return h("li", { class: "gone" }, h("span", { class: "dim" }, `삭제한 파일 · ${moment(f.deleted)}`),
+    f.unfinished && [h("span", { class: "warn" }, "삭제를 다 마치지 못했어요"),
+      h("button", { type: "button", class: "link", onclick: (e) => send(e.currentTarget, () => api(`delete/${f.id}`, {}), () => toast("파일을 삭제했어요.")) }, "다시 삭제")]);
+  const href = `/files/${f.id}`;
+  const again = (f.again || []).filter((n) => !f.suspended?.includes(n));
+  return h("li", {}, f.picture && h("button", { type: "button", class: f.thumb ? "thumb" : "link look", "aria-label": `‘${f.name}’ 크게 보기`, onclick: () => showPicture(f) },
+    f.thumb ? h("span", { class: "still", "data-thumb": f.id, "data-name": f.name }) : "미리보기"),
+    h("a", { class: "file-name", href, download: f.name }, f.name), h("span", { class: "dim" }, bytes(f.size)),
+    h("button", { type: "button", class: "link readers", onclick: () => shareDialog(f) }, f.readers.length ? `읽는 비서: ${f.readers.join(", ")}` : "읽는 비서 없음"),
+    h("button", { type: "button", class: "link delete", "aria-label": `‘${f.name}’ 삭제`, onclick: () => deleteDialog(f) }, "삭제"),
+    again.length > 0 && h("span", { class: "warn" }, `${again.join(", ")}: 연결이 바뀌어 다시 공유해야 읽어요`),
+    f.suspended && h("span", { class: "warn" }, `${f.suspended.join(", ")}: 공유 보류 중 · 같은 등록이 다시 유효해지면 읽을 수 있어요`));
+}
+// A picture is fetched once and its bytes stay in this page's memory under a blob: address, so a redraw asks the server nothing. Nothing of it
+// goes to the browser's disk, and leaving for the login screen, a reload or a closed tab drops them all.
+const smalls = new Map(), larges = new Map(), SMALLS = 100, LARGES = 3; // file -> { url: the address once it is here, coming: for it }
+function drop(map, id) {
+  const held = map.get(id);
+  if (held?.url) {
+    if (dialog.querySelector(`img[src="${held.url}"]`)) { dialog.close(); dialog.replaceChildren(); } // not left in a box that is shut
+    URL.revokeObjectURL(held.url);
+  }
+  map.delete(id);
+}
+function forget(id) { drop(smalls, id); drop(larges, id); }
+/** The one held for that file, or a new one on its way. Without it (gone, not allowed, no line) nothing is kept and url stays null. */
+function hold(map, most, id, src) {
+  let held = map.get(id);
+  map.delete(id);
+  if (!held) {
+    held = { url: null };
+    held.coming = fetch(src, { redirect: "manual" }).then(async (r) => {
+      if (!r.ok) throw new Error();
+      const url = URL.createObjectURL(await r.blob());
+      if (map.get(id) === held) held.url = url; else URL.revokeObjectURL(url); // given up meanwhile
+      return held.url;
+    }).catch(() => { if (map.get(id) === held) map.delete(id); return null; });
+  }
+  map.set(id, held);
+  if (map.size > most) drop(map, map.keys().next().value);
+  return held;
+}
+const drawnAs = (url, alt) => h("img", { src: url, alt });
+/** A small picture is fetched when the room left for it comes near the screen, not before. */
+const near = new IntersectionObserver((seen) => {
+  for (const { isIntersecting, target: at } of seen) {
+    if (!isIntersecting) continue;
+    near.unobserve(at);
+    const { id, name } = { id: at.dataset.thumb, name: at.dataset.name };
+    hold(smalls, SMALLS, id, `/files/${id}/thumb`).coming.then((url) => url && at.replaceChildren(drawnAs(url, name)));
+  }
+}, { rootMargin: "200px" });
+/** After the screen is in the page. What the last answer no longer lists left no room, so it is not put back. */
+function hangPictures() {
+  near.disconnect();
+  for (const at of main.querySelectorAll("[data-thumb]")) {
+    if (at.firstChild) continue;
+    const url = smalls.get(at.dataset.thumb)?.url;
+    if (url) at.append(drawnAs(url, at.dataset.name)); else near.observe(at);
+  }
+}
+async function showPicture(f) {
+  const href = `/files/${f.id}/preview`;
+  if (larges.get(f.id)?.url) { // held since it was last looked at: shown again only if the server still lets this session have it
+    const still = await fetch(href, { method: "HEAD", redirect: "manual" }).catch(() => null);
+    if (!still?.ok) { forget(f.id); toast("지금은 볼 수 없는 파일이에요."); return refresh(true); }
+  }
+  const held = hold(larges, LARGES, f.id, href), url = held.url || await held.coming;
+  if (!url) { toast("지금은 볼 수 없는 파일이에요."); return refresh(true); }
+  if (dialog.open) dialog.close();
+  dialog.className = "picture";
+  dialog.replaceChildren(h("form", { onsubmit: (e) => e.preventDefault() }, h("h2", { id: "dialog-title" }, f.name), drawnAs(url, f.name),
+    h("div", { class: "buttons end" }, h("a", { class: "btn", href: `/files/${f.id}`, download: f.name }, "내려받기"), button("닫기", () => dialog.close(), "primary"))));
+  dialog.showModal();
+}
+addEventListener("pageshow", (e) => { // brought back whole by "back": what was held is not taken for what may be seen now
+  if (!e.persisted) return;
+  answers.clear();
+  for (const id of [...smalls.keys(), ...larges.keys()]) forget(id);
+  drawn = "";
+  refresh();
+});
+/** For good, and said so before it is done, with what it does not reach. */
+function deleteDialog(f) {
+  openDialog("이 파일을 삭제할까요?", "삭제", [h("p", { class: "goal" }, f.name),
+    h("p", {}, "서버에서 원본을 지우고, 이 메시지에는 ‘삭제한 파일’ 표시만 남겨요. 되돌릴 수 없어요."),
+    h("p", { class: "dim" }, "비서가 이미 읽은 내용, 이미 내려받았거나 브라우저에 남은 사본은 회수할 수 없어요. 전에 만든 암호화 백업에는 남아 있을 수 있어요."),
+    h("p", { class: "dim" }, "메시지에 적은 글은 그대로 남아요.")],
+    () => api(`delete/${f.id}`, {}).catch((err) => { dialog.close(); throw err; }), // what did not finish is said on the message, not under this
+    () => toast("파일을 삭제했어요."), "취소");
+}
+/** Only the user says who reads a file, one file at a time. */
+function shareDialog(f) {
+  const names = [...new Set([...state.assistants, ...f.readers])].filter((n) => !f.suspended?.includes(n));
+  const revoke = (f.again || []).map((n) => {
+    const box = h("input", { type: "checkbox", name: "withdraw", value: n });
+    return h("label", {}, box, h("span", {}, `${n}의 모든 등록에서 공유 철회`));
+  });
+  openDialog("이 파일을 읽을 비서", "저장", [h("p", { class: "goal" }, f.name),
+    names.length > 0 && h("fieldset", { class: "field" }, h("legend", {}, "고른 비서만 이름과 내용을 볼 수 있어요"), h("div", { class: "choices" }, names.map((n) =>
+      h("label", {}, h("input", { type: "checkbox", name: "reader", value: n, checked: f.readers.includes(n) }), h("span", {}, n))))),
+    revoke.length > 0 && h("fieldset", { class: "field" }, h("legend", {}, "지금 읽을 수 없는 등록에 남은 공유"), h("div", { class: "choices" }, revoke)),
+    h("p", { class: "dim" }, "이미 읽어 간 내용은 되돌릴 수 없어요.")], async () => {
+    const withdrawn = new Set([...dialog.querySelectorAll("input[name=withdraw]:checked")].map((box) => box.value));
+    const changed = [...dialog.querySelectorAll("input[name=reader]")].filter((box) => box.checked !== f.readers.includes(box.value));
+    if (changed.some((box) => withdrawn.has(box.value))) throw Object.assign(new Error("같은 비서에게 공유와 철회를 함께 선택할 수 없어요."), { told: true });
+    for (const who of withdrawn) await api(`share/${f.id}`, { who, on: false });
+    for (const box of changed) await api(`share/${f.id}`, { who: box.value, on: box.checked });
+  }, () => toast("읽는 비서를 정했어요."));
+}
+
+/** Links that each turn into their own text box, one at a time, and stay that way over a refresh. forms: [key, label, options of writeForm] */
+function linksOr(...forms) {
+  const zone = h("div", { class: "asides" });
+  const fill = (focus) => {
+    const f = forms.find(([key]) => opened.has(key));
+    const close = () => { opened.delete(f[0]); fill(); draw(true); };
+    zone.replaceChildren(...(f ? [writeForm({ key: f[0], ...f[2], cancel: button("취소", close), after: (out) => { opened.delete(f[0]); if (f[2].after) f[2].after(out); } })]
+      : forms.map(([key, label]) => h("button", { class: "link", type: "button", onclick: () => { opened.add(key); fill(true); } }, label))));
+    if (focus) zone.querySelector("textarea").focus();
+  };
+  fill();
+  return zone;
+}
+
+/** Buttons that turn into a text box for one of them, and stay that way over a refresh. */
+function buttonsOr(key, form, ...buttons) {
+  const zone = h("div", {});
+  const fill = (focus) => {
+    zone.replaceChildren(opened.has(key)
+      ? form(button("취소", () => { opened.delete(key); fill(); draw(true); }))
+      : h("div", { class: "buttons" }, buttons.map((b) => (b === "open" ? null : b instanceof Function ? b(() => { opened.add(key); fill(true); }) : b))));
+    if (focus) zone.querySelector("textarea")?.focus();
+  };
+  fill();
+  return zone;
+}
+
+/* ---------- what a task looks like in one line ---------- */
+
+/** The one state a task is in for the user. What the assistant is up to within it (not taken yet, late) is a detail, said in words. */
+const PHASE = { input: ["입력 필요", "mine"], review: ["검수 대기", "mine"], late: ["진행 중", "bad"], doing: ["진행 중", "on"], done: ["완료", "ok"], cancelled: ["완료 · 그만둠", ""] };
+const needsMe = (t) => t.state === "open" && ((["review", "failed"].includes(t.view) && !t.review_talk) || t.to_decide > 0 || t.to_answer > 0);
+/** What waits for the user rests while an assistant owes an answer about it. Only a way to show it: the task stays in its state, which heldAs names. Late work is late first. */
+const talks = (t) => t.state === "open" && !needsMe(t) && t.view !== "stalled" && Boolean(t.review_talk || t.talking || t.asked_back);
+/** The user is to look at the result, but the card for it ended when they talked on. Nothing can be pressed until there is a new card. */
+const cardOver = (t) => t.state === "open" && ["review", "failed"].includes(t.view) && t.review_card === null;
+const heldAs = (t) => PHASE[t.review_talk ? "review" : "input"][0];
+const phase = (t) => talks(t) ? ["이야기 중", ""] : t.tracking && !needsMe(t) ? ["추적 중", t.view === "stalled" ? "bad" : "on"] : PHASE[t.state !== "open" ? t.view : t.to_decide || t.to_answer ? "input" : ["review", "failed"].includes(t.view) ? "review" : t.view === "stalled" ? "late" : "doing"];
+const badge = (t) => h("span", { class: `badge ${phase(t)[1]}` }, phase(t)[0]);
+/** An assistant's question whether a result may be told without review waits for the user's button. The task stays in its state. */
+const asksMe = (t) => t.state === "open" && Boolean(t.report_consent?.asked);
+/** What the user does now, as a verb: for a button that leads there. */
+const verb = (t) => (t.to_decide ? "고르기" : t.to_answer ? "답하기" : t.view === "failed" ? "정하기" : "확인하기");
+/** The same in one sentence, also when it is nothing. Not for a result: its card and buttons say it, and the sentence would be the same for every one. */
+function todo(t) {
+  if (t.state !== "open") return "할 일이 없어요. 끝난 작업이에요";
+  if (!needsMe(t) && cardOver(t)) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기를 이어 가는 중이에요"}. 앞선 ${t.view === "failed" ? "요청" : "검수 요청"}은 답 없이 끝났고 결과는 그대로예요`;
+  if (!needsMe(t) && t.review_talk) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기 중이에요"}. 지금 ${t.view === "failed" ? "정해도" : "검수해도"} 돼요`;
+  if (!needsMe(t) && t.talking) return "비서의 답을 기다려요. 지금 골라도 돼요";
+  if (asksMe(t)) return "검수 없이 보고해도 되는지 정해 주세요";
+  if (!needsMe(t)) return t.view !== "stalled" || t.requester !== "user" || ownWork(t) ? "지금 할 일은 없어요"
+    : state.assistants.includes(t.holder) ? "기다려도 되고, 소식을 물어봐도 돼요" : "비서 연결이 끊겼어요. 다른 비서에게 맡길 수 있어요";
+  const input = [t.to_decide && `${t.to_decide}개를 고르고`, t.to_answer && `질문 ${t.to_answer}개에 답해`].filter(Boolean);
+  if (input.length) return `${input.join(" ").replace(/고르고$/, "골라")} 주세요`;
+  return t.view === "failed" ? "비서가 끝내지 못했어요. 어떻게 할지 정해 주세요" : "";
+}
+/** What is wanted or comes next, in a few words. */
+function next(t) {
+  if (needsMe(t)) return todo(t) || `${moment(t.result_at)}에 결과를 냈어요`;
+  if (t.state !== "open") return `${moment(t.closed_at)}에 ${t.view === "cancelled" ? "그만뒀어요" : "완료했어요"}`;
+  if (t.view === "stalled") return `소식이 늦어요 · ${why(t)}`;
+  if (talks(t)) return `${heldAs(t)} · ${t.review_talk?.length === 0 && !t.talking && !t.asked_back ? "이야기 중이에요" : "비서의 답을 기다려요"}`;
+  return t.view === "sent" ? "비서가 아직 받지 않았어요" : t.next_check ? `${moment(t.next_check)}까지 알려주기로 함` : "비서가 진행하고 있어요";
+}
+
+/** What a task is for, where its title is too short to tell: what the assistant put down as finished when it took it, or else what was asked. */
+const aim = (t) => { const text = (t.aim || t.goal || "").trim(); return text !== t.title.trim() && text; };
+const aimLine = (t) => aim(t) && h("span", { class: "aim" }, h("span", { class: "label" }, t.aim ? "목표" : "맡긴 말"), " ", aim(t));
+
+function why(t) { // why it is stuck, in the user's words
+  if (t.stalled === "아직 받지 않음") return `맡긴 지 ${span(t.handed_at)}이 지났는데 아직 받지 않았어요`;
+  if (t.stalled === "다음 확인 시각이 지남") return `${moment(t.next_check)}까지 알려준다고 했는데 ${span(t.next_check) === "방금" ? "막" : span(t.next_check)} 지났어요`;
+  return "맡은 비서가 연결을 끊었어요. 다른 비서에게 맡겨 주세요";
+}
+/** What the program put down for a decision that was asked for is said in the user's words. */
+const ASKED = "사용자에게 정해 달라고 함: ";
+const noted = (text) => (text?.startsWith(ASKED) ? `골라 달라고 했어요: ${text.slice(ASKED.length)}` : text);
+function pace(t) {
+  const last = t.moved_at ? `마지막 기록 ${ago(t.moved_at)}` : "아직 기록 없음";
+  const late = t.postponed > 0 && h("span", { class: "warn" }, `약속 시각을 ${t.postponed}번 미룸`);
+  return h("div", { class: "pace" }, h("span", {}, last), t.view === "doing" && t.next_check && h("span", {}, `${moment(t.next_check)}까지 알려주기로 함`), late, (t.asked_back > 0 || t.talking > 0) && h("span", {}, t.asked_back ? "물어본 말에 답을 기다림" : "이야기에 답을 기다림"));
+}
+
+/* ---------- actions on tasks ---------- */
+
+const act = (t, action, more = {}) => api(`tasks/${t.id}`, { action, turn: t.turn, ...more });
+
+const WAITS = ["open", "asking"]; // a decision nobody made yet
+const asked = (d) => h("div", { class: "resting" }, h("p", {}, "물어본 말에 비서가 답하면 다시 고를 수 있어요."),
+  h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of d.asking) await api(`dismiss/${m}`, {}); }) }, "답을 기다리지 않고 고르기"));
+
+/** The user went on talking about the task: its cards rest until the assistant has replied, and can be used all the same. */
+const still = (d) => `still/${d.id}/${d.talk?.at(-1)}`;
+const talking = (d) => h("div", { class: "resting" }, h("p", {}, "이야기 중 · 비서가 답하면 다시 고를 수 있어요"), h("div", { class: "asides" },
+  h("button", { class: "link", type: "button", onclick: () => { opened.add(still(d)); draw(true); jump(d.id); } }, "그래도 지금 고르기"),
+  h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of d.talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
+/** The same for a result: the review rests until the reply, and is as it was after it. Whoever is writing what to change goes on doing so. */
+// Opened all the same, it stays open while the same words or none wait for an answer; new words rest it again.
+const returnKey = (t) => `return/${t.review_card || t.id}`;
+const stillOver = (t) => `still/R-${t.id}/${t.review_talk?.at(-1) || t.turn}`;
+const reviewRests = (t) => Boolean(t.review_talk) && !opened.has(stillOver(t)) && !opened.has(returnKey(t));
+const talkingOver = (t) => h("div", { class: "resting" }, h("p", {}, `이야기 중 · 비서가 이야기를 마치고 다시 요청하면 내 차례로 돌아와요`), h("div", { class: "asides" },
+  h("button", { class: "link", type: "button", onclick: () => { opened.add(stillOver(t)); opened.add(`still/R-${t.id}/${t.turn}`); draw(true); jump(`R-${t.id}`); } }, t.view === "failed" ? "그래도 지금 정하기" : "그래도 지금 검수하기"),
+  t.review_talk.length > 0 && h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of t.review_talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
+/** The card of a result ended: the result, the task and its holder are as they were. A new card comes from the assistant, or from here. */
+const renew = (t) => h("button", { class: "link", type: "button", onclick: (e) => { // it is drawn only after the answer, and at the end of what was said
+  let made = false;
+  send(e.currentTarget, () => act(t, "review_again"), () => { made = true; opened.add(`still/R-${t.id}/${t.turn}`); toast("새 카드를 만들었어요."); }).then(() => made && jump(`R-${t.id}`));
+} }, t.view === "failed" ? "새 카드로 정하기" : "새 카드로 검수하기");
+const overBox = (t) => {
+  opened.delete(`return/${t.id}`); // the next card starts with its own buttons
+  return h("div", { class: "resting" }, h("p", {}, "새 메시지를 보내서 이 요청은 답 없이 끝났어요. 수락하거나 그만둔 것이 아니고, 결과와 작업은 그대로예요."),
+  h("p", { class: "dim" }, "아직 필요하면 비서가 새 카드로 다시 물어요."), h("div", { class: "asides" }, renew(t)));
+};
+const wordLink = (id, message) => h("a", { class: "more", href: chatHash(id, message), onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); leadTo({ chat: id, message }); } } }, "그때 한 말 ›");
+/** They may have been said in another conversation than the one the work is in by now. */
+const wordsAt = ({ chat: id = current?.chat?.id, message }) => message && id && [" · ", wordLink(id, message)];
+/** Why this card is here once more, and the way to the one before it. */
+const cameAfter = (x) => x.came_after && h("p", { class: "dim" }, "앞선 요청이 답 없이 끝나서 새로 물었어요", wordsAt(x.came_after));
+/** What was asked and never answered: it stays open until a new card is answered or the assistant takes it back. */
+const unresolvedLine = (t) => t.state === "open" && t.unresolved?.length > 0 && h("div", { class: "unresolved" }, h("p", {}, h("span", { class: "label" }, "답을 받지 못한 것"), " ", t.unresolved.map((x) => `‘${x.title}’${x.kind === "permission" ? " (권한)" : ""}`).join(", ")),
+  h("p", { class: "dim" }, "답이나 승인으로 치지 않아요. 비서가 새로 묻거나 거둘 때까지 남아 있어요."));
+/** Choosing, on what this screen shows. Where unanswered words may be about this decision or another one, the user says which. */
+async function decide(d, choice) {
+  if (d.unsure && !d.talk) await new Promise((go, stay) => {
+    const closed = () => { if (dialog.open) return; dialog.removeEventListener("close", closed); stay({ stayed: true }); };
+    openDialog("지금 정할까요?", "이대로 정하기", [h("p", {}, "비서가 아직 답하지 않은 말이 있어요. 이 결정 이야기였다면 답을 기다려 주세요."), h("p", { class: "goal" }, `${d.title}: ${choice}`)], async () => {}, go);
+    dialog.addEventListener("close", closed);
+  });
+  return api(`decide/${d.id}`, { choice, seen: d.upto, despite: [...(d.talk || []), ...(d.unsure || [])] });
+}
+
+/** One decision: to be made, resting while the assistant answers what was asked back, or what became of it. */
+function decisionBox(d, t = null) { // t: in a conversation, the task it belongs to
+  const top = [ofTask(t), h("h3", {}, d.title), prose(d.reason, "dim", "p")], to = `talk/${d.task}`, own = d.choice !== null && !d.options.includes(d.choice);
+  const list = (names) => h("ul", { class: "options" }, names.map((o) => h("li", { class: `option ${o === d.choice ? "chosen" : ""}` }, h("span", {}, o), o === d.choice && h("small", {}, "✓ 정함"))));
+  if (d.status === "asking") return h("div", { class: "decide rests" }, top, list(d.options), asked(d));
+  if (d.talk && !opened.has(still(d))) return h("div", { class: "decide rests" }, top, list(d.options), talking(d));
+  if (d.status === "open") {
+    top.push(cameAfter(d));
+    if (d.talk || d.talked) top.push(h("p", { class: "dim" }, d.talk ? "아직 답을 기다리는 말이 있어요." : "이 카드 뒤에 대화가 더 있었어요."));
+    const choose = (choice) => (e) => send(e.currentTarget, () => decide(d, choice), () => toast(`‘${choice}’ 쪽으로 정하고 비서에게 전했어요.`));
+    return h("div", { class: "decide" }, top,
+      h("div", { class: "options" }, d.options.map((o) => h("button", { class: `option ${o === d.advice ? "advised" : ""}`, type: "button", onclick: choose(o) },
+        h("span", {}, o), o === d.advice && h("small", {}, "추천")))),
+      linksOr([`decide/${d.id}`, "직접 쓰기", { placeholder: "직접 정하기", label: "이렇게 정하기", to, work: (choice) => decide(d, choice), after: () => toast("정하고 비서에게 전했어요.") }],
+        [`ask/${d.id}`, "고르기 전에 물어보기", { placeholder: "이 결정에 대해 물어볼 말", label: "물어보기", to, work: (text) => api(`ask/${d.id}`, { text }), after: () => toast("물어봤어요. 답이 올 때까지 이 결정은 멈춰 둘게요.") }]));
+  }
+  const over = d.status === "expired", gone = over || d.status === "withdrawn" || d.status === "replaced";
+  const line = [h("b", {}, d.title), h("span", {}, d.status === "made" ? `✓ ${d.choice}` : d.status === "ended" ? "정하지 않고 끝남" : d.status === "replaced" ? "새 카드로 바뀜" : over ? "답 없이 끝남" : "비서가 거둠")];
+  return pastCard(`made/${d.id}`, line, gone ? "gone" : "", ofTask(t), prose(d.reason, "dim", "p"), list([...d.options, own && d.choice].filter(Boolean)),
+    d.status === "ended" && h("p", { class: "dim" }, "정하지 않고 끝난 일이에요."),
+    over && h("p", { class: "dim" }, "새 메시지를 보내서 답 없이 끝났어요. 고르거나 승인한 것이 아니에요. 아직 필요하면 비서가 새 카드로 다시 물어요."),
+    gone && !over && labelled(d.status === "replaced" ? "비서가 새 카드로 바꿨어요: " : "비서가 거뒀어요: ", d.why),
+    d.status === "replaced" && h("button", { class: "link", type: "button", onclick: () => jump(d.replaced_by) }, "새 카드로 가기"));
+}
+/** What was settled takes one line in the conversation, and is whole behind it. */
+const pastCard = (key, line, css, ...content) => h("details", { class: `decide made ${css}`, open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, line), h("div", { class: "whole" }, content));
+function jump(id) {
+  const card = $(`ask-${id}`);
+  card?.scrollIntoView({ block: "center" });
+  card?.focus({ preventScroll: true });
+}
+/** The task a card in a conversation is about. There can be several, so each card says so. */
+const ofTask = (t) => t && h("p", { class: "of-task" }, h("button", { class: "link", type: "button", onclick: () => openTask(t.id) }, t.title), talks(t) ? h("span", { class: "badge" }, heldAs(t)) : badge(t)); // a card that rests says so itself
+
+/** All that a task still needs decided, as one set. */
+const decisionSet = (decisions) => decisions.length > 0 && h("div", { class: "set" }, decisions.length > 1 && h("p", { class: "label" }, `함께 정할 것 ${decisions.length}`), decisions.map((d) => decisionBox(d)));
+
+/** A question and the place to answer it. Asking back leaves it open. t: in a conversation, the task it is about. */
+const questionCard = (q, t, to) => h("div", { class: "decide", id: `ask-${q.id}`, tabIndex: -1 }, t ? ofTask(t) : h("p", { class: "of-task" }, h("span", { class: "label" }, "질문"), h("span", { class: "badge mine" }, "입력 필요")), prose(q.text, "asks", "h3"), cameAfter(q), questionBox(q, to));
+/** One the assistant took back, or that ended without an answer: a line, with the question as it was asked and why behind it. */
+const goneQuestion = (q, t) => pastCard(`gone/${q.id}`, [h("b", {}, q.about), h("span", {}, q.status === "expired" ? "답 없이 끝남" : "비서가 거둠")], "gone", ofTask(t), prose(q.text),
+  q.status === "expired" ? h("p", { class: "dim" }, "새 메시지를 보내서 답 없이 끝났어요. 아직 필요하면 비서가 새 카드로 다시 물어요.") : labelled("비서가 질문을 거뒀어요: ", q.why));
+function questionBox(q, to) {
+  const key = `answer/${q.id}`;
+  return h("div", { class: "question" }, q.asking && h("p", { class: "dim" }, "되물은 말에 답을 기다리고 있어요. 지금 답해도 돼요."),
+    writeForm({ key, css: "reply inline", rows: 1, placeholder: "이 질문에 답하기", label: "답하기", to, work: (text) => api(`answer/${q.id}`, { text, card: true }), after: () => toast(`${q.by}에게 답했어요.`) }),
+    linksOr([`ask/${q.id}`, "답하기 전에 물어보기", { placeholder: "이 질문에 대해 물어볼 말", label: "물어보기", to, work: (text) => api(`ask/${q.id}`, { text }), after: () => toast("물어봤어요. 질문은 그대로 남아 있어요.") }]));
+}
+
+const attestedReport = "비서가 보고한 결과예요. 갈피에서 외부 사실을 확인하거나 사용자가 수락한 기록은 없어요.";
+function scopeNote(c) {
+  if (c?.v !== 1) return null;
+  const outside = c.outside === "awaiting_approval" ? "별도 승인을 기다리는 일은 이번 결과에 포함되지 않아요."
+    : c.outside === "excluded" ? "별도 작업은 이번 결과에 포함되지 않아요." : "";
+  return [
+    c.scope === "external" && h("p", { class: "dim" }, "외부 실행 결과는 비서가 보고한 내용이에요. 갈피에서 확인하지 않았어요."),
+    outside && h("p", { class: "dim" }, outside),
+    c.findings?.length > 0 && h("div", { class: "check findings" }, h("h3", {}, "조사 결과 (확인한 과거 사실)"),
+      h("ul", {}, c.findings.map((x) => h("li", {}, x)))),
+    c.pending.length > 0 && h("div", { class: "check" }, h("h3", {}, c.status === "failed" ? "실패 후 남은 일" : "남은 일"),
+      h("ul", {}, c.pending.map((x) => h("li", {}, x)))),
+    c.follow_turn && link("후속 작업 " + c.follow_up, taskHash(c.follow_up)),
+  ];
+}
+
+/** A result to look at: only what is wanted of the user. The result, its evidence and what was agreed are never on the closed card, however
+    short; they are all behind one line, as written. Where the assistant named nothing to check, one sentence says where to look. */
+function resultBody(t, decisions, inChat = false) { // in a conversation the decisions have their own cards
+  const failed = t.view === "failed", open = decisions.filter((d) => d.status === "open" && !d.talk).length;
+  const line = open ? `먼저 고를 것이 ${open}개 있어요` : decisions.length ? "비서가 답하면 마저 골라 주세요"
+    : t.check.length || t.accept_if ? null : failed ? "이유는 자세히 보기에 있어요" : "비서가 확인할 것을 적지 않았어요";
+  const facts = t.evidence.map(evidenceItem);
+  return [line && h("p", { class: `wanted ${open ? "choose" : ""}` }, line), !inChat && decisionSet(decisions), scopeNote(t.contract),
+    t.check.length > 0 && h("div", { class: "check" }, h("h3", {}, "확인할 것"), h("ol", {}, t.check.map((c) => h("li", {}, prose(c, "", "span"))))),
+    t.accept_if && h("div", { class: "check" }, h("h3", {}, "수락 기준"), prose(t.accept_if, "", "p")),
+    fold(`${inChat ? "in-chat" : "result"}/${t.id}/${t.turn}`, "자세히 보기", h("div", { class: "evidence" }, h("h3", {}, failed ? "이유" : "결과"), prose(t.summary, "said", "p"),
+      h("h3", {}, "근거"), facts.length ? h("ul", {}, facts) : h("p", { class: "none" }, "비서가 근거를 남기지 않았어요"),
+      t.agreed && [h("h3", {}, "맡을 때 적은 완료 기준"), prose(t.agreed, "said", "p")]))];
+}
+
+function resultActions(t, decisions) {
+  if (cardOver(t)) return overBox(t);
+  if (reviewRests(t)) return talkingOver(t);
+  const failed = t.view === "failed", key = returnKey(t);
+  return [buttonsOr(key,
+    (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
+      to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
+    !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
+    (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""))];
+}
+
+/** What was accepted can still be sent back, whenever: the same task goes on. Not what the user stopped. */
+function againBox(t) {
+  const key = `again/${t.id}`;
+  if (!t.again) return null;
+  if (!state.assistants.includes(t.worker)) return h("p", { class: "dim" }, "담당 비서의 연결이 끊겨 다시 고쳐 달라고 할 수 없어요.");
+  return buttonsOr(key, (cancel) => h("div", {}, writeForm({ key, placeholder: "무엇을 고치면 좋을까요?", label: "고쳐 달라고 하기", cancel, to: `talk/${t.id}`,
+    work: (text) => act(t, "reopen", { text }), after: () => { opened.delete(key); toast("고쳐 달라고 했어요. 비서가 이 작업을 이어서 진행해요."); } }),
+    h("p", { class: "dim" }, "새로운 일이면 대화에서 따로 맡겨 주세요.")), (open) => button("다시 고쳐 달라고 하기", open));
+}
+
+/* Consent to be told of a withdrawn result instead of reviewing it. Only a server that keeps such a consent says report_consent (version 1);
+   with one that does not, the screen is as it was. The assistant may ask for it; only the buttons here give it or take it back. */
+const SCOPES = { same: ["이 결과 그대로", "아래 결과와 근거를 바꾸지 않고 알려요."], evidence: ["같은 결론에 근거만 더해서", "결과 요약은 그대로이고, 아래 근거를 남긴 채 확인한 근거를 덧붙일 수 있어요."] }; // what can be given here
+const GRANTED = { same: SCOPES.same[0], evidence: SCOPES.evidence[0], any: "내용이 달라져도 되는 넓은 범위 (전에 허용한 것)" }; // what can be in force: the last one only to be seen and taken back
+const consentResult = (r) => h("div", { class: "evidence" }, h("h3", {}, "결과"), prose(r.summary, "said", "p"), h("h3", {}, "근거"), h("ul", {}, r.evidence.map(evidenceItem)));
+function consentBox(t) {
+  const c = t.report_consent;
+  if (!c || c.v !== 1 || t.state !== "open") return null; // a version this page does not know: nothing to press
+  const g = c.granted, offered = (c.scopes || []).filter((s) => Object.hasOwn(SCOPES, s));
+  const box = (css, title, ...more) => h("section", { class: `consent ${css}`, "aria-label": `‘${t.title}’ 검수 없이 보고받기 동의` }, h("h3", {}, title), more);
+  if (g) return box("given", "검수 없이 보고받기에 동의했어요",
+    h("p", {}, `범위: ${GRANTED[g.scope] || "이 화면이 모르는 범위"} · ${moment(g.at)}`),
+    h("p", { class: "dim" }, "조건에 맞는 보고가 오면 검수 없이 끝나요. 내가 수락한 것으로 치지 않아요."),
+    fold(`consent/${t.id}/${g.id}`, "동의한 결과 보기", consentResult(c.result)),
+    h("div", { class: "buttons" }, button("동의 취소", (e) => send(e.currentTarget, () => act(t, "cancel_report", { consent: g.id }), () => toast("동의를 취소했어요.")))));
+  if (!offered.length) return null;
+  const no = () => button("검수로 받을게요", (e) => send(e.currentTarget, () => act(t, "decline_report", { basis: c.basis, card: c.asked?.card || "" }), () => toast("검수로 받겠다고 알렸어요.")), "small");
+  return box("", "검수 없이 보고로 받을 수 있어요",
+    c.lapsed && h("p", { class: "warn" }, `전에 한 동의는 풀렸어요. ${c.lapsed.why}`),
+    c.asked && h("div", { class: "request" }, h("b", {}, `${josa(t.worker, "이", "가")} 요청했어요`), prose(c.asked.text, "said", "p"), h("p", { class: "dim" }, "요청일 뿐이에요. 아직 동의한 것이 아니에요."), h("div", { class: "buttons" }, no())),
+    c.asked_over && h("p", { class: "dim" }, "비서가 보낸 동의 요청은 답 없이 끝났어요. 동의하거나 거절한 것이 아니에요", wordsAt(c.asked_over)),
+    h("p", { class: "dim" }, "이 결과에 대한 동의는 여기서 직접 선택해요. 작업 전체의 검수 조건은 따로 바꿀 수 있어요."),
+    h("div", { class: "buttons" }, button("검수 없이 받을 범위 고르기", () => consentDialog(t, offered))));
+}
+/** What is agreed to is what this dialog shows: it sends back the basis and the last words it was drawn from, and the server refuses when either is stale. */
+function consentDialog(t, offered) {
+  const c = t.report_consent;
+  openDialog("검수 없이 보고로 받을까요?", "이 범위로 동의하기", [
+    h("p", {}, `‘${t.title}’에서 비서가 검수 요청을 거둔 아래 결과에 대한 동의예요.`),
+    consentResult(c.result),
+    h("fieldset", { class: "field" }, h("legend", {}, "어디까지 동의할까요?"), h("div", { class: "scopes" }, offered.map((s, i) => // none is picked beforehand, also when there is one
+      h("label", {}, h("input", { type: "radio", name: "scope", value: s, required: true, "data-focus": i === 0 }), h("span", {}, h("b", {}, SCOPES[s][0]), h("small", {}, SCOPES[s][1])))))),
+    h("ul", { class: "terms" }, [
+      "내가 수락한 것으로 치지 않아요. 이 결과에 한 번만 쓰여요.",
+      "결론이 달라지면 이 동의는 쓸 수 없어요. 작업 전체의 검수 조건은 따로 바꿀 수 있어요.",
+      "이 작업에 대해 말하거나, 작업의 대화에서 어느 일인지 표시 없이 말하면 동의가 풀려요. 다른 작업으로 표시한 말은 괜찮아요.",
+      "확인하지 못했거나 실패한 결과, 정하거나 답할 것이 남은 작업은 이렇게 끝나지 않아요.",
+    ].map((x) => h("li", {}, x))),
+  ], () => settle(t, "consent_report", { scope: dialog.querySelector("input[name=scope]:checked").value, basis: c.basis, seen: c.seen, card: c.asked?.card || "" }),
+    () => toast("동의했어요. 조건에 맞는 보고는 검수 없이 끝나요."), "동의하지 않기");
+}
+
+/** A result in the conversation the task belongs to: to be reviewed there, or what the user said to it. Its text is behind a line, like on every card. */
+const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "✓ 수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요", moved: "다시 맡겼어요", withdrawn: "비서가 검수 요청을 거둠" }; // `expired` beside it: the card ended without an answer, which a page from before reads as withdrawn
+function resultCard(r, data) {
+  const t = data.tasks[r.task];
+  if (r.live) return h("div", { class: `decide ${reviewRests(t) ? "rests" : ""}`, id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
+    resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))));
+  const last = data.results.findLast((x) => x.task === r.task) === r;
+  const past = pastCard(`past/${r.task}/${r.turn}${r.expired ? `/${r.after}` : ""}`, [h("b", {}, t.title), h("span", { class: r.verdict === "accepted" && !r.again ? "went-well" : "" }, r.again ? "수락한 뒤 다시 고쳐 달라고 했어요" : r.expired ? "답 없이 끝남" : VERDICT[r.verdict] || (r.failed ? "끝내지 못함" : "끝난 작업이에요"))], r.verdict === "withdrawn" ? "gone" : "",
+    ofTask(t), scopeNote(r.contract), r.replacement && link("대체 작업 보기", taskHash(r.replacement)), r.why && (r.expired ? h("p", { class: "dim" }, r.why) : labelled("비서가 검수 요청을 거두고 이어서 진행하기로 했어요: ", r.why)), h("div", { class: "evidence" }, prose(r.summary, "said", "p"), (r.again || r.said) && [h("h3", {}, "고쳐 달라고 한 것"), prose(r.again || r.said, "said", "p")],
+      r.check.length > 0 && [h("h3", {}, "확인할 것"), h("ul", {}, r.check.map((c) => h("li", {}, prose(c, "", "span"))))], r.accept_if && [h("h3", {}, "수락 기준"), prose(r.accept_if, "", "p")],
+      r.evidence.length > 0 && [h("h3", {}, "근거"), h("ul", {}, r.evidence.map(evidenceItem))]), last && t.chat === data.chat.id && againBox(t));
+  if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t))];
+  return consentOn(r, data) ? [past, consentBox(t)] : past;
+}
+/** Is this the card the consent is about: the last result of its task, taken back. */
+const consentOn = (r, data) => r.verdict === "withdrawn" && !r.expired && data.tasks[r.task].report_consent?.result?.turn === r.turn && data.results.findLast((x) => x.task === r.task) === r;
+
+const othersFor = (t) => state.assistants.filter((a) => a !== t.holder);
+/** What is seldom wanted, or ends or moves the work. It is behind one button, on the task's own page and where it is late. [label, what comes of it, what to do] */
+function extras(t) {
+  if (ownWork(t)) return t.view === "stalled" ? [] : [["내가 맡긴 작업으로 바꾸기", "끝나기 전에 내가 결과를 확인해요", () => adoptDialog([t], true)]];
+  if (t.state !== "open" || t.requester !== "user" || t.view === "review") return [];
+  const stop = ["그만두기", "작업을 여기서 끝내요. 되돌릴 수 없어요", () => stopDialog(t)];
+  if (t.view === "failed") return [stop];
+  const others = othersFor(t);
+  return [others.length > 0 && ["다른 비서에게 맡기기", "담당을 바꿔요", () => moveDialog(t, others)], t.view === "stalled" && ["완료로 표시", "이미 끝난 일이면 완료로 옮겨요", () => finishDialog(t)], stop].filter(Boolean);
+}
+/** The user says what kind of work it is; nothing is guessed. Not of what came out of a watch, and not while a result waits. */
+const trackable = (t) => t.state === "open" && typeof t.tracking === "boolean" && t.holder === t.worker;
+function track(t, tracking) {
+  dialog.close();
+  send({}, () => api(`track/${t.id}`, { turn: t.turn, tracking }), () => toast(tracking ? "추적으로 표시했어요. 지켜보기는 그대로 계속돼요." : "일반 작업으로 표시했어요."));
+}
+const TERM_ORIGIN = {
+  user_button: "사용자 직접 설정",
+  assistant_interpreted: "비서 해석",
+  plan: "맡을 때 설정",
+  legacy_alarm: "표현 경보",
+  default: "일반 작업 기본값",
+};
+const TERM_LABEL = { hold: "검수 필요", release: "검수 없이 보고", aside: "옆길(별도 언급)" };
+const SCOPE_LABEL = { task: "작업 전체 유지", result: "이 결과 한정" };
+
+function highlightSource(src) {
+  const full = src.full_text ?? src.quote ?? "";
+  const s = src.quote_start, e = src.quote_end;
+  const chars = Array.from(full); // Offsets in the server receipt count Unicode code points.
+  if (typeof s === "number" && typeof e === "number" && s >= 0 && e > s && e <= chars.length) {
+    return [chars.slice(0, s).join(""), h("mark", {}, chars.slice(s, e).join("")), chars.slice(e).join("")];
+  }
+  return full;
+}
+
+function reviewTermsBox(t) {
+  const rt = t.review_terms;
+  if (!rt) return null;
+  const open = t.state === "open" && t.requester === "user";
+  const working = open && t.holder === t.worker && !t.tracking;
+  const released = rt.state === "released";
+  const reported = rt.state === "reported";
+  const held = rt.state === "held";
+  const history = rt.entries || [];
+  const plain = !held && !released && !history.length && !rt.late_lookup;
+  const result = rt.scope === "result";
+  const undo = released && rt.origin === "assistant_interpreted";
+  const label = reported ? "검수 없이 보고 완료" : held ? "검수 필요" : released ? "검수 없이 보고 가능" : rt.late_lookup ? "보고 조건" : "일반 작업";
+  const sentence = reported ? rt.reason : held
+    ? (result ? "이번 결과는 내가 직접 확인해요." : "이 작업은 다시 열어도 내가 직접 확인해요.")
+    : released
+      ? (result ? "결론과 근거, 조사 사실이 모두 같은 이번 결과만 바로 보고할 수 있어요." : "같은 작업에서 결과가 바뀌어도 확인을 마치면 바로 보고할 수 있어요.")
+      : rt.late_lookup ? "처음에 계약을 정하지 않은 외부 조회는 이 작업의 보고를 허용해야 바로 받을 수 있어요."
+        : "확인을 마친 일반 작업은 바로 보고할 수 있어요.";
+  const setTerm = (btn, body, msg) => send(btn, () => act(t, "review_term", { seen: rt.seen, basis: rt.basis, ...body }), () => toast(msg));
+  const allow = () => button("검수 없이 보고 허용", (e) => setTerm(e.currentTarget, { term: "release", scope: "task" }, "이 작업은 검수 없이 보고할 수 있어요."));
+  const lock = () => button(undo ? "되돌리기 (검수 유지)" : "검수 필요로 잠그기", (e) =>
+    setTerm(e.currentTarget, { term: "hold", scope: "task", ...(undo ? { reverts: rt.event } : {}) }, "이 작업은 내가 직접 확인해요."));
+  const terms = h("section", { class: `review-terms rt-${rt.state}`, "aria-label": `‘${t.title}’ 검수 조건` },
+    h("div", { class: "rt-head" },
+      h("h3", {}, label),
+      !plain && h("span", { class: `origin-badge orig-${rt.origin}` }, TERM_ORIGIN[rt.origin] || rt.origin)),
+    h("p", { class: "rt-summary" }, sentence),
+    rt.source && h("div", { class: "rt-source" },
+      h("blockquote", {}, highlightSource(rt.source)),
+      link("근거 원문 보기", chatHash(rt.source.chat, rt.source.message, t.id))),
+    working && !t.report_consent?.granted && h("div", { class: "buttons" },
+      held || rt.late_lookup ? allow() : lock(), rt.late_lookup && lock()),
+    (history.length > 0 || rt.alarm) && fold(`rt-log/${t.id}`, `검수 조건 기록 ${history.length}개`,
+      h("p", { class: "dim" }, "서버는 원문과 지시 형식을 확인하며 말뜻은 판정하지 않아요. 자연어 오해 위험이 있으니 비서 해석이 다르면 검수로 되돌리세요."),
+      h("p", { class: "dim" }, "검수 조건 해제로 결과별 보고 동의(report consent)나 외부 실행 권한이 생기지는 않아요."),
+      h("ul", { class: "rt-list" }, history.map((e) => h("li", {},
+        h("b", {}, `${TERM_LABEL[e.term] || e.term} (${SCOPE_LABEL[e.scope] || e.scope})`),
+        " · ", h("span", { class: "dim" }, `${TERM_ORIGIN[e.origin] || e.origin} · ${moment(e.at)}`),
+        e.aside_action && h("p", {}, e.aside_action),
+        e.reason && h("p", {}, e.reason),
+        e.alarm && h("p", { class: "warn" }, e.alarm),
+        e.expired_by_resume && h("span", { class: "dim" }, " · 재개로 종료"),
+        e.lapsed_why && h("p", { class: "dim" }, e.lapsed_why),
+        e.source && h("div", { class: "rt-source" }, h("blockquote", {}, highlightSource(e.source)),
+          link("원문", chatHash(e.source.chat, e.source.message, t.id))))))));
+  const canStand = working && !t.unresolved?.length && !t.to_decide && !t.to_answer;
+  const showPlain = plain && working;
+  return [
+    !plain && !t.report_consent?.granted && terms,
+    (showPlain || canStand) && fold(`task-opts/${t.id}`, showPlain && canStand ? "검수 조건 · 지속 역할" : showPlain ? "검수 조건" : "지속 역할",
+      h("div", { class: "task-opts" }, showPlain && terms,
+        canStand && button("지속 역할로 바꾸기", () => toStandingDialog(t)))),
+  ];
+}
+
+function toStandingDialog(t) {
+  openDialog("지속 역할로 바꿀까요?", "지속 역할로 바꾸기", [
+    h("p", {}, `‘${t.title}’ 유한 작업을 완료·수락 없이 닫고, 완료·검수·기한이 없는 별도 지속 역할로 옮겨요.`),
+    h("p", { class: "dim" }, "미결 결정·질문·권한이나 열린 하위 작업이 남아 있으면 전환할 수 없어요."),
+    h("label", { class: "field" }, h("span", {}, "지속 역할 이름"), h("input", { name: "title", value: t.title, required: true, maxlength: 200 })),
+    h("label", { class: "field" }, h("span", {}, "계속 맡을 역할 설명"), h("textarea", { name: "role", rows: 3, required: true }, t.goal)),
+  ], () => act(t, "to_standing", {
+    title: dialog.querySelector("input[name=title]").value,
+    text: dialog.querySelector("textarea[name=role]").value,
+  }), () => toast("지속 역할로 바꿨어요."), "그대로 두기");
+}
+
+function endStandingDialog(s) {
+  openDialog("지속 역할을 끝낼까요?", "지속 역할 끝내기", [
+    h("p", {}, `‘${s.title}’ 지속 역할을 종료해요. 완료나 수락으로 기록되지 않아요.`),
+    h("label", { class: "field" }, h("span", {}, "종료 이유"), h("input", { name: "reason", placeholder: "예: 더 이상 필요 없음", required: true, maxlength: 500 })),
+  ], () => api(`standing/${s.id}`, { reason: dialog.querySelector("input[name=reason]").value }),
+    () => toast("지속 역할을 끝냈어요."), "계속 유지");
+}
+
+function standingItem(s) {
+  return h("li", { class: `standing-item ${s.active ? "" : "ended"}` },
+    h("div", { class: "standing-head" },
+      h("b", {}, s.title),
+      h("span", { class: `origin-badge orig-${s.origin}` }, TERM_ORIGIN[s.origin] || s.origin),
+      !s.active && h("span", { class: "badge" }, "종료됨")),
+    h("p", { class: "said" }, s.role),
+    h("p", { class: "dim" }, `${s.id} · ${s.who} · 완료·검수·기한 없음`,
+      s.from_task && [" · ", link(`원래 작업 ${s.from_task}`, taskHash(s.from_task))],
+      s.source && [" · ", link("근거 원문 보기", chatHash(s.source.chat, s.source.message))]),
+    s.source && h("blockquote", {}, highlightSource(s.source)),
+    !s.active && s.end_reason && h("p", { class: "dim" }, `종료 이유: ${s.end_reason}`),
+    s.active && h("div", { class: "buttons" }, button("지속 역할 끝내기", () => endStandingDialog(s), "small")));
+}
+
+function standingBox(data) {
+  const list = data.standing || [];
+  if (!list.length) return null;
+  const active = list.filter((x) => x.active), ended = list.filter((x) => !x.active);
+  const key = `standing/${data.chat.id}`;
+  return h("details", { class: "standing-box", id: "standing", open: opened.has(key) || active.length > 0, ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
+    h("summary", {}, h("b", {}, "지속 역할"), h("span", { class: "dim" }, `유한 작업과 분리 · 완료/검수/기한 없음 · 활성 ${active.length}`)),
+    h("div", { class: "standing-list" },
+      active.length > 0 && h("ul", {}, active.map(standingItem)),
+      ended.length > 0 && fold(`standing-ended/${data.chat.id}`, `종료된 지속 역할 ${ended.length}`, h("ul", {}, ended.map(standingItem)))));
+}
+
+function moreButton(t) {
+  const items = [shiftable(t) && ["다른 대화로 옮기기", "앞으로의 소식이 보일 대화를 바꿔요", () => shiftDialog(t)],
+    trackable(t) && (t.tracking ? ["일반 작업으로 표시", "끝나기 전에 갈래를 보관하면 먼저 물어봐요", () => track(t, false)] : ["추적으로 표시", "변화를 지켜보기만 하는 일이에요. 갈래를 보관할 때 묻지 않고, 지켜보기는 계속돼요", () => track(t, true)]),
+    ...extras(t)].filter(Boolean);
+  return items.length > 0 && h("button", { class: "btn icon", type: "button", "aria-label": `‘${t.title}’ 작업 더보기`, onclick: () => {
+    if (dialog.open) dialog.close();
+    dialog.className = "";
+    dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, t.title), items.map(([label, what, go]) => h("button", { type: "button", onclick: go }, h("b", {}, label), h("small", {}, what))), button("닫기", () => dialog.close())));
+    dialog.showModal();
+  } }, "⋯");
+}
+
+/** Work an assistant gave itself: it would close without the user ever seeing the result. */
+const ownWork = (t) => state.own.some((x) => x.id === t.id);
+
+/** The one thing to do about work that is late. */
+function stuckActions(t) {
+  const gone = !state.assistants.includes(t.holder), others = othersFor(t);
+  if (ownWork(t)) return [h("p", { class: "dim" }, `${josa(t.worker, "이", "가")} 스스로 등록한 작업이에요.`), h("div", { class: "buttons" }, button("내가 맡긴 작업으로 바꾸기", () => adoptDialog([t], true)))];
+  if (t.requester !== "user") return h("p", { class: "dim" }, `${josa(t.requester, "이", "가")} 맡긴 작업이라 여기서는 볼 수만 있어요.`);
+  return gone ? others.length > 0 && button("다른 비서에게 맡기기", () => moveDialog(t, others), "primary")
+    : button("소식 묻기", (e) => send(e.currentTarget, () => act(t, "nudge"), () => toast(`${t.holder}에게 소식을 물었어요.`)), "primary");
+}
+
+/* ---------- the first screen ---------- */
+
+const card = (kind, ...content) => h("section", { class: `card ${kind}` }, content);
+
+/** One line on the first screen: what it is and its state, where it is, and what is wanted. */
+const line = (who, title, where, end) => [avatar(who), h("span", { class: "row-text" }, h("strong", {}, title), h("small", {}, where)), end];
+/** The conversation every branch comes from goes by the name of its assistant. */
+const nameOf = (c) => (c?.base ? c.who : c?.title);
+const place = (who, id) => `${chat(id).base ? who : `${who} · ${chat(id).title}`}${chat(id).archived ? " (보관됨)" : ""}`;
+const wanted = (text) => h("span", { class: "badge mine" }, `${text} ›`);
+
+/** Leads to the card in its conversation. What has no conversation is dealt with on the page of the task. */
+function mineRow(item) {
+  if (item.kind === "question") {
+    const q = item.question;
+    return item.chat ? h("a", { class: "row", href: chatHash(item.chat, q.id) }, line(q.by, item.title || q.about, `입력 필요 · ${place(q.by, item.chat)}`, wanted("답하기"))) : questionAlone(item);
+  }
+  const t = item.task, first = item.decisions.find((d) => d.status === "open" && !d.talk), n = t.to_decide;
+  return h("a", { class: "row", href: t.chat ? chatHash(t.chat, first ? first.id : `R-${t.id}`) : taskHash(t.id) },
+    line(t.worker, t.title, `${phase(t)[0]} · ${t.chat ? place(t.worker, t.chat) : t.worker}`, wanted(first ? `고르기${n > 1 ? ` ${n}` : ""}` : verb({ ...t, to_answer: 0 }))));
+}
+function questionAlone(item) {
+  const q = item.question;
+  return card("mine", by(q.by, "질문", ago(q.at)), item.title && h("p", { class: "label" }, h("a", { href: taskHash(q.ref) }, item.title)), prose(q.text, "asks", "h2"),
+      questionBox(q));
+}
+
+/** A line too, which opens into what can be done about it. */
+function stuckRow(item) {
+  const key = `stuck/${item.kind === "task" ? item.task.id : item.message.id}`, words = item.kind === "words";
+  const top = item.kind === "task" ? line(item.task.holder, item.task.title, next(item.task)) : line(item.who, item.message.text, words ? "말만 하고 맡은 기록이 없어요" : `${span(item.message.at)}째 답이 없어요`);
+  return h("details", { class: "row stuck", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, top, h("span", { class: "badge bad" }, "살펴보기")), stuckCard(item));
+}
+function stuckCard(item) {
+  if (item.kind === "task") {
+    const t = item.task;
+    return h("div", { class: "whole" }, pace(t), h("div", { class: "buttons" }, stuckActions(t), moreButton(t)), h("div", { class: "talk" }, link("작업 보기", taskHash(t.id)), talkLink(t)));
+  }
+  const m = item.message, words = item.kind === "words";
+  return h("div", { class: "whole" }, h("blockquote", {}, h("small", {}, words ? item.who : m.asks_about ? "내가 되물은 말" : "나"), m.text),
+    item.declared && h("p", { class: "dim" }, "비서는 남은 일이 없다고 했지만, 시각이나 할 일을 말해서 남겨 뒀어요."),
+    h("div", { class: "buttons" },
+      !item.gone && !m.asks_about && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
+      button("괜찮아요", (e) => send(e.currentTarget, () => api(`dismiss/${m.id}`, {})))),
+    link("대화 보기", chatHash(item.chat, m.id)));
+}
+
+const taskRow = (t) => h("a", { class: "row", href: taskHash(t.id) }, line(t.worker, t.title, `${t.worker} · ${next(t)}`, t.state !== "open" && badge(t)));
+
+/** An assistant asks whether a result may be told without review: the answer is a button on the card this leads to. */
+const consentRow = ({ task: t }) => h("a", { class: "row", href: taskHash(t.id) }, line(t.worker, t.title, `${t.worker} · 검수 없이 보고해도 되는지 물었어요`, wanted("동의 정하기")));
+function nowScreen() {
+  const { mine, stalled, done, own, others } = state, asks = state.consents || [], above = new Set(asks.map((x) => x.task.id));
+  const over = state.moving.filter((t) => talks(t) && !above.has(t.id)), moving = state.moving.filter((t) => !needsMe(t) && !talks(t) && !above.has(t.id)); // what waits for the user is above already
+  const standing = state.standing || [];
+  const group = (title, items, css) => items.length > 0 && h("section", { class: `group ${css}` }, h("h1", {}, title, h("span", {}, String(items.length))), items);
+  return [h("header", { class: "head" }, h("h1", {}, "지금"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
+    h("div", { class: "scroll" }, h("div", { class: "page" },
+      !mine.length && !asks.length && !stalled.length && h("p", { class: "calm" }, !state.assistants.length ? NOBODY : over.length ? "지금 꼭 할 일은 없어요. 이야기 중인 일은 비서의 답을 기다려요." : moving.length ? "지금 할 일은 없어요. 맡긴 일은 모두 움직이고 있어요." : "지금 할 일도, 맡긴 일도 없어요."),
+      group("내 차례", [...mine.map(mineRow), ...asks.map(consentRow)], "g-mine"), group("소식이 늦어요", stalled.map(stuckRow), "g-stuck"), group("이야기 중", over.map(taskRow), "g-talk"), group("진행 중", moving.map(taskRow), "g-on"),
+      standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
+      own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
+      others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
+      done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow))))];
+}
+
+function fold(key, title, ...content) {
+  return h("details", { class: "fold", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, title), content);
+}
+
+/* ---------- conversations ---------- */
+
+const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).length;
+const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
+const NONE = { turns: 0, unread: 0, over: 0 };
+/** At the right of every row a place of its own for each kind of state, empty or not, so that nothing moves when one comes or goes:
+ * what the user has to do, what there is to read, and what goes on. under: the same of the branches folded away below, after a +.
+ * One place holds what goes on: the first of these is shown and all of them are said. */
+function marks(own, under = NONE) {
+  const cell = (slot, kind, text, said) => h("span", { class: "slot", "data-slot": slot }, text && h("span", { class: `badge ${kind}`, role: "img", "aria-label": said, title: said }, text));
+  const both = (name, n, more) => `${name} ${n ? Math.min(n, 99) : ""}${more ? `+${Math.min(more, 99)}` : ""}`;
+  const counted = (slot, kind, name, said, n = 0, more = 0) => (n || more
+    ? cell(slot, `${kind} ${n ? "" : "below"}`, both(name, n, more), [n && `${said} ${n}`, more && `하위 ${said} ${more}`].filter(Boolean).join(", ")) : cell(slot));
+  const s = own.steps, now = [
+    !own.turns && own.over > 0 && ["", "이야기", `이야기 중 ${own.over}`],
+    s?.state === "doing" && ["on step", "진행", "걸음 진행 중"],
+    !own.turns && !own.over && own.active > 0 && ["num work", `진행 ${Math.min(own.active, 99)}`, `진행 중인 작업 ${own.active}개`],
+    s?.state === "remaining" && ["step", `남음 ${Math.min(s.remaining, 99)}`, `남은 걸음 ${s.remaining}`],
+    !under.turns && !under.unread && under.over > 0 && ["below", `이야기 +${Math.min(under.over, 99)}`, `하위 이야기 중 ${under.over}`]].filter(Boolean);
+  return h("span", { class: "marks" }, counted("mine", "mine", "내 차례", "내 차례", own.turns, under.turns), counted("new", "on", "새 글", "새 메시지", own.unread, under.unread),
+    now.length ? cell("now", now[0][0], now[0][1], now.map((x) => x[2]).join(", ")) : cell("now"));
+}
+/** When something was last said or done there. The words go on with the time, in place: see drawTimes. */
+const lastAt = (c) => h("time", { class: "when", "data-when": c.id, dateTime: c.moved_at, title: `마지막 활동 ${moment(c.moved_at)}` }, h("span", { class: "sr-only" }, "마지막 활동 "), h("span", {}, ago(c.moved_at)));
+/** Only the words that changed, so that time passing draws nothing again and takes no focus, scroll or selection with it. */
+function drawTimes() {
+  for (const el of document.querySelectorAll("time[data-when]")) {
+    const c = chat(el.dataset.when);
+    if (!c) continue;
+    const text = ago(c.moved_at), title = `마지막 활동 ${moment(c.moved_at)}`;
+    if (el.lastChild.textContent !== text) el.lastChild.textContent = text;
+    if (el.title !== title) el.title = title;
+    if (el.getAttribute("datetime") !== c.moved_at) el.setAttribute("datetime", c.moved_at);
+  }
+}
+/** Beside the time: a small number for what only goes on. It is spelled out for the pointer and for screen readers. */
+const num = (kind, n, text) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, String(n));
+const works = (c) => c.active > 0 && !c.turns && !talksIn(c) && `진행 중인 작업 ${c.active}개`;
+const below = (c) => state.chats.filter((x) => x.parent === c.id); // in the order chosen under this parent
+/** A branch put away is shown when the user wants to see those too, while it is open, and for as long as one still in use hangs below it. */
+const inTree = (c, current) => !c.archived || tree.kept || c.id === current || draftsUnder(c, current).length > 0 || below(c).some((x) => inTree(x, current));
+/** Branches that are only first words so far. An empty one is there only while it is on the screen. */
+const draftsUnder = (c, current) => [...new Set([...Object.keys(sprouts), ...(current?.startsWith("new/") ? [current.slice(4)] : [])])].map(origin).filter((o) => o.at?.id === c.id);
+const draftRow = (o, current, passed) => h("li", { class: `${draftKey(o.id) === current ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row draft ${draftKey(o.id) === current ? "here" : ""}` }, h("span", { class: "node", "aria-hidden": "true" }),
+  h("a", { class: "chat-row", href: newHash(o.id), "aria-current": draftKey(o.id) === current ? "page" : null }, h("span", { class: "row-body" }, h("span", { class: "row-top" }, h("strong", {}, newName(o))), h("span", { class: "row-sub" }, sprouts[o.id] ? "쓰는 중 · 아직 보내지 않음" : "아직 비어 있음")), marks(NONE))));
+const isMap = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+/** Again from the browser, because another tab may have written there. What cannot be read counts as nothing chosen. */
+function readFolds() {
+  let text;
+  try { text = localStorage.getItem(FOLDS); } catch { return; } // no storage: what is in this page goes on
+  try { folds = JSON.parse(text); } catch { folds = {}; }
+  if (!isMap(folds)) folds = {};
+}
+const foldOf = (c) => { const own = isMap(folds[c.who]) ? folds[c.who][c.id] : undefined; return typeof own === "boolean" ? own : undefined; };
+/** One choice at a time into what is there now, so two tabs do not undo each other. */
+function keepFold(c, open) {
+  readFolds();
+  folds = { ...folds, [c.who]: { ...(isMap(folds[c.who]) ? folds[c.who] : {}), [c.id]: open } };
+  try { localStorage.setItem(FOLDS, JSON.stringify(folds)); } catch { /* until the page is closed */ }
+}
+/** Choices made before they were kept for longer than the tab. A later one stands. */
+function moveFolds() {
+  const old = isMap(tree.folds) ? Object.entries(tree.folds) : [];
+  if (!old.length) return;
+  readFolds();
+  for (const [id, open] of old) if (chat(id) && typeof open === "boolean" && foldOf(chat(id)) === undefined) keepFold(chat(id), open);
+  tree.folds = {};
+  try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
+}
+readFolds();
+addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage || (e.key !== FOLDS && e.key !== null)) return;
+  readFolds();
+  if (state && shown === route().key) draw(route().screen === "chats"); // on the way to another screen, that one draws it
+});
+function setTree(change) {
+  Object.assign(tree, change);
+  try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
+  draw(true);
+}
+/** What a folded branch does not show: [the counts for its places on the right, the number of branches for beside the time]. */
+function inside(kids, current) {
+  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
+  kids.forEach(add);
+  const turns = sum((x) => x.turns), unread = sum((x) => x.unread), over = sum(talksIn), active = sum((x) => x.active);
+  return [{ turns, unread, over },
+    all.length > 0 && num("kids", all.length, `접힌 하위 갈래 ${all.length}개${active ? `, 진행 중인 작업 ${active}개` : ""}`)];
+}
+/** The branches from the first one down to the one on the screen. */
+function wayTo(id) {
+  const way = new Set(id?.startsWith("new/") ? [id] : []);
+  for (let c = id?.startsWith("new/") ? origin(id.slice(4)).at : chat(id); c && !way.has(c.id); c = chat(c.parent)) way.add(c.id);
+  return way;
+}
+/** A node on the line of the one above. Folded, it still shows the way to the open one and nothing else: going somewhere never undoes what the user folded.
+ * The first one is the assistant itself: its face is the node, and it leads to the conversation every branch comes from. */
+function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) {
+  const kids = below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
+  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = draftsUnder(c, current), all = [...seen, ...begun], next = all.findIndex((x) => way.has(x.at ? draftKey(x.id) : x.id));
+  const [hidden, count] = inside(rest, current);
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } });
+  const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
+  const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
+    : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
+    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark" }, "보관됨"), count));
+  const places = marks({ turns: c.turns, unread: c.unread, over: talksIn(c), active: c.active, steps: c.steps }, hidden);
+  return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
+    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true" })),
+    h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
+    c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
+      h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
+    !c.base && [!c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }),
+      movable(c) && h("button", { class: "graft", type: "button", title: "다른 대화 아래로 옮기기", "data-graft": c.id, "aria-haspopup": "dialog", "aria-label": `‘${name}’ 다른 대화 아래로 옮기기`, onclick: () => graftDialog(c) }),
+      (!c.archived || leads(c).length > 0) && h("button", { class: `row-more ${leads(c).length || canOrder(c) ? "leads" : ""}`, type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `‘${name}’ 더보기`, onclick: () => rowMenu(c) }, "⋯"), movable(c) && sproutButton(c, "sprout")]),
+  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map((x, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next)))));
+}
+
+/* ---------- putting a branch away from the list, and taking that back ---------- */
+
+const TAKE_BACK = 7000, AGAIN = 5000; // how long it can be taken back at once, and again after the pointer or the focus has left the notice
+const byKeys = () => Boolean(document.activeElement?.matches(":focus-visible"));
+const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
+/** A selector for the same control in a list after it is drawn again, or on return to it. */
+function spotSelector(el) {
+  if (!el || el === document.body) return null;
+  const { fold, put, more, graft, sprout: from } = el.dataset, href = el.getAttribute("href");
+  if (fold) return `[data-fold="${CSS.escape(fold)}"]`;
+  if (put) return `[data-put="${CSS.escape(put)}"]`;
+  if (more) return `[data-more="${CSS.escape(more)}"]`;
+  if (graft) return `[data-graft="${CSS.escape(graft)}"]`;
+  if (from) return `[data-sprout="${CSS.escape(from)}"]`;
+  if (href) return `[href="${CSS.escape(href)}"]`;
+  if (el.matches(".keep input")) return ".keep input";
+  if (el.matches("[data-tucked]")) return "[data-tucked]";
+  return null;
+}
+/** After the list was drawn again: the same thing on the same branch. */
+function sameIn(box, el) {
+  const what = spotSelector(el);
+  return what && box.querySelector(what);
+}
+const rowOf = (id) => (phone.matches ? main : $("chats")).querySelector(`.chat-row[href="${CSS.escape(chatHash(id))}"]`);
+let away = [], putAt = 0; // away: the notices on the screen, the newest last; putAt: when a row last went from under the pointer
+
+/** done, or what the user has to be told first, as it is now. */
+async function tryAway(c, sure = {}) {
+  try {
+    return { done: await api(`chats/${c.id}`, { archived: true, ...sure }) };
+  } catch (err) {
+    if (!err.left) throw err;
+    const [now, data] = await Promise.all([api("state"), api(`chats/${c.id}`)]);
+    return { left: err.left, data, chats: now.chats };
+  }
+}
+/** The server looks at what is there now, not at what this page last saw. What still goes on and what waits for an answer is said first. */
+function putAway(button, c) {
+  if (Date.now() - putAt < 500) return; // the next row has just moved under a second tap
+  const keys = byKeys(), back = () => keys && dialog.addEventListener("close", () => (inList("put", c.id)?.checkVisibility() ? inList("put", c.id) : inList("more", c.id))?.focus(), { once: true });
+  return send(button, () => tryAway(c), (out) => {
+    if (out.done) return wentAway(c, out.done, keys);
+    archiveDialog(c, out);
+    back();
+  });
+}
+/** The small numbers of the row in words. */
+function going(c) {
+  const kids = below(c).filter((x) => !x.archived).length, text = [works(c), kids > 0 && `바로 아래 갈래 ${kids}개`].filter(Boolean).join(" · ");
+  return text && h("p", { class: "dim" }, text);
+}
+/** The messages above that a branch hangs on: [what to call it, where]. The second only while it is somewhere else than where it first started. */
+const leads = (c) => [["처음 갈라진 말 보기", c.points?.first], ["현재 연결점 보기", c.points?.now]].filter(([, at]) => at && chat(at.chat));
+const leadButtons = (c) => leads(c).map(([label, at]) => h("button", { class: "lead", type: "button", onclick: () => leadTo(at) }, h("b", {}, label), h("small", {}, place(chat(at.chat).who, at.chat))));
+/** Only looks: what was put away stays away. Also from the very conversation it is in, which is then on the screen already. */
+function leadTo({ chat: id, message }) {
+  const to = chatHash(id, message);
+  dialog.close();
+  sought = String(message);
+  if (location.hash === to) refresh(true);
+  else location.hash = to;
+}
+function canOrder(c) {
+  const parent = chat(c.parent);
+  return movable(c) && parent && state.sibling_order?.[parent.id] && (state.sibling_order[parent.id].manual || below(parent).filter((x) => !x.archived).length > 1);
+}
+function orderButtons(c, from = "row") {
+  if (!canOrder(c)) return null;
+  const parent = chat(c.parent), { seen, manual } = state.sibling_order[parent.id];
+  const siblings = below(parent).filter((x) => !x.archived), at = siblings.findIndex((x) => x.id === c.id);
+  const choice = (action, label, disabled) => h("button", { class: "btn", type: "button", disabled,
+    onclick: async (e) => {
+      await send(e.currentTarget, () => api(`order/${c.id}`, { parent: parent.id, seen, action }).catch((err) => {
+        if (err.told) dialog.close();
+        throw err;
+      }), (out) => {
+        dialog.close();
+        toast(out.changed ? (action === "reset" ? "같은 단계의 갈래를 생성순으로 되돌렸어요." : "갈래 순서를 바꿨어요.") : (action === "reset" ? "이미 생성순이에요." : "이미 그 자리에 있어요."));
+      });
+      if (!dialog.open) (from === "head" ? main.querySelector('.head button[aria-label="갈래 메뉴"]') : inList("more", c.id))?.focus();
+    } }, label);
+  return h("fieldset", { class: "field" }, h("legend", {}, "같은 단계의 갈래 순서"),
+    h("div", { class: "buttons" }, choice("up", "위로", at <= 0), choice("down", "아래로", at < 0 || at === siblings.length - 1),
+      choice("top", "맨 위로", at <= 0), choice("reset", "생성순으로 초기화", !manual)));
+}
+/** For a finger, which cannot point at a row without opening it, and for what has no icon of its own. One that was put away can only be looked at. */
+function rowMenu(c) {
+  dialog.className = "";
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c),
+    movable(c) && h("button", { type: "button", onclick: () => startNew(c.id) }, h("b", {}, "새 갈래 시작하기"), h("small", {}, "이 대화 아래에서 빈 대화로 시작해요.")), leadButtons(c),
+    orderButtons(c),
+    !c.archived && h("button", { type: "button", onclick: (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); } }, h("b", {}, "보관하기"), h("small", {}, "목록에서 숨겨요. 대화는 그대로 있고 다시 열 수 있어요.")),
+    movable(c) && h("button", { type: "button", onclick: () => graftDialog(c) }, h("b", {}, "다른 대화 아래로 옮기기"), h("small", {}, "대화, 작업, 하위 갈래가 그대로 함께 가요.")),
+    button("닫기", () => dialog.close())));
+  dialog.showModal();
+}
+/** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
+function wentAway(c, out, keys = false, words = 0) { // words: how many without an answer went with it
+  putAt = Date.now();
+  if (out.changed === false) return toast("이미 보관한 갈래예요.");
+  const from = location.hash;
+  let to = null;
+  if (chat(c.id)) chat(c.id).archived = true; // until the next answer of the server says so
+  if (route().screen === "chat" && route().id === c.id) {
+    let up = chat(c.parent);
+    while (up.archived) up = chat(up.parent);
+    location.hash = to = chatHash(up.id);
+  }
+  const item = { id: c.id }, stay = () => clearTimeout(item.timer), leave = (ms) => { stay(); item.timer = setTimeout(() => dropAway(item), ms); };
+  const undo = h("button", { type: "button", "aria-label": `‘${c.title}’ 보관 실행 취소`, onclick: (e) => {
+    const typed = byKeys();
+    putAt = 0; // meant, whatever is tapped next
+    stay();
+    send(e.currentTarget, () => api(`chats/${c.id}`, { archived: false, put_away: out.put_away }).catch((err) => { if (err.told) dropAway(item); throw err; }), (back) => {
+      dropAway(item);
+      if (back.changed === false) toast("이미 다시 열려 있어요.");
+      if (to && location.hash === to) location.hash = from;
+    }).then(() => { if (away.includes(item)) leave(TAKE_BACK); else { const row = rowOf(c.id); row?.scrollIntoView({ block: "nearest" }); if (typed) row?.focus({ preventScroll: true }); } });
+  } }, "실행 취소");
+  item.el = h("div", { class: "went", onpointerenter: (e) => e.pointerType === "mouse" && stay(), onpointerleave: (e) => e.pointerType === "mouse" && !undo.disabled && !item.el.contains(document.activeElement) && leave(AGAIN),
+    onfocusin: stay, onfocusout: () => !undo.disabled && leave(AGAIN), onkeydown: (e) => { if (e.key === "Escape") { dropAway(item); (rowOf(c.parent) || $("nav-now")).focus(); } } },
+  h("span", { class: "name" }, `‘${c.title}’`), h("span", {}, "보관됨 ·"), undo,
+  (out.below > 0 || words > 0 || out.tracking > 0) && h("small", {}, [out.tracking > 0 && "추적은 계속돼요", out.below > 0 && "하위 갈래가 열려 있어 목록에 남아요", words > 0 && "비서가 답하면 다시 열려요"].filter(Boolean).join(" · ")));
+  away.filter((x) => x.id === c.id).forEach(dropAway);
+  away.push(item);
+  $("away").append(item.el);
+  leave(TAKE_BACK);
+  if (keys) undo.focus();
+}
+function dropAway(item) {
+  clearTimeout(item.timer);
+  away = away.filter((x) => x !== item);
+  item.el.remove();
+}
+
+const NOBODY = "아직 연결된 비서가 없어요. 비서를 연결하면 여기서 대화하고 일을 맡길 수 있어요.";
+
+function chatList(current) {
+  const names = [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
+  const away = new Set(state.hidden), seen = names.filter((n) => !away.has(n)), tucked = names.filter((n) => away.has(n));
+  const who = (name) => {
+    const root = state.chats.find((c) => c.who === name && c.base), here = state.assistants.includes(name);
+    const section = root && h("section", { class: `who ${lookOf(name, "hue")}`, "aria-label": name },
+    h("ul", { class: "branches", role: "list" }, branchRow(root, current)),
+    name === seen[0] && here && state.chats.every((c) => c.base) && h("p", { class: "hint" }, "이야기가 길어지는 주제는 갈래로 따로 이어 가세요."));
+    if (section && ownOf(name)?.color) section.style.setProperty("--hue", ownOf(name).line); // the lines of its tree
+    return section;
+  };
+  return [past.length > 0 && h("label", { class: "keep" }, h("span", {}, `보관한 갈래도 보기 (${past.length})`), hidden > 0 && h("span", { class: "badge mine" }, `내 차례 ${hidden}`), // above the list, so what it brings in comes below it
+    h("input", { type: "checkbox", role: "switch", checked: tree.kept, onchange: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ kept: e.currentTarget.checked }); (box.isConnected ? box : main).querySelector(".keep input")?.focus({ preventScroll: true }); } })),
+  ...seen.map(who), tucked.length > 0 && hiddenGroup(tucked, current, who)];
+}
+
+/** The assistants the user hid, below the others and folded. What they need stays said on the line that opens them, and
+ * going to one of their conversations shows that one assistant without undoing the fold or the hiding. */
+function hiddenGroup(names, current, who) {
+  const open = Boolean(tree.tucked), theirs = state.chats.filter((c) => names.includes(c.who)), sum = (all, get) => all.reduce((n, c) => n + get(c), 0);
+  const turns = sum(theirs, (c) => c.turns), unread = sum(theirs.filter((c) => !c.archived), (c) => c.unread), over = sum(theirs, talksIn);
+  const here = current?.startsWith("new/") ? origin(current.slice(4)).at?.who : chat(current)?.who;
+  return h("div", { class: "tucked" }, h("button", { class: "tucked-head", type: "button", "data-tucked": "", "aria-expanded": String(open),
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ tucked: !open }); (box.isConnected ? box : main).querySelector("[data-tucked]")?.focus({ preventScroll: true }); } },
+  h("span", { class: "tucked-name" }, `숨긴 비서 (${names.length})`),
+  marks({ turns, unread, over })),
+  (open ? names : names.filter((n) => n === here)).map(who));
+}
+
+/** Where the assistant is listed, and nothing else about it. Only the user can change that, and only here. */
+function whoMenu(name) {
+  const hidden = state.hidden.includes(name);
+  dialog.className = "";
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, name),
+    h("button", { type: "button", onclick: (e) => send(e.currentTarget, () => api(`hide/${encodeURIComponent(name)}`, { hidden: !hidden }), () => dialog.close()) },
+      h("b", {}, hidden ? "다시 보이기" : "숨기기"),
+      h("small", {}, hidden ? "원래 자리로 되돌려요." : "목록 아래 ‘숨긴 비서’에 접어 둬요. 연결, 작업, 알림은 그대로이고, 직접 되돌릴 때까지 숨겨져요.")),
+    button("닫기", () => dialog.close())));
+  dialog.showModal();
+}
+
+const fresh = (c) => c?.unread > 0 && h("span", { class: "unread", "aria-label": `읽지 않은 메시지 ${c.unread}개` }, String(c.unread));
+/** A task under the words that asked for it: beside this conversation if it belongs here, or in the one it belongs to. */
+function taskLine(t, here, label, ...more) {
+  const away = t.chat && t.chat !== here;
+  if (t.chat === here) return h("button", { class: `fate ${phase(t)[1]}`, type: "button", onclick: () => openTask(t.id) }, h("b", {}, label), more);
+  return h("a", { class: `fate ${phase(t)[1]}`, href: away ? chatHash(t.chat) : taskHash(t.id) }, h("b", {}, label), more, away && fresh(chat(t.chat)), away && h("span", { "aria-hidden": "true" }, "›"));
+}
+
+/** Right under the last thing said while a result waits: what was said is no review, so here is the button for it. Whatever was said, it is the same. */
+function reviewLine(m, data) {
+  const live = data.results.filter((r) => r.live && r.after < m.id && (!m.task || m.task === r.task)), t = live.length === 1 && data.tasks[live[0].task];
+  const over = data.results.filter((r) => r.expired && r.ended_by === m.id && cardOver(data.tasks[r.task]) && data.results.findLast((x) => x.task === r.task) === r).map((r) => data.tasks[r.task]);
+  if (over.length) return over.map((t) => h("div", { class: "fate review" }, h("span", { class: "name" }, `${t.view === "failed" ? "요청" : "검수 요청"}이 답 없이 끝났어요 · ‘${t.title}’`), h("div", { class: "asides" }, renew(t))));
+  if (!live.length) return null;
+  if (!t) return h("a", { class: "fate mine", href: "#now" }, h("b", {}, `검수할 결과 ${live.length}개`), h("span", {}, "보기 ›"));
+  const failed = t.view === "failed", first = data.decisions.find((d) => d.task === t.id && WAITS.includes(d.status)), link = (label, onclick) => h("button", { class: "link", type: "button", onclick }, label);
+  return h("div", { class: `fate ${t.review_talk ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${t.review_talk ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
+    !failed && (first ? link("먼저 고를 것 보기", () => jump(first.id)) : link("수락하고 끝내기", (e) => accept(e.currentTarget, t))), link(failed ? "다시 맡기기" : "고쳐 달라고 하기", () => sendBack(t, m.text))));
+}
+/** The box for what to change, with the words just said already in it. Nothing is sent before the user says so there. */
+function sendBack(t, text) {
+  const key = returnKey(t), had = drafts.get(key) || "";
+  if (!had.includes(text)) drafts.set(key, had ? `${had}\n${text}` : text);
+  opened.add(key);
+  draw(true);
+  jump(`R-${t.id}`);
+  $(`ask-R-${t.id}`)?.querySelector("textarea")?.focus({ preventScroll: true });
+}
+
+const SETTLED = { declared: "비서가 남은 일이 없다고 했어요", tracked: "비서가 맡은 일에 연결했어요", done: "비서가 끝난 일로 정리했어요", not_a_promise: "비서가 약속이 아니라고 정리했어요" };
+/** A warning that is gone, and who said why. The user can have it back. */
+function settledLine(m) {
+  const { how, by, at, reason, ref } = m.settled, key = `settled/${m.id}`;
+  const proof = !ref ? null : ref.startsWith("T-") ? link(`근거: 작업 ${ref}`, taskHash(ref)) : ref.startsWith("W-") ? h("span", {}, `근거: 추적 ${ref}`) : ref.startsWith("H-") ? h("span", {}, "근거: 이 갈래를 보관함") : link(m.settled.result_chat ? "근거: 하위 갈래의 결과" : "근거: 그 뒤에 한 말", chatHash(m.settled.result_chat || route().id, ref));
+  return h("details", { class: "fate settled", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, `맡은 기록 없음 · ${SETTLED[how]}`),
+    h("div", {}, reason && h("p", {}, reason), proof, h("p", { class: "dim" }, `${by} · ${moment(at)}`),
+      h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`flag/${m.id}`, {}), () => toast("‘소식이 늦어요’에 다시 표시했어요.")) }, "아직 할 일이에요 (다시 표시)")));
+}
+/** What became of a request, right under the words that made it. */
+function fate(m, tasks, isLast, here, shownResult) {
+  if (m.from !== "user") {
+    const extra = [
+      m.conclusion_changed && h("p", { class: "fate conclusion-diff" }, "이전 결과와 결론이 달라졌어요. ", m.task && link("비교 보기", taskHash(m.task))),
+      m.findings?.length > 0 && h("p", { class: "fate" }, `조사 결과 ${m.findings.length}건 분리 기록됨 · `, m.task && link("내용 보기", taskHash(m.task))),
+    ].filter(Boolean);
+    if (m.attested) return [h("p", { class: "fate" }, attestedReport, " ", link("근거 보기", taskHash(m.task))), ...extra];
+    if (m.settled) return [settledLine(m), ...extra];
+    if (!m.loose) return extra.length ? extra : null;
+    return [h("div", { class: "fate bad" }, h("span", {}, "맡은 기록 없음"), h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 })) }, "작업으로 맡기기")), ...extra];
+  }
+  const t = m.task && m.how === "taken" && tasks[m.task];
+  if (t) {
+    if (!isLast || (t.chat === here && (needsMe(t) || talks(t) || (t.state !== "open" && shownResult(t.id))))) return null; // its card says it
+    const said = { doing: t.next_check && `${moment(t.next_check)}까지`, stalled: "소식이 늦어요", sent: "비서가 받기 전" }[t.view];
+    const title = (t.chat !== here && nameOf(chat(t.chat))) || t.title;
+    return taskLine(t, here, phase(t)[0], said && h("span", {}, said), title !== m.text && h("span", { class: "name" }, title));
+  }
+  return m.waiting && m.late ? h("p", { class: "fate bad" }, `${span(m.at)}째 답이 없어요${m.read ? " · 읽음" : ""}`) : null;
+}
+/** What needs nobody's attention stands beside the time. */
+const heard = (m) => m.from === "user" && (m.waiting ? !m.late && h("span", { title: m.read ? "비서가 이 메시지를 가져갔어요. 답은 아직이에요." : null }, m.read ? "읽음" : "아직 안 읽음") : m.how === "noted" && h("span", {}, m.asks_about ? "답을 기다리지 않기로 함" : "확인함"));
+
+/** What the assistant put down as asked for with these words. */
+function notedTasks(m, tasks, here) {
+  const made = m.noted.map((id) => tasks[id]);
+  if (!made.length) return null;
+  const line = (t) => taskLine(t, here, phase(t)[0], h("span", { class: "name" }, (t.chat !== here && nameOf(chat(t.chat))) || t.title));
+  const news = made.reduce((n, t) => n + (t.chat !== here && chat(t.chat)?.unread || 0), 0);
+  return made.length === 1 ? line(made[0]) : h("div", { class: "noted" }, fold(`noted/${m.id}`, `이 말로 등록한 작업 ${made.length}개${news ? ` · 새 메시지 ${news}` : ""}`, made.map(line)));
+}
+
+/** A task was moved: from the conversation it left the way leads to the one it belongs to, and from there back to the words that asked for it. */
+function shiftedLine(m, t, here, target) {
+  const v = m.task_moved, left = v.from === here, first = t?.origin && t.origin.chat !== here ? t.origin : null, at = left ? v.to : v.from;
+  const [to, href] = left ? (v.here ? [v.to, chatHash(v.to, v.message)] : t?.chat && t.chat !== here ? [t.chat, chatHash(t.chat)] : []) : first ? [first.chat, chatHash(first.chat, first.message)] : [at, chatHash(at, v.message)];
+  return h("li", { class: `moved ${v.here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` }, h(href ? "a" : "p", href ? { href } : {}, h("span", { "aria-hidden": "true" }, "✓"), h("span", { class: "name" }, m.text),
+    !v.here && h("span", {}, "· 지금은 다른 곳에 있어요"), href && h("span", {}, left ? `· ‘${nameOf(chat(to))}’ 보기 ›` : first ? "· 처음 맡긴 말 ›" : "· 옮기기 전 대화 ›")), h("time", {}, clock(new Date(m.at))));
+}
+/** Where a branch began that started from no message: its first words, which are only in it, and the way there. */
+function beganLine(m, target) {
+  const c = chat(m.began.chat), { here, text } = m.began, placeholder = c?.provisional && nameOf(c) === "새 갈래";
+  const named = c && !placeholder && nameOf(c).trim() !== text.trim();
+  return h("li", { class: `moved began ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` },
+    h(c ? "a" : "p", c ? { href: chatHash(c.id), "aria-label": `${placeholder ? "새 갈래" : `새 갈래 ‘${nameOf(c)}’`} 열기. 첫 메시지: ${text}` } : {},
+      h("span", { class: "row-top" }, sprout(), h("span", {}, "새 갈래"), named && h("b", { class: "name" }, nameOf(c)), !here ? h("span", {}, "· 지금은 다른 곳에 있어요 ›") : c?.archived ? h("span", {}, "· 보관됨 ›") : c && (fresh(c) || h("span", {}, "· 열기 ›"))),
+      h("span", { class: "first" }, text)), h("time", {}, clock(new Date(m.at))));
+}
+/** Where a branch was moved to: said by the program, and leads there. Once it is elsewhere, it says so and leads there all the same. */
+function movedLine(m, target) {
+  const c = chat(m.moved?.chat), { here, undone } = m.moved || {};
+  return h("li", { class: `moved ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` },
+    h(c ? "a" : "p", c ? { href: chatHash(c.id) } : {}, h("span", { "aria-hidden": "true" }, "⑂"), h("span", { class: "name" }, m.text), c && here && !m.text.includes(`‘${c.title}’`) && h("span", { class: "name" }, `지금 이름은 ‘${c.title}’`),
+      m.moved && !here ? h("span", {}, undone ? "· 되돌렸어요" : "· 지금은 다른 곳에 있어요") : c && (fresh(c) || h("span", {}, "· 열기 ›"))), h("time", {}, clock(new Date(m.at))));
+}
+/** The branches that start here. One that a task line above already leads to is not said twice. */
+function branches(m, tasks, here) {
+  const led = [...m.noted, m.from === "user" && m.how === "taken" && m.task].map((id) => id && tasks[id]?.chat);
+  return m.threads.map(chat).filter((c) => c && !led.includes(c.id)).map((c) => h("a", { class: `branch ${c.archived ? "off" : ""}`, href: chatHash(c.id) },
+    h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), c.archived ? h("span", {}, "· 보관됨") : fresh(c) || h("span", {}, "· 갈래 열기 ›"))).concat(m.left.map(chat).filter(Boolean).map((c) => h("a", { class: "branch off", href: chatHash(c.id) }, h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), h("span", {}, "· 다른 곳으로 옮긴 갈래 ›"))));
+}
+
+/* ---------- the words of a message, drawn as the Markdown they are written in ---------- */
+
+// Only drawing: what is kept, sent, searched and quoted is the text as it was written. Everything becomes elements and text nodes, never HTML, and nothing is
+// fetched: a picture is a link to it. What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
+const DEEP = 8, COLUMNS = 40, OPEN = 32; // lists in lists, columns of a table, and emphasis not closed yet: more than this is plain text
+const MARKED = /[*_`\[|#]|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
+const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
+
+/** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
+function safeLink(raw) {
+  const own = /^(?:#(?:now|chats|task\/T-\d+|chat\/H-\d+(?:\/(?:\d+|[DCR]-(?:T-)?\d+)?(?:\/T-\d+)?)?)|\/records(?:#[a-z]+)?|\/[TMWC]-\d+)$/;
+  if (own.test(raw)) return { href: raw };
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|%(?:[01][0-9a-f]|7f)/iu.test(raw)) return null;
+  let url;
+  try { url = new URL(raw); } catch { return null; }
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password) return null;
+  const path = raw.slice(raw.indexOf("/", raw.indexOf("//") + 2)).replace(/^\/#/, "#");
+  return url.origin === location.origin && own.test(path) ? { href: path } : { href: url.href, host: url.host };
+}
+const linkTo = (to, kids) => h("a", to.host ? { href: to.href, title: to.href, target: "_blank", rel: "noopener noreferrer" } : { href: to.href }, kids);
+
+const BARE = /https?:\/\/[^\s<>"'`\\|\u0080-\uffff]+/iy;
+const LINKED = /(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]{0,200}\]){0,500})\]\([ \t]{0,9}(<[^<>\n]{1,2000}>|(?:[^\s()<>]|\([^\s()<>]{0,500}\)){1,2000})(?:[ \t]{1,9}"([^"\n]{0,300})")?[ \t]{0,9}\)/y;
+const LETTER = /[\p{L}\p{N}_]/u;
+/** May this run open or close emphasis? Stricter than Markdown where words written without it have such marks (3*4, a_b, *.py), looser where Korean follows at once (**말**은). */
+const opens = (c, n, before, after) => after && !/\s/.test(after) && !(c === "*" && n === 1 ? /[.,/;:)!?]/ : /[/,;:)!?]/).test(after)
+  && !(c === "*" && n > 1 ? /[A-Za-z0-9]/ : LETTER).test(before);
+const closes = (c, n, before, after) => before && !/\s/.test(before) && !(c === "_" ? LETTER : n === 1 ? /[A-Za-z0-9]/ : /[]/).test(after);
+
+/** The marks within one paragraph -> strings and elements. Every character is looked at a bounded number of times, whatever is written. */
+function inline(text, linked = false) {
+  const out = [], stack = [], ticks = new Map();
+  for (const m of text.matchAll(/`+/g)) { if (!ticks.has(m[0].length)) ticks.set(m[0].length, []); ticks.get(m[0].length).push(m.index); }
+  for (const list of ticks.values()) list.reverse(); // the next one is at the end
+  const put = (x) => { if (typeof x === "string" && typeof out.at(-1) === "string" && stack.at(-1)?.at !== out.length - 1) out[out.length - 1] += x; else out.push(x); };
+  let i = 0, plain = 0;
+  const flush = () => { if (i > plain) put(text.slice(plain, i)); };
+  const skip = (to) => { i = plain = to; };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\\" && /[*_`\[\]#|]/.test(text[i + 1] || " ")) { flush(); put(text[i + 1]); skip(i + 2); continue; }
+    if (c === "`") {
+      let n = 1;
+      while (text[i + n] === "`") n += 1;
+      const list = ticks.get(n);
+      while (list?.length && list.at(-1) <= i) list.pop();
+      if (!list?.length) { i += n; continue; }
+      const end = list.at(-1), code = text.slice(i + n, end);
+      flush();
+      put(h("code", {}, /^ .*[^ ].* $/s.test(code) ? code.slice(1, -1) : code));
+      skip(end + n);
+      continue;
+    }
+    if (!linked && (c === "[" || (c === "!" && text[i + 1] === "["))) {
+      LINKED.lastIndex = i;
+      const m = LINKED.exec(text), to = m && safeLink(m[3].replace(/^<(.*)>$/, "$1"));
+      if (to && (m[2].trim() || m[1])) {
+        const label = m[2], elsewhere = to.host && /^\s*(?:https?:|www\.|[\w-]+(?:\.[\w-]+)+(?:[/:?#]|\s*$))/i.test(label) && !label.toLowerCase().includes(to.host.toLowerCase());
+        flush();
+        if (m[1]) put("[그림] ");
+        put(linkTo(to, label.trim() ? inline(label, true) : to.href));
+        if (elsewhere) put(h("span", { class: "md-host" }, ` (${to.host})`)); // the words are an address, but another one
+        skip(i + m[0].length);
+        continue;
+      }
+      if (m) { i += m[0].length; continue; } // as it was written, all of it
+    }
+    if (!linked && (c === "h" || c === "H") && !/[A-Za-z0-9]/.test(text[i - 1] || "")) {
+      BARE.lastIndex = i;
+      const m = BARE.exec(text);
+      if (m) {
+        let end = m[0].length, over = m[0].split(")").length - m[0].split("(").length;
+        const cut = LETTER.test(text[i + end] || "") && /[/=_-]/.test(m[0][end - 1]); // does "/한글" belong to it or not? Rather no link than a wrong one
+        while (end && (/[.,;:!?*_~\]]/.test(m[0][end - 1]) || (m[0][end - 1] === ")" && over > 0))) { if (m[0][end - 1] === ")") over -= 1; end -= 1; }
+        const to = !cut && end < 2000 && safeLink(m[0].slice(0, end));
+        if (to) { flush(); put(linkTo(to, m[0].slice(0, end))); skip(i + end); } else i += m[0].length;
+        continue;
+      }
+    }
+    if (c === "*" || c === "_") {
+      let n = 1;
+      while (text[i + n] === c) n += 1;
+      const before = text[i - 1] || "", after = text[i + n] || "";
+      flush();
+      skip(i + n);
+      if (n > 3) { put(c.repeat(n)); continue; }
+      while (n > 0) {
+        const fits = (o) => o.c === c && o.n <= n && closes(c, o.n, before, after);
+        let k = stack.findLastIndex((o) => fits(o) && o.n === n);
+        if (k < 0) k = stack.findLastIndex(fits);
+        if (k < 0) break;
+        const { at, n: size } = stack[k];
+        stack.length = k;
+        const kids = out.splice(at).slice(1);
+        if (c === "_" && size === 2 && kids.length === 1 && /^\w+$/.test(kids[0])) put(`__${kids[0]}__`); // __init__ is a name
+        else put(h(size === 2 ? "strong" : "em", {}, kids));
+        n -= size;
+      }
+      for (const size of n === 3 ? [2, 1] : n ? [n] : []) {
+        if (!opens(c, n, before, after)) { put(c.repeat(size)); continue; }
+        if (stack.length === OPEN) stack.shift();
+        out.push(c.repeat(size));
+        stack.push({ c, n: size, at: out.length - 1 });
+      }
+      continue;
+    }
+    i += 1;
+  }
+  flush();
+  return out;
+}
+/** Emphasis does not reach over an empty line; the empty lines themselves stay. */
+const words = (text) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part)));
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/, HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
+const ITEM = /^( {0,3})([-*]|\d{1,3}[.)])([ \t]+)(\S.*)$/, DATE = /^\d{1,2}\.(?:\s|$)/; // "12. 24. 출시" is a day, not the twelfth of a list
+const item = (line) => { const m = ITEM.exec(line); return m && !(m[2].length > 1 && DATE.test(m[4])) && !/^([-*])(?:[ \t]*\1)+[ \t]*$/.test(m[2] + m[4]) ? m : null; };
+/** "제목 ##" -> "제목" */
+function untailed(title) {
+  const t = title.trimEnd();
+  let end = t.length;
+  while (end && t[end - 1] === "#") end -= 1;
+  return end < t.length && end && /\s/.test(t[end - 1]) ? t.slice(0, end).trimEnd() : t;
+}
+const indent = (line) => /^ */.exec(line)[0].length;
+/** Moved to the left by so many columns, and otherwise as it was written. A tab takes four. */
+function cut(line, columns) {
+  let at = 0, i = 0;
+  for (; at < columns && (line[i] === " " || line[i] === "\t"); i += 1) at += line[i] === "\t" ? 4 : 1;
+  return " ".repeat(Math.max(0, at - columns)) + line.slice(i);
+}
+/** The cells of a row; "\|" is within one. */
+const cells = (line) => line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1").split("|")
+  .reduce((all, x) => { if (all.at(-1)?.endsWith("\\")) all.push(`${all.pop()}|${x}`); else all.push(x); return all; }, []).map((x) => x.trim());
+const rule = (line) => { if (!line || !/^[\s|:-]+$/.test(line) || !line.includes("|") || !line.includes("-")) return null; const c = cells(line); return c.every((x) => /^:?-+:?$/.test(x)) ? c : null; };
+/** What may be wider than the screen moves sideways by itself, by finger, wheel and keyboard. */
+const sideways = (css, label, kids) => h("div", { class: `md-wide ${css}`, tabIndex: 0, role: "group", "aria-label": label }, kids);
+
+/** A block of code under a line of its own with what language it is and a button. The button has no text in the page, so what is selected, copied or looked for is only what was written. */
+function fenced(kind, code) {
+  const text = h("code", {}, code);
+  return h("div", { class: "md-fence" }, h("div", { class: "md-bar" }, h("span", { class: "md-kind" }, kind), code && h("button", { class: "md-copy", type: "button", "aria-label": "코드 복사", onclick: () => copyCode(code, text) })),
+    sideways("md-code", "코드", h("pre", {}, text)));
+}
+/** Where the browser does not let it be copied, it is selected, to be copied by hand. */
+async function copyCode(code, el) {
+  try {
+    await navigator.clipboard.writeText(code);
+    toast("코드를 복사했어요.");
+  } catch {
+    if (el.isConnected) getSelection().selectAllChildren(el);
+    toast(el.isConnected ? "복사하지 못했어요. 선택해 둔 코드를 직접 복사해 주세요." : "복사하지 못했어요. 다시 눌러 주세요.");
+  }
+}
+
+function table(lines, i, sides) {
+  const side = sides.map((x) => (/^:.*:$/.test(x) ? "middle" : x.endsWith(":") ? "right" : null)), all = [cells(lines[i])], rows = [];
+  let to = i + 2;
+  for (; to < lines.length && lines[to].includes("|") && lines[to].trim(); to += 1) all.push(cells(lines[to]));
+  const most = Math.max(...all.map((x) => x.length)), row = (line, tag) => h("tr", { class: line.length < most && "short" }, line.map((x, n) => h(tag, { class: `${side[n] || ""} ${x.length > 16 ? "long" : ""}`.trim() || null, scope: tag === "th" && "col" }, inline(x))));
+  rows.push(...all.slice(1).map((x) => row(x, "td")));
+  return [sideways("md-table", "표", h("table", {}, h("thead", {}, row(all[0], "th")), rows.length > 0 && h("tbody", {}, rows))), to];
+}
+
+function list(lines, i, depth) {
+  const first = item(lines[i]), base = first[1].length, numbered = first[2].length > 1, rows = [];
+  let loose = false;
+  while (i < lines.length) {
+    const m = item(lines[i]);
+    if (!m || (m[2].length > 1) !== numbered || m[1].length > base + 1) break;
+    const inner = [];
+    let to = i + 1, fence = FENCE.exec(m[4])?.[1], own = fence ? lines[i].length - m[4].length : 0; // fence: what is in a block of code keeps its tabs and spaces
+    for (; to < lines.length; to += 1) {
+      if (!lines[to].trim()) { inner.push(fence ? cut(lines[to], own) : ""); continue; }
+      const l = lines[to].replace(/^[ \t]+/, (x) => x.replaceAll("\t", "    ")), deep = indent(l);
+      if (deep < base + 2) break;
+      own ||= deep; // what is below it is moved to the left as far as its first line
+      const here = l.slice(Math.min(own, deep)), mark = FENCE.exec(here)?.[1];
+      inner.push(fence ? cut(lines[to], Math.min(own, deep)) : here);
+      if (!fence) fence = mark;
+      else if (here.trim() === mark && mark[0] === fence[0] && mark.length >= fence.length) fence = null;
+    }
+    let gap = 0;
+    while (inner.length && !inner.at(-1)) { inner.pop(); gap += 1; }
+    rows.push(h("li", {}, h("span", { class: "md-mark", "aria-hidden": !numbered && "true" }, `${numbered ? m[2] : "•"} `), blocks([m[4], ...inner], depth + 1).nodes));
+    const next = to < lines.length && item(lines[to]);
+    if (!next || (next[2].length > 1) !== numbered) { i = to - gap; break; }
+    loose ||= gap > 0;
+    i = to;
+  }
+  return [h(numbered ? "ol" : "ul", { class: `md-list ${loose ? "loose" : ""}`, role: "list" }, rows), i];
+}
+
+/** Lines -> what to draw, and whether there is more in it than running words. */
+function blocks(lines, depth = 0) {
+  const nodes = [];
+  let text = [], some = false;
+  const flush = (last) => {
+    const whole = last && !some; // running words only: as they were written, to the last empty line
+    let from = 0, to = text.length;
+    if (!whole) { while (from < to && !text[from].trim()) from += 1; while (from < to && !text[to - 1].trim()) to -= 1; }
+    const said = from < to && words(text.slice(from, to).join("\n"));
+    if (said) nodes.push(whole || (depth && !nodes.length) ? said : h("div", { class: "md-text" }, said)); // the first words of a list item stay on the line of its mark
+    text = [];
+  };
+  const add = (node) => { flush(false); some = true; nodes.push(node); };
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    let m;
+    if ((m = FENCE.exec(line))) {
+      const pad = indent(line), end = new RegExp(`^ {0,3}${m[1][0]}{${m[1].length},}\\s*$`), code = [];
+      for (i += 1; i < lines.length && !end.test(lines[i]); i += 1) code.push(lines[i].slice(Math.min(pad, indent(lines[i]))));
+      i += 1;
+      add(fenced(m[2].trim(), code.join("\n")));
+    } else if ((m = HEADING.exec(line))) {
+      const size = m[1].length; // the name of the conversation is the first heading of the page
+      add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]))));
+      i += 1;
+    } else if (line.includes("|") && (m = rule(lines[i + 1])) && m.length <= COLUMNS && m.length === cells(line).length) {
+      const [node, to] = table(lines, i, m);
+      add(node);
+      i = to;
+    } else if (depth < DEEP && item(line)) {
+      const [node, to] = list(lines, i, depth);
+      add(node);
+      i = to;
+    } else {
+      text.push(line);
+      i += 1;
+    }
+  }
+  flush(true);
+  return { nodes: nodes.flat(), some };
+}
+
+/** An element that holds the words, drawn; where there is nothing to draw, or drawing fails, as they are. blocky: the element when there is more in it than running words. */
+function written(text, css, tag, blocky, props = {}) {
+  if (MARKED.test(text)) try {
+    const { nodes, some } = blocks(text.split(/\r?\n/)), el = h(some ? blocky : tag, { class: `${css} ${some ? "md" : ""}`, ...props }, nodes);
+    if (el.textContent !== text) sources.set(el, text);
+    return el;
+  } catch { /* whatever happens, the words are there */ }
+  return h(tag, { class: css, ...props }, text);
+}
+const bubble = (text, onclick) => written(text, "bubble", "div", "div", { onclick: (e) => e.target.closest("a, button") || onclick(e) });
+/** The body of a card the user answers, drawn like a message. Titles, options, buttons and what the program says about the card stay as they are. */
+const prose = (text, css = "", tag = "div") => written(text, `prose ${css}`.trim(), tag, "div");
+/** The same after a few words of the program, on their line while it is only running words. */
+const labelled = (label, text) => h("div", { class: "led" }, label, prose(text));
+/** A piece of evidence. One that is nothing but an address leads there, where that address can be trusted. */
+function evidenceItem(text) {
+  const to = /^https?:\/\/\S+$/.test(text) && safeLink(text);
+  return h("li", {}, to ? linkTo(to, text) : prose(text, "", "span"));
+}
+/** Who copies a whole message gets it as it was written, marks and all; who copies a part gets what is seen. */
+document.addEventListener("copy", (e) => {
+  const chosen = getSelection(), tight = (x) => x.replace(/\s+/g, "");
+  if (!chosen.rangeCount || chosen.isCollapsed || e.target.closest?.("textarea, input")) return;
+  const range = chosen.getRangeAt(0);
+  if (range.startContainer === range.endContainer && range.startContainer.matches?.("pre code")) return; // chosen by copyCode: the code and not its marks
+  const over = [...main.querySelectorAll(".bubble, .prose"), ...dialog.querySelectorAll(".prose")].filter((b) => range.intersectsNode(b));
+  if (over.length !== 1 || !sources.has(over[0]) || tight(String(chosen)) !== tight(over[0].innerText)) return;
+  e.clipboardData.setData("text/plain", sources.get(over[0]));
+  e.preventDefault();
+});
+/** The wide tables, the code, its buttons and the links in what is drawn by name, to put back how far they were moved and where the keyboard was when the
+ * screen is drawn again. A message goes by its number, the body of a card by its words. */
+function wides() {
+  const seen = new Map();
+  return [...main.querySelectorAll(".message .bubble, .prose")].flatMap((b) => {
+    const name = b.classList.contains("bubble") ? b.parentElement.dataset.message : b.textContent, n = seen.get(name) || 0;
+    seen.set(name, n + 1);
+    return [...b.querySelectorAll(".md-wide, .md-copy, a")].map((el, i) => [JSON.stringify([name, n, i]), el]);
+  });
+}
+
+function selectReply(id, m) {
+  if (m) replyingTo.set(id, m);
+  else replyingTo.delete(id);
+  draw(true);
+  main.querySelector(".composer textarea")?.focus();
+}
+const excerpt = (m) => (m.from === "user" ? "나" : m.from) + " · " + Array.from(m.text).slice(0, 100).join("");
+function replyLink(here, m, compact = false) {
+  return h("a", { href: chatHash(here, m.id), class: compact ? "link short-ref" : "quote", "aria-label": "답장 원문 보기 · " + excerpt(m),
+    onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); leadTo({ chat: here, message: m.id }); } } },
+    compact ? "↩ 원문" : "↩ " + excerpt(m));
+}
+
+function bubbles(data, target) {
+  const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
+  const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
+  const cards = (list) => (list.length ? [h("li", { class: "asked" }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
+    list.map((d) => h("div", { id: `ask-${d.id}`, tabIndex: -1 }, decisionBox(d, tasks[d.task])))))] : []);
+  const results = (list) => list.map((r) => h("li", { class: "asked" }, resultCard(r, data)));
+  const after = (from, upto) => [...cards(data.decisions.filter((d) => d.after >= from && d.after < upto)), ...results(data.results.filter((r) => r.after >= from && r.after < upto))];
+  const many = data.own.length > 1; // where there is only one task, what is said about it needs no name
+  const early = data.questions.filter((q) => !messages.some((m) => m.contact === q.id && m.from !== "user")); // asked before the first message shown
+  const spoken = messages.findLast((m) => m.from === "user" && !m.auto && !m.contact && !m.asks_about && m.how !== "taken"); // the last of the user's own words
+  let last = null, line = false, subject = null; // subject: the task the words above are plainly about
+  const shownResult = (id) => data.results.some((r) => r.task === id), end = messages.findLast((m) => m.from !== "system" && !m.threads.length && !data.questions.some((q) => q.id === m.contact))?.id;
+  items.push(...cards(data.decisions.filter((d) => d.after < first && (whole || WAITS.includes(d.status)))), ...results(data.results.filter((r) => r.after < first && (whole || r.live || consentOn(r, data)))));
+  items.push(...early.map((q) => h("li", { class: "asked" }, questionCard(q, tasks[q.ref], `say/${here}`))));
+  for (const [i, m] of messages.entries()) {
+    const label = day(new Date(m.at));
+    if (label !== last) items.push(h("li", { class: "day" }, label));
+    last = label;
+    if (m.from === "system") {
+      items.push(m.began ? beganLine(m, target) : m.task_moved ? shiftedLine(m, tasks[m.task], here, target) : movedLine(m, target), ...after(m.id, messages[i + 1]?.id ?? Infinity));
+      continue;
+    }
+    if (!line && m.from !== "user" && m.id > data.read0) { line = true; items.push(h("li", { class: "new-line" }, "새 메시지")); }
+    const mine = m.from === "user", twin = messages.findLast((x) => x.task === m.task && x.how === "taken" && x.from === "user");
+    const plain = mine && m.how !== "taken" && !m.asks_about, question = !mine && m.contact && data.questions.find((q) => q.id === m.contact);
+    const named = m.task && m.how !== "taken" && m.task !== subject && (many || !data.own.includes(m.task)) && tasks[m.task];
+    const became = fate(m, tasks, twin === m, here, shownResult), beside = after(m.id, messages[i + 1]?.id ?? Infinity);
+    const carded = [...data.decisions, ...data.results].findLast((x) => x.after >= m.id && x.after < (messages[i + 1]?.id ?? Infinity));
+    subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
+    const back = m.asks_about && (data.decisions.find((d) => d.id === m.asks_about)?.title || "질문");
+    if (question) {
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
+      continue;
+    }
+    const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
+    if (gone) {
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      continue;
+    }
+    const adjacent = !mine && m.previews?.length === 1 && m.previews[0].id === messages[i - 1]?.id;
+    const pick = (e) => { // a tap shows what can be done with these words, another one hides it again
+      if (String(getSelection())) return;
+      const li = e.currentTarget.parentElement, on = picked !== m.id;
+      for (const x of main.querySelectorAll(".picked")) x.classList.remove("picked");
+      li.classList.toggle("picked", on);
+      picked = on ? m.id : null;
+      if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
+    };
+    items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
+      h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), bubble(m.text, pick),
+      m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+      !mine && data.ended_questions.includes(m.contact) && h("p", { class: "fate" }, "끝난 일의 질문이라 답하지 않아도 돼요"),
+      h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), heard(m),
+        adjacent && replyLink(here, m.previews[0], true),
+        open && !m.auto && (mine || m.from === data.chat.who) && h("button", { class: "link act", type: "button", "aria-label": "답장 · " + excerpt(m), onclick: () => selectReply(here, m) }, "답장"),
+        open && h("button", { class: `link act ${m.id === end ? "stays" : ""}`, type: "button", onclick: () => branchDialog(data.chat.who, m) }, "갈래로 이어가기"),
+        plain && !m.contact && h("button", { class: "link act", type: "button", onclick: (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요.")) }, "작업으로 맡기기")),
+      became, m === spoken && reviewLine(m, data), notedTasks(m, tasks, here), branches(m, tasks, here)), ...beside);
+  }
+  return h("ol", { class: "messages" }, items);
+}
+
+function head(title, sub, back, face, ...tools) {
+  return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, h("h1", {}, title), sub), tools);
+}
+
+/** Questions that belong to no task beside this conversation. */
+const loose = (data) => data.questions.filter((q) => !q.asking && !(data.own.includes(q.ref) && data.tasks[q.ref].state === "open"));
+/** The tasks that belong to this conversation: what needs the user first, then what is stuck, what is talked over, and the rest. */
+function own(data) {
+  const all = data.own.map((id) => data.tasks[id]), rank = (t) => (needsMe(t) ? 0 : t.view === "stalled" ? 1 : talks(t) ? 2 : 3);
+  return { busy: all.filter((t) => t.state === "open").sort((a, b) => rank(a) - rank(b)), done: all.filter((t) => t.state !== "open").sort((a, b) => (a.closed_at < b.closed_at ? 1 : -1)) };
+}
+const count = (data) => own(data).busy.filter(needsMe).length + loose(data).length;
+
+/** Beside the conversation: what state it is in and what is wanted. Everything else about it is on its own page. */
+function taskItem(t, data) {
+  const key = `own/${t.id}`, sure = canTalk(t) && !data.chat.archived, last = noted(t.last_note);
+  return h("details", { class: `task ${needsMe(t) ? "mine" : t.view === "stalled" ? "bad" : ""}`, id: `own-${t.id}`, open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
+    h("summary", {}, h("span", { class: "row-top" }, h("strong", {}, t.title), badge(t)), aimLine(t), h("span", { class: "dim" }, next(t))),
+    h("div", { class: "inside" }, !needsMe(t) && ["doing", "stalled"].includes(t.view) && t.next_action && h("p", { class: "aim" }, h("span", { class: "label" }, "하는 중"), " ", t.next_action), unresolvedLine(t), !needsMe(t) && t.state === "open" && [h("p", {}, todo(t)), last && h("p", { class: "dim last" }, `마지막 소식: ${last}`)],
+      h("div", { class: "buttons" }, needsMe(t) ? button(verb(t), () => toCard(t, data), "primary small") : t.view === "stalled" && stuckActions(t),
+        sure && button("이 작업에 대해 말하기", () => { talkingOf.set(data.chat.id, t.id); dropped = null; draw(true); main.querySelector(".composer textarea")?.focus(); }, "small")),
+      link("작업 보기", taskHash(t.id))));
+}
+function toCard(t, data) {
+  const id = data.decisions.find((d) => d.task === t.id && d.status === "open" && !d.talk)?.id || data.questions.find((q) => q.ref === t.id && !q.asking)?.id || `R-${t.id}`;
+  shut();
+  jump(id);
+}
+const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, `이 대화의 작업 ${own(data).busy.length}`), h("p", { class: "dim" }, "끝날 때까지 여기서 지켜봐요")), closer), taskList(data)];
+function taskList(data) {
+  const { busy, done } = own(data), left = loose(data), past = done.map((t) => taskItem(t, data));
+  return h("div", { class: "tasks" },
+    left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text))),
+    busy.map((t) => taskItem(t, data)), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
+    done.length > 0 && (busy.length || left.length ? fold(`own-done/${data.chat.id}`, `완료한 작업 ${done.length}`, past) : past));
+}
+function keepPlace(box, fill) { // the list does not jump when it is drawn again
+  const at = box.querySelector(".tasks")?.scrollTop || 0;
+  fill();
+  const list = box.querySelector(".tasks");
+  if (list) list.scrollTop = at;
+}
+/** The line on top of a conversation and, right below it, what it opens. Beside a mouse with room it opens the side instead, and says so. */
+function strip(data) {
+  const { busy, done } = own(data), n = busy.length + loose(data).length, mine = count(data), over = busy.filter(talks).length, down = dropped === data.chat.id;
+  if (panelShown(data) || !(n + done.length)) return null;
+  return h("div", { id: "under" },
+    h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", "aria-expanded": String(down), "aria-controls": wide.matches ? "panel" : down ? "drop" : null, onclick: () => ($("drop") ? shut() : openPanel()) },
+      h("b", {}, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`), h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
+    down && [h("section", { id: "drop", "aria-label": "이 대화의 작업" }, taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
+}
+/** Folds it up where it is. Nothing else is drawn again, so the conversation and the keyboard stay where they were. */
+function shut() {
+  dropped = null;
+  if (!$("drop")) return;
+  $("drop").remove();
+  main.querySelector(".veil").remove();
+  $("strip").setAttribute("aria-expanded", "false");
+  $("strip").removeAttribute("aria-controls");
+  $("strip").querySelector(".open-it").textContent = "펼치기";
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drop") && !dialog.open && !e.isComposing) { shut(); $("strip").focus(); } });
+main.addEventListener("focusin", (e) => { if ($("drop") && !e.target.closest("#under")) shut(); }); // the keyboard went on to what is behind it
+/** Beside the conversation only where there is room and something goes on, so that talking has the screen to itself. */
+const panelShown = (data) => wide.matches && (own(data).busy.length + loose(data).length > 0 ? !folded : besides.has(data.chat.id));
+function setFolded(value) {
+  if (current?.chat && !(own(current).busy.length + loose(current).length)) {
+    value ? besides.delete(current.chat.id) : besides.add(current.chat.id);
+    return draw(true);
+  }
+  folded = value;
+  try { localStorage.setItem("panel", value ? "folded" : "open"); } catch { /* until the page is opened again */ }
+  draw(true);
+}
+function openPanel() {
+  if (wide.matches) return setFolded(false);
+  $("strip")?.focus({ preventScroll: true }); // first: a phone leaves it in the text box, and that would fold the list up again
+  const at = main.querySelector(".scroll").scrollTop;
+  dropped = current.chat.id;
+  draw(true);
+  main.querySelector(".scroll").scrollTop = at; // the conversation behind it does not move
+}
+function openTask(id) {
+  if (current.tasks[id].chat !== current.chat.id) return location.assign(taskHash(id)); // it belongs elsewhere by now
+  opened.add(`own/${id}`);
+  if (current.tasks[id].state !== "open") opened.add(`own-done/${current.chat.id}`);
+  if (wide.matches) { panelShown(current) ? draw(true) : setFolded(false); } else openPanel();
+  $(`own-${id}`)?.scrollIntoView({ block: "nearest" });
+  if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
+}
+dialog.addEventListener("close", () => { dialog.className = ""; });
+dialog.addEventListener("click", (e) => { if (e.target.closest('a[href^="#"]')) dialog.close(); }); // a link to another screen is not followed behind the dialog
+
+/** Where nothing was said yet, the three words the rest is made of. */
+const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세요.`), h("ul", { class: "intro" }, [["●", "여기", "비서 이름을 누르면 언제든 돌아오는 곳"], ["⑂", "갈래", "한 주제를 따로 이어 가는 대화"], ["✓", "작업", "맡기면 끝날 때까지 지켜보는 일"]].map(([mark, name, what]) =>
+  h("li", {}, h("span", { "aria-hidden": "true" }, mark), h("b", {}, name), h("span", {}, what))))];
+
+/** From the base conversation down to the one above. */
+function pathTo(above) {
+  const path = [];
+  for (let x = above; x; x = chat(x.parent)) path.unshift(x);
+  return h("p", { class: "path" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+}
+/** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
+function newScreen({ id }) {
+  const o = origin(id), key = draftKey(id), above = o.at, there = o.project?.open[0];
+  if (!above) return [head("새 갈래", null, "#chats", null), h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "시작할 대화를 찾지 못했어요."), h("a", { class: "btn", href: "#chats" }, "대화 목록으로")))];
+  const root = state.chats.find((c) => c.who === above.who && c.base), wrong = !state.assistants.includes(above.who) || (o.project && above.who !== o.project.who);
+  const work = async (text) => {
+    try {
+      const out = await api("chats", { naming: 1, who: above.who, text, once: sprouts[id]?.once, [o.project ? "project" : "parent"]: id });
+      await calm(main.querySelector(`[data-key="${CSS.escape(key)}"]`)); // the screen is about to change for the new branch
+      const now = drafts.get(key) || "";
+      if (now.trim() !== text) drafts.set(`say/${out.id}`, now.trimStart().startsWith(text) ? now.trimStart().slice(text.length).trimStart() : now); // written on while it was on its way
+      return out;
+    } catch (err) {
+      if (err.left?.chat) { // these words are not in it: they stay here, for a branch of their own
+        if (sprouts[id]) sprouts[id].once = newOnce();
+        try { localStorage.setItem(FRESH, JSON.stringify(sprouts)); } catch { /* until the page is closed */ }
+        err.way = ["열린 갈래 보기", () => { location.hash = chatHash(err.left.chat); }];
+      }
+      throw err;
+    }
+  };
+  const go = (to, label, target) => h("p", { class: "foot-note" }, h("span", {}, label), button(drafts.get(key)?.trim() ? `쓰던 글을 가지고 ${to}` : to, target, "small"));
+  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); location.replace(chatHash(there)); })
+    : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); location.replace(newHash(above.id)); })
+      : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
+        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); location.replace(newHash(root.id)); })
+          : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
+            keepFresh(id, "");
+            if (route().key === draftKey(id)) location.replace(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { location.hash = chatHash(out.id); }]);
+          } }));
+  return [head(newName(o), pathTo(above), cameFrom, avatar(above.who)),
+    h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
+      h("div", { "data-drop": true, hidden: !sprouts[id] }, button("쓰던 글 지우기", () => { const { text } = sprouts[id]; keepFresh(id, ""); draw(true); toast("쓰던 글을 지웠어요.", ["되돌리기", () => { keepFresh(id, text, above.id); draw(true); }]); }, "small")),
+      o.project && pastOf(o.project))), foot];
+}
+
+/** The words a branch first started from, said elsewhere: who said them, how they begin, and the way there. small: there is more to read below it. */
+function startCard(c, word, small) {
+  const from = chat(word.chat), now = c.parent !== word.chat && chat(c.parent), text = word.text.length > 300 ? `${word.text.slice(0, 300)}…` : word.text;
+  return h("a", { class: `start ${small ? "small" : ""}`, href: chatHash(word.chat, word.id), onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) sought = String(word.id); } }, // as from the menu: the message is then where the keys are
+    h("small", {}, `처음 갈라진 말 · ${from?.base ? "기본 대화에서 " : from ? `‘${nameOf(from)}’에서 ` : ""}${word.from === "user" ? "나" : word.from} · 원문 보기 ›`), h("span", {}, text),
+    now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
+}
+/* New words take the place of the cards they are about: those are over without an answer. Before that the box says which, and the user can keep them.
+   Here as on the server: the task or question the words are plainly about, else all that waits when it is a single card or belongs to one task.
+   Where several things wait it is not plain, and nothing ends. The server ends only cards named here, and only those still waiting. */
+const keptCards = new Set(), firstShown = new Map(); // cards the user keeps; card -> when this page first showed it
+const FRESH_CARD = 1500; // ms: one that came up under the hands is not what the words are about
+let settling; // draws once more when such a card is no longer new: what the box says ends is just what is sent
+function noteCards(data) {
+  const id = data.chat.id, known = firstShown.has(id);
+  for (const c of data.cards || []) if (!firstShown.has(c.id)) firstShown.set(c.id, known ? Date.now() : 0);
+  firstShown.set(id, 0);
+}
+function aimedCards(data, about, selected) {
+  const cards = data.cards || [];
+  if (about) return cards.filter((c) => c.task === about.id);
+  if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
+  if (selected?.task) return cards.filter((c) => c.task === selected.task);
+  const talked = data.own.map((id) => data.tasks[id]).filter((t) => cardOver(t) || t.state === "open" && t.unresolved?.some((x) => x.status === "expired")).map((t) => t.id);
+  return new Set([...cards.map((c) => c.task || c.id), ...talked]).size === 1 ? cards : [];
+}
+const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
+function endsTag(aimed) {
+  if (!aimed.length) return null;
+  const going = aimed.filter((c) => !keptCards.has(c.id)), kept = !going.length, told = kept ? aimed : going; // one that was kept before does not end with the others
+  const first = `‘${told[0].title}’ ${told[0].kind === "review" && current.tasks[told[0].task]?.view === "failed" ? "요청" : CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
+  return h("div", { class: `tag ends ${kept ? "kept" : ""}`, role: "status" }, h("span", { id: "ends" }, kept ? `보내도 ${josa(what, "은", "는")} 그대로 기다려요` : `보내면 ${josa(what, "은", "는")} 답 없이 끝나요`),
+    h("button", { class: "link", type: "button", onmousedown: (e) => e.preventDefault(), onclick: (e) => { // pressed while writing, the box keeps the keyboard
+      const here = document.activeElement === e.currentTarget;
+      for (const c of told) kept ? keptCards.delete(c.id) : keptCards.add(c.id);
+      draw(true);
+      if (here) main.querySelector(".tag.ends button")?.focus({ preventScroll: true });
+    } }, kept ? "끝내기" : "그대로 두기"));
+}
+function chatScreen(data, route) {
+  const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)];
+  const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
+  const selected = replyingTo.get(c.id), staged = data.staged || [], coming = uploads.get(c.id) || [];
+  noteCards(data);
+  const age = (x) => Date.now() - firstShown.get(x.id), all = aimedCards(data, about, selected), aimed = all.filter((x) => age(x) >= FRESH_CARD), young = all.filter((x) => !aimed.includes(x));
+  clearTimeout(settling);
+  if (young.length) settling = setTimeout(() => { if (onScreen !== route.key) return; drawn = ""; if (pressed) later = true; else draw(); }, Math.max(...young.map((x) => FRESH_CARD - age(x))) + 20);
+  const say = async (text) => { // what goes along is what this screen shows waiting
+    if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
+    const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? staged.map((f) => f.id) : undefined,
+      cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id) });
+    talkingOf.delete(c.id);
+    if (replyingTo.get(c.id) === selected) replyingTo.delete(c.id);
+    return out;
+  };
+  const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
+    : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: false })), "small"))
+      : h("footer", { class: "foot" }, about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", "aria-label": "작업 표시 빼기", onclick: () => { talkingOf.delete(c.id); draw(true); } }, "×")),
+        selected && h("div", { class: "tag replying", role: "status" }, replyLink(c.id, selected),
+          h("button", { type: "button", "aria-label": "답장 취소", onclick: () => selectReply(c.id, null) }, "×")),
+        endsTag(aimed), tray(c, staged, coming),
+        writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, after: () => { shown = null; },
+          before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
+          empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
+  const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
+  const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
+    { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
+  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? rowMenu(c) : branchMenu(c)) }, "⋯")),
+    from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
+    strip(data),
+    stepsBox(data),
+    standingBox(data),
+    h("div", { class: "scroll" },
+      word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
+        [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
+      word && startCard(c, word, !none),
+      !none && bubbles(data, route.message), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+        unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
+}
+
+/* ---------- the steps of a branch: the assistant writes them, the user reads ---------- */
+
+const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료", "ok"], stopped: ["끝내지 못함", "bad"] };
+/** A step on a task says what that task is now, in more words than its badge: not taken yet, late, or closed without getting done. */
+function stepState(x, t) {
+  const now = x.task_now;
+  if (!now) return STEP[x.status];
+  if (now.state !== "open") return now.result === "cancelled" ? ["그만둠", ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
+  if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];
+  if (needsMe(t) || talks(t)) return phase(t);
+  if (t.view === "stalled") return [t.stalled, "bad"];
+  if (t.view === "sent") return ["아직 받지 않음", ""];
+  if (now.role === "reviewer" && t.view === "doing") return ["확인 대기", ""];
+  return phase(t);
+}
+function stepItem(x, data) {
+  const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat);
+  return h("li", {}, h("span", { class: `badge ${kind}` }, word), " ", h("span", { class: "step-text" }, x.text),
+    x.evidence && h("p", { class: "dim" }, x.evidence),
+    x.task && h("p", { class: "dim" }, link(`작업 ‘${x.task_now.title}’`, taskHash(x.task)), there && ` 지금은 ‘${nameOf(there)}’ 대화의 작업이에요`));
+}
+/** One line on top of the conversation. Folded until the user wants the list; nothing in it changes anything. */
+function stepsBox(data) {
+  const s = data.steps;
+  if (!s) return null;
+  const key = `steps/${data.chat.id}`, { doing, remaining, done, awaits_user: awaits = 0 } = s.counts, now = s.steps.find((x) => x.status === "doing"),
+    talked = s.steps.filter((x) => x.awaits && data.tasks[x.task] && talks(data.tasks[x.task])).length; // told as on the step itself: nothing waits for the user while the assistant is to go on
+  const counts = [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`].filter(Boolean).join(" · ");
+  return h("details", { class: "steps", id: "steps", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
+    h("summary", {}, h("b", {}, "걸음"), h("span", { class: "steps-count" }, counts), now && h("span", { class: "steps-now" }, h("span", { class: "label" }, "지금"), " ", now.text)),
+    h("div", { class: "steps-list", role: "group", "aria-label": "걸음 목록", tabIndex: 0 },
+      s.steps.length > 0 && h("ol", {}, s.steps.map((x) => stepItem(x, data))),
+      h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 바꾸고 싶으면 대화로 말해 주세요."),
+      s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))));
+}
+
+/* ---------- one task ---------- */
+
+const MOVE = { "업무 범위": "맡은 범위를 기록했어요", "요청": "맡겼어요", "맡음": "맡았어요", "기록": "기록을 남겼어요", "다시 맡김": "다시 맡겼어요", "결정": "정했어요", "승계": "이어받았어요", "사용자에게 질문": "질문했어요", "사용자에게 알림": "알렸어요", "사용자의 답": "답했어요", "내 일로 바꿈": "내가 맡긴 작업으로 바꿨어요", "추적으로 표시": "추적으로 표시했어요", "일반 작업으로 표시": "일반 작업으로 표시했어요", "다시 엶": "수락한 뒤 다시 고쳐 달라고 했어요", "대화 옮김": "다른 대화로 옮겼어요", "거둠": "검수 요청을 거두고 이어서 하기로 했어요", "보고 예정": "끝나면 보고로 알리겠다고 했어요", "읽기 전용 보고 예정": "끝나면 보고로 알리겠다고 했어요", "보고 허용": "검수 없이 보고로 받기로 했어요", "보고 동의": "검수 없이 보고받기에 동의했어요", "보고 동의 취소": "검수 없이 받기 동의를 취소했어요", "보고 동의 요청": "검수 없이 보고해도 되는지 물었어요", "검수 다시 요청": "새 카드로 검수를 다시 요청했어요", "검수 조건": "검수 조건을 기록했어요", "지속 역할 전환": "지속 역할로 바꿨어요" };
+const END = { completed: "결과를 냈어요", not_completed: "끝내지 못했다고 했어요", accepted: "수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요" };
+
+/** The page of a task: its state and what is wanted, then what the assistant is up to, then the steps so far. Talk is in the conversation. */
+function taskScreen(t) {
+  const end = t.history.findLast((e) => e.action === "끝냄");
+  const open = t.decisions.filter((d) => WAITS.includes(d.status)), made = t.decisions.filter((d) => !WAITS.includes(d.status)), key = `talk/${t.id}`;
+  const questions = state.mine.filter((x) => x.kind === "question" && x.question.ref === t.id), held = ["review", "failed"].includes(t.view), late = t.view === "stalled", own = ownWork(t);
+  const top = [
+    todo(t) && h("p", { class: `todo ${needsMe(t) || asksMe(t) ? "mine" : ""}` }, (needsMe(t) || asksMe(t)) && h("b", {}, "내가 할 일"), h("span", {}, todo(t))),
+    aim(t) && h("p", { class: "aim whole" }, [...aimLine(t).childNodes]),
+    held && card(cardOver(t) || reviewRests(t) ? "rests" : "mine", resultBody(t, open), resultActions(t, open)),
+    !held && open.length > 0 && decisionSet(open),
+    unresolvedLine(t),
+    questions.map((x) => questionCard(x.question, null, x.chat && `say/${x.chat}`)),
+    t.state === "open" && !held && h("section", { class: `card ${late ? "stuck" : ""}` }, h("h3", {}, `${josa(t.worker, "이", "가")} 하고 있는 일`), late && h("p", { class: "why" }, next(t)),
+      (t.next_action || t.view === "sent") && h("p", { class: "said" }, t.view === "sent" ? "아직 받지 않았어요" : t.next_action), pace(t), late && h("div", { class: "buttons" }, stuckActions(t)),
+      own && !late && h("p", { class: "dim" }, `${josa(t.worker, "이", "가")} 스스로 등록한 작업이라, 끝나도 내 확인을 거치지 않아요.`)),
+    t.replacements?.length > 0 && button("다른 작업으로 대체하기", () => {
+      const list = t.replacements;
+      openDialog("어느 작업으로 대체할까요?", "선택한 작업으로 대체", [
+        h("p", {}, "이 결과를 수락하지 않고 검수를 끝내요. 선택한 작업의 담당과 차례는 그대로예요. 되돌릴 수 없어요."),
+        choices("이어 갈 작업", list.map((x) => x.id + " · " + x.title))],
+      () => {
+        const target = list.find((x) => x.id + " · " + x.title === chosen());
+        return api(`supersede/${t.id}`, { turn: t.turn, to: target.id, target_turn: target.turn });
+      }, () => toast("선택한 작업으로 대체했어요."), "그대로 두기");
+    }),
+    reviewTermsBox(t),
+    consentBox(t),
+    t.state !== "open" && card("", h("h3", {}, t.standing_id ? `지속 역할로 전환됨 (${t.standing_id})` : t.view === "cancelled" ? "그만둠" : "결과"), prose(t.summary, "said", "p"),
+      t.conclusion_changed && h("div", { class: "conclusion-diff" },
+        h("p", { class: "warn" }, "이전 결과와 결론이 달라졌어요."),
+        fold(`diff/${t.id}/${t.turn}`, "이전 결론과 비교", h("p", { class: "dim" }, "이전 결론"), prose(t.conclusion_changed.prior_summary, "said", "p"))),
+      scopeNote(end?.contract || t.contract),
+      t.result === "completed" && t.requester === "user" && !end?.contract?.attestation && h("p", { class: "dim" }, "비서가 확인하고 보고한 결과예요. 내가 수락한 것은 아니에요."),
+      end?.contract?.attestation && h("div", { class: "evidence" }, h("p", { class: "dim" }, attestedReport),
+        h("h3", {}, "근거"), h("ul", {}, end.evidence.map(evidenceItem))), againBox(t)),
+  ];
+  const rows = [...t.history].reverse().map((e) => {
+    const again = e.action === "다시 맡김" && e.actor === "user" && e.from === e.to;
+    const text = e.action === "검수 다시 요청" && e.actor === "user" ? "새 카드로 다시 검수하기로 했어요" : e.action === "응답 만료" ? `${e.request === "consent" ? "보고 동의 요청이" : "검수 요청이"} 답 없이 끝났어요` : e.action === "다시 엶" && e.actor !== "user" ? "사용자가 한 말에 따라 이어서 고치기로 했어요" : e.declined ? "검수로 받겠다고 했어요" : e.replacement ? "다른 작업으로 대체했어요" : e.reported ? "보고를 받은 뒤 다시 고쳐 달라고 했어요" : e.report_message ? "검수 없이 보고하고 끝냈어요" : e.action === "끝냄" ? END[e.outcome] : again ? "소식을 물었어요" : e.text?.startsWith(ASKED) ? "골라 달라고 했어요" : e.action === "사용자의 답" && e.actor !== "user" ? (e.corrects ? "전한 내 답을 고쳤어요" : "내 답을 전했어요") : MOVE[e.action] || e.action, who = ["내 일로 바꿈", "응답 만료"].includes(e.action) ? "" : e.actor === "user" ? "내가" : e.actor === "system" ? "자동으로" : josa(e.actor, "이", "가");
+    const said = e.action === "검수 다시 요청" && e.actor === "user" ? "" : e.action === "보고 동의" ? GRANTED[e.scope] : e.action === "대화 옮김" ? `${nameOf(chat(e.from)) || e.from} → ${nameOf(chat(e.to)) || e.to}` : again || (e.action === "끝냄" && e.outcome === "accepted") ? "" : e.text?.startsWith(ASKED) ? e.text.slice(ASKED.length) : e.text || e.reason || (e.action === "요청" ? "" : e.summary) || "";
+    const more = [e.check && `확인할 것: ${e.check.join(" / ")}`, e.accept_if && `수락 기준: ${e.accept_if}`, e.evidence?.length > 0 && `근거: ${e.evidence.join(", ")}`].filter(Boolean).map((x) => h("p", { class: "dim" }, x));
+    const long = e.contract || said.length > 90 || said.includes("\n") || more.length > 0;
+    return h("li", {}, h("time", {}, moment(e.at)), h("div", {}, who && (ownOf(e.actor) || brandOf(e.actor)) && avatar(e.actor), h("b", {}, `${who} ${text}`.trim()), e.next_check && h("span", { class: "dim" }, ` · ${moment(e.next_check)}까지`),
+      (e.replacement || e.replaces) && link(e.replacement ? "대체 작업 보기" : "이전 작업 보기", taskHash(e.replacement || e.replaces)),
+      long ? fold(`step/${t.id}/${e.at}/${e.action}`, "내용 보기", scopeNote(e.contract), said && h("p", {}, said), more) : said && h("p", {}, said)));
+  });
+  const steps = (list) => h("ol", { class: "history" }, list), some = rows.length > 7 ? 5 : rows.length;
+  const top0 = t.chat ? null : t.origin?.message; // the words the link at the top already leads to
+  const words = (m) => m.id !== top0 && (t.chat !== m.chat || m.id !== t.origin?.message) && link("원래 대화", chatHash(m.chat, m.id, t.id));
+  return [head(t.title, h("p", {}, badge(t), avatar(t.worker), h("span", {}, t.worker), talkHash(t) ? link("대화 보기", talkHash(t)) : h("span", {}, "· 연결된 대화 없음")), "#now", null, moreButton(t)),
+    h("div", { class: "scroll" }, h("div", { class: "page" }, h("div", { class: "group" }, top),
+      made.length > 0 && h("section", {}, h("h3", {}, "정한 것"), h("dl", {}, made.map((d) => [h("dt", {}, d.title), h("dd", {}, { made: d.choice, ended: "정하지 않고 끝남", withdrawn: `비서가 거둠 · ${d.why}`, replaced: `새 결정으로 바뀜 · ${d.why}` }[d.status])]))),
+      h("section", {}, h("h3", {}, "지나온 단계"), steps(rows.slice(0, some)), rows.length > some && fold(`history/${t.id}`, `이전 단계 ${rows.length - some}개`, steps(rows.slice(some)))),
+      fold(`asked/${t.id}`, t.requester === "user" && !t.adopted && !t.registered_by ? "처음 맡긴 말" : "맡긴 내용", h("div", { class: "group" },
+        t.above[0] && h("p", { class: "dim" }, "상위 작업: ", h("a", { class: "up", href: taskHash(t.above[0].id) }, t.above[0].title)),
+        t.registered_by && [h("p", { class: "dim" }, `${josa(t.registered_by, "이", "가")} 이 말을 보고 등록했어요`), t.asked.map((m) => h("div", {}, h("blockquote", {}, m.text), words(m))), h("p", { class: "dim" }, "비서가 정리한 내용")],
+        h("p", { class: "goal" }, t.goal), t.aim.length > 200 && [h("p", { class: "dim" }, "목표 전체"), h("p", { class: "goal" }, t.aim)], !t.registered_by && t.asked[0] && words(t.asked[0]))),
+      // it is not shown here which cards wait in the conversation these words will open, and so they end none
+      !t.chat && canTalk(t) && h("section", {}, h("h3", {}, "이 작업에 대해 말하기"),
+        writeForm({ key, placeholder: `${t.worker}에게 이 작업에 대해 말하기`, label: "보내기", to: `talk/${t.id}`, work: (text) => api(`talk/${t.id}`, { naming: 1, text, cards: [] }), after: (out) => { location.hash = chatHash(out.chat, null, t.id); } }))))];
+}
+
+/* ---------- dialogs ---------- */
+
+function openDialog(title, label, fields, work, after, stay = "", other = null) { // stay: what the safer way out is called, when that is the one to suggest; other: [label, what it does], a third way, and then that is
+  const go = h("button", { class: `btn ${stay || other ? "" : "primary"}`, type: "submit" }, label);
+  if (dialog.open) dialog.close();
+  dialog.className = "";
+  dialog.replaceChildren(h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    send(go, work, (out) => { dialog.close(); if (after) after(out); });
+  } }, h("h2", { id: "dialog-title" }, title), fields, h("div", { class: "buttons end" }, button(stay || "취소", () => dialog.close(), stay ? "primary" : ""), other && button(other[0], () => { dialog.close(); other[1](); }, "primary"), go)));
+  dialog.showModal();
+  dialog.querySelector("[data-focus]")?.focus();
+}
+const field = (label, control) => h("label", { class: "field" }, h("span", {}, label), control);
+const choices = (label, names, first) => h("fieldset", { class: "field" }, h("legend", {}, label), h("div", { class: "choices" }, names.map((n) =>
+  h("label", {}, h("input", { type: "radio", name: "who", value: n, required: true, checked: n === first }), h("span", {}, n)))));
+const chosen = () => dialog.querySelector("input[name=who]:checked").value;
+
+/** The text box of a dialog. What was written outlives closing it, each under its own key, until just that was sent. */
+const underWay = new Set(); // keys being sent: a dialog closed and opened again meanwhile must not send the same twice
+function draftBox(key, props) {
+  const box = h("textarea", { required: true, "data-focus": true, ...props, oninput: () => drafts.set(key, box.value) });
+  box.value = drafts.get(key) || "";
+  return box;
+}
+async function sendDraft(key, text, work) {
+  if (underWay.has(key)) throw Object.assign(new Error("앞서 보낸 것을 아직 보내고 있어요. 잠시만 기다려 주세요."), { told: true });
+  underWay.add(key);
+  try {
+    const out = await work(text);
+    if (drafts.get(key) === text) drafts.delete(key);
+    return out;
+  } finally {
+    underWay.delete(key);
+  }
+}
+
+/* ---------- how each assistant looks ---------- */
+
+const SIDE = 96, HUES = [["파랑", "#1f6fd6"], ["초록", "#1b7f4b"], ["주황", "#c4633f"], ["보라", "#7c4dbd"], ["분홍", "#c0396b"], ["청록", "#0f7c8c"], ["갈색", "#8a5a2b"], ["회색", "#6b6b66"]];
+const told = (message) => Object.assign(new Error(message), { told: true });
+/** The middle square of the chosen file, drawn anew at the one size the server takes. Only the pixels go on: no name, place or camera. */
+async function redrawn(file) {
+  if (!["image/png", "image/jpeg"].includes(file.type)) throw told("PNG나 JPEG 그림만 쓸 수 있어요.");
+  if (file.size > 10 * 1024 * 1024) throw told("10MB보다 작은 그림을 골라 주세요.");
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => { throw told("그림을 읽지 못했어요. 다른 파일을 골라 주세요."); });
+  const canvas = h("canvas", { width: SIDE, height: SIDE }), pen = canvas.getContext("2d"), side = Math.min(bitmap.width, bitmap.height);
+  pen.imageSmoothingQuality = "high";
+  pen.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, SIDE, SIDE);
+  bitmap.close();
+  return canvas;
+}
+
+async function looksDialog() {
+  let rows;
+  try { rows = (await api("looks")).looks; } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  if (dialog.open) dialog.close();
+  dialog.className = "";
+  const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
+    row.look ? ownFace(row.look, row.who.slice(0, 1).toUpperCase(), `own tone-${turnOf(row.who)}`) : avatar(row.who),
+    h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, "비서 모양"),
+    h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 로그인한 나에게만 보여요." : NOBODY), rows.map(line), button("닫기", () => dialog.close())));
+  dialog.showModal();
+}
+
+function lookDialog(row) {
+  const initial = row.who.slice(0, 1).toUpperCase(), had = row.look;
+  let color = had?.color || "", chosen, picks = 0, reading = null; // chosen: a canvas, or null to take the picture away, or undefined to leave it
+  const preview = h("canvas", { class: "look-preview", width: SIDE, height: SIDE, role: "img", "aria-label": `${row.who} 미리 보기` });
+  const wrong = h("p", { class: "warn", role: "alert" });
+  const saved = had?.picture ? h("img", { onload: () => paint() }) : null;
+  if (saved) saved.src = had.picture;
+  const paint = () => {
+    const pen = preview.getContext("2d"), image = chosen === undefined ? (saved?.complete && saved.naturalWidth ? saved : null) : chosen;
+    preview.style.borderColor = color; // the ring; with a picture it is all that shows of the colour
+    preview.style.borderWidth = color ? "2px" : "";
+    pen.fillStyle = image ? "#fff" : color || "#e3dfd5";
+    pen.fillRect(0, 0, SIDE, SIDE);
+    if (image) pen.drawImage(image, 0, 0, SIDE, SIDE);
+    else {
+      const n = [1, 3, 5].map((i) => parseInt((color || "#e3dfd5").slice(i, i + 2), 16));
+      pen.fillStyle = n[0] * 0.299 + n[1] * 0.587 + n[2] * 0.114 > 140 ? "#000" : "#fff"; // only the preview; the server says which for the screens
+      pen.font = "700 48px system-ui, sans-serif";
+      pen.textAlign = "center";
+      pen.textBaseline = "middle";
+      pen.fillText(initial, SIDE / 2, SIDE / 2 + 3);
+    }
+  };
+  const read = async (pick) => {
+    try {
+      const canvas = await redrawn(file.files[0]);
+      if (pick === picks) chosen = canvas;
+    } catch (err) {
+      if (pick === picks) { wrong.textContent = err.message; file.value = ""; }
+    }
+    paint();
+  };
+  const file = h("input", { class: "look-file", type: "file", accept: "image/png,image/jpeg", onchange: () => {
+    wrong.textContent = "";
+    if (file.files[0]) reading = read(++picks);
+  } });
+  const custom = h("input", { type: "color", value: color || "#1f6fd6", "aria-label": "직접 고른 색", oninput: () => { color = own.value = custom.value; own.checked = true; paint(); } });
+  const swatch = (label, value, checked) => {
+    const input = h("input", { type: "radio", name: "color", value, checked, onchange: () => { color = input.value; paint(); } });
+    const swatchSample = h("span", { class: "swatchSample" });
+    if (value) swatchSample.style.setProperty("--fill", value);
+    return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input];
+  };
+  const preset = HUES.some(([, value]) => value === color);
+  const [ownLabel, own] = swatch("직접", custom.value, Boolean(color) && !preset);
+  const drop = button("그림 빼기", () => { picks += 1; chosen = null; file.value = ""; wrong.textContent = ""; paint(); });
+  const reset = (had || row.old) && button("기본 모양으로 되돌리기", (e) => send(e.currentTarget, () => api("looks", { who: row.who, reset: true }),
+    () => { dialog.close(); toast(`${row.who}의 모양을 기본으로 되돌렸어요.`); }), "reset");
+  if (!row.registration) {
+    const reason = row.dual ? "토큰과 OAuth가 모두 유효해요. 한 가지 등록만 유효할 때 모양을 정할 수 있어요." : "지금 연결돼 있지 않아요.";
+    if (!row.old) return openDialog(row.who, "닫기", [h("p", {}, reason)], async () => {});
+    openDialog(row.who, "저장한 모양 지우기", [h("p", {}, reason + " 저장해 둔 그림과 색은 어디에도 쓰이지 않아요. 지우면 되돌릴 수 없어요.")],
+      () => api("looks", { who: row.who, reset: true }), () => toast("저장한 모양을 지웠어요."));
+    return;
+  }
+  openDialog(`${row.who}의 모양`, "저장", [
+    row.old && h("p", { class: "dim" }, "이전 등록에서 정한 모양은 쓰지 않아요. 저장하면 새 모양으로 바뀌어요."),
+    h("div", { class: "look-row" }, preview, had?.picture && drop),
+    field("그림 (PNG·JPEG, 가운데를 정사각형으로 잘라요)", file),
+    h("fieldset", { class: "field" }, h("legend", {}, "테마색"),
+      h("div", { class: "swatches" }, swatch("기본", "", !color)[0], HUES.map(([label, value]) => swatch(label, value, value === color)[0]), ownLabel, custom)),
+    wrong, reset,
+  ], async () => {
+    await reading; // saved while the picture was still being read: it goes along
+    const body = { who: row.who, registration: row.registration, color: color || null };
+    if (chosen !== undefined) body.picture = chosen && chosen.toDataURL("image/png").split(",")[1];
+    wrong.textContent = "";
+    return api("looks", body).catch((err) => { wrong.textContent = err.told ? err.message : "연결하지 못했어요."; throw err; });
+  }, () => toast(`${row.who}의 모양을 저장했어요.`));
+  paint();
+}
+
+function giveDialog() {
+  const text = draftBox("give", { rows: 4, placeholder: "예: 다음 주 발표 자료 초안을 만들어 줘" });
+  openDialog("맡기기", "맡기기", [choices("누구에게 맡길까요?", state.assistants, state.assistants.length === 1 ? state.assistants[0] : null), field("무엇을 맡길까요?", text)],
+    () => sendDraft("give", text.value, (words) => api("give", { who: chosen(), text: words })), (out) => { location.hash = chatHash(out.chat); });
+}
+function moveDialog(t, others) {
+  openDialog("다른 비서에게 맡기기", "맡기기", [h("p", {}, `‘${t.title}’의 목적, 기록, 결정이 넘어가요. ${t.goes_along ? "이 갈래에는 이 작업 이야기만 있어서 대화도 함께 넘어가요." : "지금까지 나눈 대화는 넘어가지 않고 여기 남아요."}`), choices("누구에게 맡길까요?", others, others.length === 1 ? others[0] : null)],
+    () => { const to = chosen(); return settle(t, "move", { to }).then(() => to); }, (to) => toast(`${to}에게 맡겼어요.`));
+}
+/** What was refused is no longer so: the dialog goes, and the screen shows what happened meanwhile. */
+const settle = (t, action, more) => act(t, action, more).catch((err) => { if (err.told) dialog.close(); throw err; });
+const NEVER = () => h("p", { class: "wanted choose" }, "되돌릴 수 없어요.");
+let accepting = false;
+/** At once, since it can be sent back later. The next result may move under the finger, so a second tap right after is not taken for it. */
+async function accept(button, t) {
+  if (accepting) return;
+  accepting = true;
+  await send(button, () => act(t, "accept", { despite: t.review_talk || [], card: t.review_card || "" }), () => toast("수락했어요. 작업이 완료됐어요.", ["고칠 것이 있어요", () => fixAccepted(t)]));
+  setTimeout(() => { accepting = false; }, 600);
+}
+function fixAccepted(t) {
+  const key = `again/${t.id}`, find = () => main.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  opened.add(key);
+  if (route().key === taskHash(t.id).slice(1)) draw(true);
+  else location.hash = taskHash(t.id);
+  let left = 40;
+  const wait = setInterval(() => { if (find() || !--left) { clearInterval(wait); find()?.focus(); } }, 50);
+}
+function finishDialog(t) {
+  openDialog("완료로 표시할까요?", "완료로 표시", [h("p", {}, `비서가 끝냈다고 알리지 않은 ‘${t.title}’ 작업을 완료로 옮겨요. 기록은 남고, 나중에 다시 고쳐 달라고 할 수 있어요.`)], () => settle(t, "finish"), () => toast("완료로 표시했어요."), "그대로 두기");
+}
+function stopDialog(t) {
+  openDialog("작업을 그만둘까요?", "그만두기", [h("p", {}, `‘${t.title}’ 작업을 여기서 끝내요. ${t.holder === "user" ? "" : "비서에게도 그만해도 된다고 알려요. "}지금까지의 기록은 남아요.`), NEVER()], () => settle(t, "stop"), () => toast("작업을 그만뒀어요. 기록은 남아 있어요."), "그대로 두기");
+}
+/** The user takes over what assistants put down for themselves. The turns are those on the screen, so a changed one is left alone. */
+function adoptDialog(tasks, chosenAlready = false) {
+  const boxes = tasks.map((t) => h("input", { type: "checkbox", value: t.id, checked: chosenAlready }));
+  const all = h("input", { type: "checkbox", onchange: () => boxes.forEach((b) => { b.checked = all.checked; }) });
+  openDialog("내가 맡긴 작업으로 바꾸기", "바꾸기", [
+    h("p", {}, "바꾸면 결과를 내가 확인하고 수락해야 끝나요. 기록, 담당, 확인 시각은 그대로예요."),
+    h("div", { class: "picks" }, tasks.length > 1 && h("label", { class: "pick all" }, all, h("span", {}, "모두 고르기")),
+      tasks.map((t, i) => h("label", { class: "pick" }, boxes[i], h("span", {}, h("b", {}, t.title), h("small", {}, `${t.worker}${t.next_check ? ` · ${moment(t.next_check)} 확인` : ""}`)))))],
+  () => {
+    const picked = tasks.filter((t, i) => boxes[i].checked).map((t) => ({ id: t.id, turn: t.turn }));
+    if (!picked.length) throw Object.assign(new Error("바꿀 일을 골라 주세요."), { told: true });
+    return api("adopt", { tasks: picked });
+  }, (out) => toast(out.left.length ? `${out.adopted.length}개를 바꿨어요. ${out.left.length}개는 그 사이 바뀌어 그대로 뒀어요.` : `${out.adopted.length}개를 내가 맡긴 작업으로 바꿨어요.`));
+}
+/** The user makes a branch from a message, which stays where it is; nothing has to be said yet. */
+function branchDialog(who, m) {
+  const title = h("input", { maxLength: 60, placeholder: "비우면 자동으로 붙어요", "data-focus": true });
+  return openDialog("갈래로 이어가기", "갈래 만들기", [h("blockquote", { class: "from" }, m.text), h("p", { class: "dim" }, "이 말부터 따로 이어 가는 대화예요. 원래 대화는 그대로 있고 언제든 돌아갈 수 있어요."), field("이름", title)],
+    () => api("chats", { naming: 1, who, message: m.id, title: title.value }), (out) => { location.hash = chatHash(out.id); });
+}
+function branchMenu(c) {
+  const title = h("input", { required: true, maxLength: 60, value: c.title });
+  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), leadButtons(c), guideButton(c), orderButtons(c, "head"), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
+    movable(c) && button("다른 대화 아래로 옮기기", () => graftDialog(c)), movable(c) && c.back && button("옮기기 전 자리로 되돌리기", () => { dialog.close(); moveBack(c.id, c.move); }), movesFold(c, current?.chat?.id === c.id && current.moves)],
+    () => api(`chats/${c.id}`, { title: title.value }));
+}
+/** Which guide goes along with this conversation by now, and the way to it. */
+function guideButton(c) {
+  const p = state.projects.find((x) => x.id === chat(c.id)?.guided);
+  return p && h("button", { class: "lead", type: "button", onclick: () => projectDialog(p.who, p, true) }, h("b", {}, "프로젝트 지침 보기"), h("small", {}, `‘${p.name}’의 지침이 이 갈래에 함께 적용돼요.`));
+}
+const movable = (c) => !c.base && !c.archived && state.assistants.includes(c.who);
+/** What was started from a project and put away since: to look at. It stays put away. */
+const pastOf = (p) => p.past.length > 0 && fold(`past-of/${p.id}`, `지난 갈래 ${p.past.length}`, p.past.map(chat).filter(Boolean).map((c) => h("a", { class: "more", href: chatHash(c.id), onclick: () => dialog.close() }, `${c.title} · ${day(new Date(c.moved_at))} (보관됨) ›`)));
+const GUIDE = "프로젝트 지침";
+/** Names the user keeps to start from. Each leads to its branch that is in use, or to an empty one. */
+function projectsDialog(who) {
+  const own = state.projects.filter((p) => p.who === who);
+  dialog.className = "";
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, `${who}의 프로젝트`),
+    h("p", { class: "dim" }, own.length ? "누르면 열린 갈래로 가거나, 빈 갈래로 시작해요." : "이름만 미리 등록해 두세요. 필요할 때 누르면 그 이름의 빈 갈래로 시작해요."),
+    own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
+      h("small", {}, p.open.length ? "열린 갈래로 가기" : sprouts[p.id] ? "쓰던 글 이어 쓰기" : "빈 갈래로 시작", p.guide && " · 지침 있음")),
+    h("button", { type: "button", class: "edit", "aria-label": `‘${p.name}’ 프로젝트 고치기`, onclick: () => projectDialog(who, p) }, "고치기"), pastOf(p))),
+    button("+ 프로젝트 등록", () => projectDialog(who)), button("닫기", () => dialog.close())));
+  if (!dialog.open) dialog.showModal();
+}
+/** The name, and what its assistant should keep in mind, if anything. Branches that were started from it keep their own name; the guide goes for them as it is now. */
+function projectDialog(who, p = null, stays = false) { // stays: it was opened from a conversation, and leads back there
+  const name = h("input", { required: true, maxLength: 60, value: p?.name || "", placeholder: "예: 이사 준비", "data-focus": true });
+  const guide = h("textarea", { rows: 5, maxLength: 1000, value: p?.guide || "", placeholder: "예: 이사 날짜는 3월 14일. 비용은 표로 정리해 줘.", "aria-describedby": "guide-note" });
+  const changed = () => guide.value.trim() !== (p?.guide || "");
+  const back = () => refresh(true).then(() => { if (!dialog.open && !stays) projectsDialog(who); });
+  openDialog(p ? "프로젝트 고치기" : "프로젝트 등록", p ? "저장" : "등록", [field("이름", name),
+    h("p", { class: "dim" }, p ? "이미 시작한 갈래의 이름은 그대로예요." : `이름만 있으면 돼요. 목록에서 골라 첫 메시지를 보내면 ${who} 바로 아래에 갈래가 생겨요.`),
+    field(`${GUIDE} (선택)`, guide), h("p", { class: "dim", id: "guide-note" }, `이 프로젝트에서 시작한 갈래와 지금 그 아래에 있는 갈래에서 ${who}에게 함께 전해요. 고치거나 지우면 다음에 읽을 때부터 반영되고, 대화에는 보이지 않아요.`),
+    p && button("목록에서 빼기", (e) => send(e.currentTarget, () => api(`projects/${p.id}`, { gone: true }), () => { dialog.close(); toast(`‘${p.name}’ 프로젝트를 목록에서 뺐어요. 갈래는 그대로 있어요.`, ["되돌리기", () => send({}, () => api(`projects/${p.id}`, { gone: false }), () => toast("프로젝트를 다시 넣었어요."))]); }))],
+  () => api(p ? `projects/${p.id}` : "projects", { who, name: name.value, ...(changed() && { guide: guide.value, ...(p && { guide_was: p.guide }) }) }), back);
+}
+/** The open conversations of an assistant to pick one from, as they stand in the list. at: where it is now; skip: a branch that is left out with all below it. */
+function places(who, at, label, skip = null) {
+  const root = state.chats.find((x) => x.who === who && x.base), rows = [];
+  const walk = (x, depth, path) => {
+    if (x.id === skip) return;
+    if (!x.archived) rows.push({ x, depth, path });
+    below(x).forEach((y) => walk(y, depth + !x.archived, x.base ? path : [...path, x.title]));
+  };
+  walk(root, 0, []);
+  const lines = rows.map(({ x, depth, path }) => h("label", { class: `pick in-${Math.min(depth, 6)}` }, h("input", { type: "radio", name: "to", value: x.id, required: true, disabled: x.id === at }),
+    h("span", {}, h("b", {}, nameOf(x)), x.id === at ? h("small", {}, "지금 있는 자리") : path.length > 0 && h("small", {}, path.join(" › ")))));
+  const none = h("p", { class: "dim", hidden: true }, "그런 이름의 대화가 없어요.");
+  const find = h("input", { placeholder: "이름으로 찾기", "aria-label": "옮길 곳을 이름으로 찾기", oninput: () => {
+    const word = find.value.trim().toLowerCase();
+    rows.forEach(({ x }, i) => { lines[i].hidden = !nameOf(x).toLowerCase().includes(word) && !lines[i].querySelector("input").checked; });
+    none.hidden = lines.some((l) => !l.hidden);
+  } });
+  const some = rows.some(({ x }) => x.id !== at);
+  return { some, list: some ? [rows.length > 8 && find, h("div", { class: "picks tree", role: "radiogroup", "aria-label": label }, lines, none)] : h("p", {}, "옮길 수 있는 다른 대화가 아직 없어요."),
+    picked: () => dialog.querySelector("input[name=to]:checked").value };
+}
+/** The user picks the conversation a branch goes under. Never itself, what is below it, what is put away or another assistant's. */
+function graftDialog(c) {
+  const inside = (id) => below({ id }).reduce((n, x) => n + !x.archived + inside(x.id), 0), n = inside(c.id), up = chat(c.parent), to = places(c.who, up.id, "어느 대화 아래로 옮길까요?", c.id);
+  openDialog(`‘${c.title}’ 옮기기`, "여기로 옮기기", [
+    h("p", { class: "dim" }, `고른 대화에 옮겼다는 표시가 남고, 이 갈래는 그 표시에 붙어요. 대화와 작업${n ? `, 하위 갈래 ${n}개` : ""}는 그대로 함께 가요. 처음 갈라진 말도 계속 볼 수 있어요.`), to.list],
+  () => api(`move/${c.id}`, { to: to.picked(), from: up.id, seen: c.move }),
+  (out) => (out.changed ? toast(`‘${nameOf(chat(out.parent))}’ 아래로 옮겼어요.`, ["되돌리기", () => moveBack(c.id, out.move)]) : toast("이미 그 자리에 있어요.")));
+  if (!to.some) dialog.querySelector("[type=submit]").hidden = true;
+}
+/** The user picks the conversation a task belongs to from now on. */
+const shiftable = (t) => t.state === "open" && t.chat && t.holder === t.worker && state.assistants.includes(t.worker) && state.chats.some((c) => c.who === t.worker && c.id !== t.chat && !c.archived);
+function shiftDialog(t) {
+  const to = places(t.worker, t.chat, "어느 대화로 옮길까요?"), put = (body) => api(`place/${t.id}`, body);
+  openDialog(`‘${t.title}’ 작업 옮기기`, "여기로 옮기기", [
+    h("p", { class: "dim" }, "앞으로의 소식과 질문, 결정, 결과가 고른 대화에 보여요. 지금까지 나눈 말과 지난 결정, 결과는 원래 대화에 그대로 있고, 두 대화에 옮겼다는 표시가 남아요."), to.list],
+  () => put({ to: to.picked(), from: t.chat, turn: t.turn, seen: t.chat_move }),
+  (out) => (out.changed ? toast(`작업을 ‘${nameOf(chat(out.chat))}’ 대화로 옮겼어요.`, ["되돌리기", () => send({}, () => put({ to: t.chat, from: out.chat, turn: out.turn, seen: out.chat_move }), () => toast("작업을 원래 대화로 되돌렸어요."))]) : toast("이미 그 대화에 있어요.")));
+}
+/** Only the move that was seen: one made since, here or elsewhere, stays. */
+async function moveBack(id, seen) {
+  await send({}, () => api(`unmove/${id}`, { seen }), (out) => toast(`‘${nameOf(chat(out.parent))}’ 아래로 되돌렸어요.`));
+}
+/** Every place a branch was in, the newest first. */
+const movesFold = (c, moves) => moves?.length > 0 && h("details", { class: "fold" }, h("summary", {}, `옮긴 기록 ${moves.length}`), h("ul", { class: "moves" }, [...moves].reverse().map((m) =>
+  h("li", {}, h("time", {}, moment(m.at)), h("span", {}, `${nameOf(chat(m.from))} → ${nameOf(chat(m.to))}${m.by ? " · 비서가 옮김" : ""}${m.back ? " (되돌림)" : m.undone ? " (되돌린 이동)" : ""}`)))));
+/** Putting a branch away stops nothing and answers nothing, so what still goes on in it or below it, or waits for an answer, is said first. */
+function archiveDialog(c, { left, data, chats }) {
+  const open = (id) => chats.filter((x) => x.parent === id).flatMap((x) => (x.archived ? open(x.id) : [x]));
+  const busy = own(data).busy.filter((t) => !t.quiet), below = open(c.id), questions = data.questions.filter((q) => !busy.some((t) => t.id === q.ref)), going = busy.length + questions.length > 0, warn = going || below.length > 0, ids = left.words || [], words = data.messages.filter((m) => ids.includes(m.id));
+  openDialog(ids.length ? "아직 답을 기다리는 말이 있어요" : warn ? "아직 움직이는 것이 있어요" : "이 갈래를 보관할까요?", ids.length ? "그대로 보관" : warn ? "그래도 보관" : "보관", [
+    ids.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${ids.length}`), h("ul", {}, words.slice(-3).map((m) => h("li", {}, h("span", { class: "said" }, m.text))))),
+    busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `끝나지 않은 작업 ${busy.length}`), h("ul", {}, busy.map((t) => h("li", {}, h("span", {}, t.title), badge(t))))),
+    questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${questions.length}`), h("ul", {}, questions.map((q) => h("li", {}, h("span", {}, q.about))))),
+    below.length > 0 && h("div", { class: "warning" }, h("b", {}, `열려 있는 하위 갈래 ${below.length}`), h("ul", {}, below.map((x) => h("li", {}, x.title)))),
+    ids.length > 0 && h("p", { class: "dim" }, "그대로 보관해도 이 말은 답을 기다리는 채로 남아요. 비서가 답하거나 물어보면 이 갈래가 다시 열려요."),
+    (warn || !ids.length) && h("p", { class: "dim" }, ids.length ? (going ? "작업은 멈추지 않고, 작업과 질문은 ‘지금’에 계속 보여요." : "하위 갈래는 그 자리에 그대로 있어요.") : warn ? "그래도 보관하면 작업은 멈추지 않고, 작업과 질문은 ‘지금’에 계속 보여요. 하위 갈래도 그 자리에 그대로 있어요." : "진행 중인 작업이나 하위 갈래가 없어요. 언제든 다시 열 수 있어요.")],
+  () => tryAway(c, { anyway: going, ...(ids.length ? { unanswered: ids, seen: left.upto } : {}) }).catch((err) => { if (err.told) dialog.close(); throw err; }), // answered meanwhile: to be read first
+  (out) => (out.done ? wentAway(c, out.done, byKeys(), ids.length) : archiveDialog(c, out)), warn && !ids.length ? "그대로 두기" : "", ids.length ? ["대화 보기", () => { location.hash = chatHash(c.id, ids[0]); }] : null);
+}
+
+/* ---------- words that were written but not sent ---------- */
+
+const UNSENT = "unsent";
+let unsent = [];
+try { unsent = JSON.parse(sessionStorage.getItem(UNSENT)) || []; } catch { /* nothing kept */ }
+function keepUnsent(items) {
+  unsent = items;
+  try { sessionStorage.setItem(UNSENT, JSON.stringify(items)); } catch { /* still on the screen */ }
+}
+/** What was in a text box that is no longer there, because the thing it was about moved on meanwhile. Nothing is sent unless the user says so. */
+function unsentBox() {
+  const drop = (item) => { keepUnsent(unsent.filter((x) => x !== item)); draw(true); };
+  return unsent.length > 0 && h("div", { class: "unsent" }, unsent.map((item) => h("section", {}, h("b", {}, "보내지 않은 글"), h("p", { class: "dim" }, item.why), h("p", { class: "words" }, item.text),
+    h("div", { class: "buttons" }, button("복사", (e) => navigator.clipboard.writeText(item.text).then(() => toast("복사했어요."), () => toast("복사하지 못했어요. 글을 길게 눌러 복사해 주세요.")), "small"),
+      item.to && button("대화에 메시지로 보내기", (e) => send(e.currentTarget, () => api(item.to, { text: item.text, cards: [] }), () => { keepUnsent(unsent.filter((x) => x !== item)); toast("대화에 메시지로 보냈어요."); }), "small"),
+      button("지우기", () => drop(item), "small")))));
+}
+
+/* ---------- drawing ---------- */
+
+function route() {
+  const [screen, id, message, from] = location.hash.slice(1).split("/");
+  if (screen === "new" && /^[HP]-\d+$/.test(id)) return { screen, id, key: draftKey(id) };
+  return ["chat", "task"].includes(screen) && id ? { screen, id, message, from: /^T-\d+$/.test(from) ? from : null, key: `${screen}/${id}` } : { screen: screen === "chats" ? "chats" : "now", key: screen === "chats" ? "chats" : "now" };
+}
+
+let current = null; // the answer of the server the screen shows
+const firstRead = new Map(); // chat -> what had been read when it was opened, so the "new" line stays put
+const listScroll = new Map(), listFocus = new Map(); // in-memory scroll and focused control for #chats / #now
+const isList = (r) => r.screen === "chats" || r.screen === "now";
+const hasDetail = (r) => (r.screen === "chat" && current?.chat?.id === r.id) || (r.screen === "task" && current?.id === r.id);
+function saveListPlace() {
+  if (onScreen !== "chats" && onScreen !== "now") return;
+  const sc = main.querySelector(".scroll");
+  if (sc) listScroll.set(onScreen, sc.scrollTop);
+  const active = main.contains(document.activeElement) ? document.activeElement : null;
+  const sel = spotSelector(active);
+  if (sel) listFocus.set(onScreen, sel);
+  else listFocus.delete(onScreen);
+}
+function loadingScreen(r) {
+  const back = r.screen === "chat" ? (r.from ? taskHash(r.from) : cameFrom) : "#now";
+  return [h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), h("div", { class: "head-text" }, h("p", { class: "dim" }, "불러오는 중…"))),
+    h("div", { class: "scroll" }, h("div", { class: "calm", role: "status", "aria-live": "polite" }, h("p", {}, "불러오는 중…")))];
+}
+
+let sought = null; // the message a menu leads to, until it is on the screen
+let wrote = 0, known = 0; // what the user changed here, and how much of it was done before the state in the page was asked for
+let asking = 0, askedAt = 0; // requests under way, and when the last one began
+let newest = null; // the last one asked: one that was overtaken is done when that is, so what follows it never sees an old state
+const refresh = (force = false) => (newest = ask(force));
+async function ask(force) {
+  const mine = ++turn, r = route(), had = wrote;
+  asking += 1;
+  askedAt = Date.now();
+  try {
+    const [next, detail] = await Promise.all([api("state"), r.screen === "chat" ? api(`chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`) : r.screen === "task" ? api(`tasks/${r.id}`) : null]);
+    if (mine !== turn) return newest;
+    if (route().key !== r.key) return;
+    state = next;
+    known = had;
+    current = detail;
+    document.body.classList.remove("offline");
+    if (r.screen === "chat") {
+      if (shown !== r.key || !firstRead.has(r.id)) firstRead.set(r.id, detail.chat.read);
+      detail.read0 = firstRead.get(r.id);
+      const top = detail.messages.findLast((m) => m.from !== "user")?.id ?? 0;
+      if (top > detail.chat.read && document.visibilityState === "visible") {
+        api(`seen/${r.id}`, { upto: top }).catch(() => {});
+        const row = chat(r.id);
+        if (row) row.unread = 0;
+      }
+    }
+    draw(force);
+  } catch (err) {
+    if (mine !== turn) return newest;
+    if (route().key !== r.key) return;
+    document.body.classList.add("offline");
+    if (state && (shown === r.key || onScreen === r.key)) return;
+    if (state && isList(r)) { current = null; return draw(); } // what was there last, under the line that says so
+    shown = onScreen = null;
+    main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#now" }, "지금으로")));
+  } finally {
+    asking -= 1;
+  }
+}
+
+/** Someone may be about to answer in the conversation on the screen. After an hour without an answer it is no longer about seconds. */
+const waitingHere = () => route().screen === "chat" && shown === route().key && Boolean(current) && current.messages.some((m) => m.waiting && !m.late) && state.assistants.includes(current.chat.who);
+
+/* ---------- a box that is being written in ---------- */
+
+const PRESS = 5_000; // so long at most the screen waits for a pointer to come up
+const STUCK = 30_000; // so long without a sign, and a syllable counts as done: an end that never comes holds nothing up for good
+let composing = null; // { box, at }: the box a syllable is being put together in, and when that last went on
+let later = false; // the screen waits for that syllable
+let pressed = false, pressedAt = 0; // a pointer is down: what is under it must not be replaced before the click
+/** Only while that very box has the keyboard: one that was taken away, or lost it, may never say that it is done. */
+const composingIn = (box) => Boolean(box) && composing?.box === box && box.isConnected && document.activeElement === box && Date.now() - composing.at < STUCK;
+const calm = (box) => new Promise((go) => { const look = () => (composingIn(box) ? setTimeout(look, 100) : go()); look(); });
+/** What waited is drawn at once, after the last input of the syllable. */
+const resume = () => setTimeout(() => { if (later && !pressed && state && onScreen === route().key) draw(); }, 50);
+const ended = (e) => { if (composing?.box === e.target) { composing = null; resume(); } };
+addEventListener("compositionstart", (e) => { composing = { box: e.target, at: Date.now() }; }, true);
+for (const type of ["compositionupdate", "keydown"]) addEventListener(type, (e) => { if (composing?.box === e.target) composing.at = Date.now(); }, true);
+addEventListener("input", (e) => {
+  if (composing?.box !== e.target) return;
+  if (e.isComposing === false && e.inputType !== "insertCompositionText") ended(e); // plain typing: it ended without saying so
+  else composing.at = Date.now();
+}, true);
+for (const type of ["compositionend", "blur"]) addEventListener(type, ended, true);
+addEventListener("pointerdown", () => { pressed = true; pressedAt = Date.now(); }, true);
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => { // the click comes a little later, and with a finger it goes to what is there by then
+  const at = pressedAt;
+  setTimeout(() => { if (pressedAt === at) { pressed = false; resume(); } }, 50);
+}, true);
+
+/** An element gets the attributes of the one drawn for its place; the height a text box was given stays. */
+function dress(el, from) {
+  for (const { name } of [...el.attributes]) if (name !== "style" && !from.hasAttribute(name)) el.removeAttribute(name);
+  for (const { name, value } of from.attributes) if (name !== "style" && el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+/** The new screen is put around the box that has the keyboard, which is not taken out of the page even to be put back: the syllable being put together
+ * in it would fall apart, also where the keyboard says nothing about composing. Its form stays with it and takes over what the new one would do.
+ * false: the new screen has no such place for it, and main is as it was. */
+function putAround(box, parts) {
+  const to = h("div", {}, parts), twin = to.querySelector(`textarea[data-key="${CSS.escape(box.dataset.key)}"]`);
+  const way = (el, top) => { const all = []; for (; el && el !== top; el = el.parentElement) all.unshift(el); return all; };
+  const kept = way(box.form, main), made = twin ? way(twin.form, to) : [];
+  if (made.length !== kept.length || kept.some((el, i) => el.tagName !== made[i].tagName)) return false;
+  kept.forEach((el, i) => {
+    const all = [...made[i].parentNode.childNodes], at = all.indexOf(made[i]);
+    while (el.previousSibling) el.previousSibling.remove();
+    while (el.nextSibling) el.nextSibling.remove();
+    el.before(...all.slice(0, at));
+    el.after(...all.slice(at + 1));
+    dress(el, made[i]);
+  });
+  box.form.write = twin.form.write;
+  box.form.querySelector("[type=submit]").textContent = twin.form.querySelector("[type=submit]").textContent;
+  dress(box, twin);
+  if (!composingIn(box) && box.value !== twin.value) { box.value = twin.value; box.dispatchEvent(new Event("fit")); } // changed by the program: sent, carried, or taken up again
+  return true;
+}
+
+/* ---------- the screen ---------- */
+
+function draw(force = false) {
+  const r = route(), same = shown === r.key;
+  if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
+  document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
+  const waiting = state.mine.length + (state.consents || []).length + state.stalled.length, unread = state.chats.filter((c) => !c.archived).reduce((n, c) => n + c.unread, 0);
+  document.title = waiting ? `(${waiting}) 갈피` : "갈피";
+  for (const id of ["nav-now", "tab-now", "tab-chats"]) {
+    const n = id === "tab-chats" ? unread : waiting, mark = $(id).querySelector("span");
+    mark.textContent = n;
+    mark.hidden = !n;
+    $(id).toggleAttribute("aria-current", id === "tab-chats" ? ["chats", "chat", "new"].includes(r.screen) : ["now", "task"].includes(r.screen));
+  }
+  moveFolds();
+  const seat = r.screen === "new" ? r.key : r.id;
+  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
+    const box = $("chats"), sideAt = box.scrollTop;
+    const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .graft, .sprout), input")], at = spots().indexOf(on);
+    box.replaceChildren(...chatList(seat).filter(Boolean));
+    box.scrollTop = sideAt;
+    if (on) (sameIn(box, on) || (on.matches(".put, .row-more, .graft, .sprout") ? null : spots()[at]))?.focus({ preventScroll: true }); // never the button of another branch
+    listed = side;
+  }
+  drawTimes();
+  for (const item of away) if (chat(item.id) && !chat(item.id).archived && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
+  if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
+    dropped = null;
+    document.body.classList.remove("beside");
+    $("panel").hidden = true;
+    $("panel").replaceChildren();
+    main.replaceChildren(...loadingScreen(r));
+    later = false;
+    drawn = "";
+    shown = onScreen = null;
+    return;
+  }
+  const { now, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
+  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, current && { ...current, now: 0 }, now.slice(0, 16), unsent]);
+  const beside = r.screen === "chat" && panelShown(current);
+  if (!same || wide.matches) dropped = null;
+  if (same && !force && look === drawn) return;
+  const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart; // what is selected in a box stays with the box
+  if (same && !force && sought !== r.message && !inBox && String(getSelection())) return; // do not pull text away while it is selected
+  document.body.classList.toggle("beside", beside);
+  $("panel").hidden = !beside;
+  if (!same) $("panel").replaceChildren();
+  if (beside) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
+  else $("panel").replaceChildren();
+
+  const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0, end = scroll ? scroll.scrollHeight - scroll.clientHeight - at < 60 : true;
+  const top = scroll?.getBoundingClientRect().top, reading = same && !end && [...scroll.querySelectorAll("[data-message]")].find((m) => m.getBoundingClientRect().bottom > top), readAt = reading ? reading.getBoundingClientRect().top : 0;
+  const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
+  const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
+  const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
+    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"))] : nowScreen();
+  const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
+  const spots = () => [$("steps").querySelector(".steps-list"), ...$("steps").querySelectorAll(spot)], step = same && active?.closest("#steps") ? spots().indexOf(active) : -1, stepsAt = same ? $("steps")?.querySelector(".steps-list").scrollTop : 0;
+  const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
+  const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
+  const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
+  if (!stayed) {
+    if (composingIn(held)) { later = true; drawn = ""; return; } // no place for it in the new screen: that waits, the lists beside are drawn already
+    main.replaceChildren(...parts);
+  }
+  hangPictures();
+  later = false;
+  drawn = look;
+  if (moved.length) {
+    const there = new Map(wides());
+    for (const [key, left, on] of moved) {
+      const el = there.get(key);
+      if (el) el.scrollLeft = left;
+      if (on) el?.focus({ preventScroll: true });
+    }
+  }
+  if (same && active && !key && active.closest(".chats, .page")) sameIn(main, active)?.focus({ preventScroll: true });
+  if (low && $("drop")) $("drop").scrollTop = low;
+  if (nth >= 0) $("under")?.querySelectorAll(spot)[nth]?.focus({ preventScroll: true });
+  if (stepsAt && $("steps")) $("steps").querySelector(".steps-list").scrollTop = stepsAt;
+  if (step >= 0 && $("steps")) spots()[step]?.focus({ preventScroll: true });
+  const lost = boxes.filter((b) => !main.querySelector(`[data-key="${CSS.escape(b.dataset.key)}"]`));
+  for (const b of lost) drafts.delete(b.dataset.key);
+  if (lost.length) keepUnsent([...unsent, ...lost.map((b) => ({ text: b.value.trim(), why: refusals.get(b.dataset.key) || "쓰는 동안 상황이 바뀌어 보내지 않았습니다.", to: b.dataset.to || null }))]);
+  refusals.clear();
+  const kept = unsentBox();
+  if (kept) (main.querySelector(".scroll") || main.lastChild).before(kept);
+  const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message, target = (!same || led) && ((/^[DCR]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target") || main.querySelector(".new-line"));
+  if (led && target?.matches(".target")) { // read out where it leads, and go on from there by keyboard
+    sought = null;
+    if (!stayed) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
+  }
+  if (!stayed && target?.id) jump(r.message); // with the keyboard in a box, it stays there
+  else if (target) target.scrollIntoView({ block: "center" });
+  else if (r.screen === "chat" && (!same || (end && writing === null))) body.scrollTop = body.scrollHeight;
+  else if (same) {
+    body.scrollTop = at;
+    const there = reading && body.querySelector(`[data-message="${reading.dataset.message}"]`);
+    if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
+  }
+  else if ((r.screen === "chats" || r.screen === "now") && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  if (key) {
+    const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (box) {
+      if (box !== held || !stayed) { // the one that stayed has both still
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(caret, caret);
+      }
+      if (writing !== null && same) {
+        body.scrollTop += box.getBoundingClientRect().top - writing;
+        box.scrollIntoView({ block: "nearest" });
+      }
+    }
+  } else if (!same && (r.screen === "chats" || r.screen === "now") && (!document.activeElement || document.activeElement === document.body)) {
+    const sel = listFocus.get(r.key);
+    if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
+  }
+  shown = onScreen = r.key;
+}
+
+addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen a conversation was opened from
+  const from = new URL(e.oldURL).hash, r = route();
+  saveListPlace();
+  if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = from.startsWith("#chats") ? "#chats" : "#now";
+  if (sought !== r.message) sought = null;
+  picked = null;
+  if (state) {
+    if (r.screen === "new" && shown !== r.key) startNew(r.id);
+    else if (isList(r)) {
+      if (shown !== r.key && known === wrote) { // else what the user has just settled would stand there as still to do
+        current = null;
+        draw();
+      }
+    } else if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
+      current = null;
+      draw();
+    }
+  }
+  refresh();
+});
+for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
+document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && refresh());
+setInterval(() => { // an answer still on its way gets time to arrive: asking again would throw it away
+  if (document.visibilityState === "visible" && Date.now() - askedAt >= (asking ? 2 * EVERY : waitingHere() ? SOON : EVERY)) refresh();
+}, 500);
+$("looks-open").addEventListener("click", looksDialog);
+refresh();

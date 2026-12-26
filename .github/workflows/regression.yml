@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  regression:
-    name: regression
+  prototype:
+    name: prototype
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,3 +30,44 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -W error -m unittest discover -s tests -v
+
+  runtime:
+    name: runtime (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [core, http, recovery, browser-0, browser-1, browser-2, browser-3]
+    steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build pinned test image
+        run: docker build --tag galpi-ci --file .github/ci/Dockerfile runtime
+      - name: Run synthetic runtime shard without a network
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+          --tmpfs /tmp:rw,exec,size=2g --shm-size 1g
+          --volume "$GITHUB_WORKSPACE:/source:ro" --workdir /source --env CI=true
+          galpi-ci sh -c 'python scripts/check.py plan && python scripts/check.py "$1"' shard "$SHARD"
+
+  # The required status check. It runs even when a job above fails or is cancelled, so it cannot pass by being skipped.
+  regression:
+    name: regression
+    needs: [prototype, runtime]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every regression job to succeed
+        env:
+          PROTOTYPE: ${{ needs.prototype.result }}
+          RUNTIME: ${{ needs.runtime.result }}
+        run: |
+          echo "prototype=$PROTOTYPE runtime=$RUNTIME"
+          test "$PROTOTYPE" = success && test "$RUNTIME" = success

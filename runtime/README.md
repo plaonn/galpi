@@ -1,0 +1,70 @@
+# Galpi runtime
+
+This directory contains the web UI, HTTP MCP server, SQLite stores, file journal, backup tools and synthetic tests. Start with the [vision](../VISION.md). The [original stdio prototype](../README.md#original-stdio-prototype) is a separate experiment. Never point either program at the other's data directory.
+
+Use Python 3.13.14 in a dedicated environment. From the repository root, install `runtime/requirements.txt` for the service. The actual server entry point is `python runtime/server.py --data DIR serve --host-name HOST --require-card-order v1`. It listens on loopback. The browser needs an HTTPS origin and a secure cookie. The MCP endpoint is `/mcp`. Opening a data directory can initialize or upgrade it. For a local trial use the disposable fixtures in the checks below.
+
+## Configuration
+
+Keep all data outside the checkout. Both `admin.py` and `server.py` require an explicit `--data`. The record, consent and appearance stores retain their filenames (`handoff.sqlite3`, `oauth.sqlite3`, `looks.sqlite3`). Preserve the existing journal, key and independent checkpoint paths together. Never use a live data directory, mirror, login, external account or backup as a test fixture.
+
+| Setting | Purpose |
+| --- | --- |
+| `GALPI_PORT`, `GALPI_SERVER_NAME` | Defaults are `8000` and `galpi`. An explicit `--port` wins. |
+| `GALPI_CHATGPT_ORIGIN`, `GALPI_CLAUDE_ORIGIN` | Trusted HTTPS callback origins, without a path. Each dynamic registration route requires its own configured origin and matching callback path. |
+| `GALPI_MOBILE_CLIENT`, `GALPI_MOBILE_CALLBACK` | Exact preissued client label and full HTTPS redirect URL. The default label is `Mobile`. A missing URL disables this registration type. |
+| `GALPI_LOGIN_COOKIE` | Login proxy cookie prefix. Defaults to `__Host-galpi_login`. The browser session cookie is separate. |
+| `GALPI_MOBILE_DIAG_UNTIL` | Optional UTC expiry for short-lived, redacted diagnostics. Disabled by default. |
+| `GALPI_LARK_ALIAS`, `GALPI_SPRUCE_ALIAS` | Optional existing palette labels for the neutral and green palettes in `brands.json`. |
+| `GALPI_AGE_BIN`, `GALPI_BACKUP_HOST` | Optional path to age and explicit SSH alias for a pull. A remote pull also requires `--remote-dir`. |
+
+The server and administrative commands must agree on these settings. Supply any existing client label, exact approved callback, login cookie prefix, port and integration name externally before attempting compatibility testing. Never infer them from a request. OAuth remains optional. Its private mode-0600 configuration contains the base origin, loopback login check, owner, assistant list and optional preissued entries. Test origins such as `https://chatgpt.example` are inert placeholders.
+
+## Upgrading an existing installation
+
+The record, consent, appearance, journal and backup formats are unchanged. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
+
+- Pass `--data` to `admin.py` and `server.py`, and set `GALPI_PORT` if the previous port is not `8000`.
+- Set the ChatGPT and Claude origins, the preissued client label and callback, and the login cookie prefix to the values the existing registrations use. `oauth.json` must name the same preissued label. A changed cookie prefix or callback ends that sign-in path.
+- Set `GALPI_LARK_ALIAS` and `GALPI_SPRUCE_ALIAS` to the labels already stored in `brands.json`. Unknown labels show the default appearance.
+- Pass `--host` to `pull_backups.py` or set `GALPI_BACKUP_HOST`, including in scheduled jobs.
+- Point to age with `GALPI_AGE_BIN`. Diagnostics use `GALPI_MOBILE_DIAG_UNTIL`.
+
+Server installation files, proxy settings, service units and restore scripts are not part of this repository.
+
+## Verification
+
+Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.
+
+```sh
+python scripts/check.py focus
+python scripts/check.py plan
+```
+
+The first command exercises the actual server subprocess, MCP initialization and tool fingerprints, host rejection, identity, web access, review, attachment isolation, older SQLite shapes and disposable encrypted recovery. The second imports tests and counts unique test IDs without running them. Python tests get an isolated home, temporary files, synthetic settings and a loopback-only socket audit hook inherited by Python subprocesses. This hook does not isolate native programs. Use an offline container for the full matrix.
+
+## Linux CI matrix
+
+Pull requests run this matrix through [the workflow](../.github/workflows/regression.yml) and [its test image](../.github/ci/Dockerfile). The `regression` check passes only when every job does. The steps below describe the same setup for another runner.
+
+1. Pin the reviewed Git commit, runner image digest, Python 3.13.14, age 1.4.0, OpenSSL and Korean fonts. Use Linux x86-64. Install with `python -m pip install --only-binary=:all: --require-hashes -r runtime/requirements-linux.lock`. Set `PLAYWRIGHT_BROWSERS_PATH` to a dedicated absolute directory in the image, then run `python -m playwright install --with-deps chromium webkit` during the build. The pinned Playwright package selects the browser revisions.
+2. Run tests as an unprivileged user in disposable containers with only loopback networking, `CI=true`, no credentials or user state, a read-only source tree and writable temporary storage. Keep the same browser path. Run `python scripts/check.py plan` before fan-out.
+3. Run `python scripts/check.py JOB` once per row or listed shard. Bound concurrency on the runner. Fail on import errors, empty shards, skipped tests or test failures. Preserve the existing prototype job if already present.
+
+| Job | Coverage |
+| --- | --- |
+| `prototype` | Original `PYTHONPATH=src python -W error -m unittest discover -s tests -v` suite |
+| `core` | Store, conversations, ownership, contracts and review |
+| `http` | MCP, registration, OAuth, access control, attachments and web routes |
+| `recovery` | Journal, recovery and synthetic backup round trips |
+| `browser-0`, `browser-1`, `browser-2`, `browser-3` | Chromium and WebKit tests split by SHA-256 of the test ID, including browser cases in mixed modules |
+
+Checks that need earlier program versions or deployment files are not in this tree:
+
+- Running an earlier program against newer records, or an earlier page against the current server and the reverse. Reopening a populated copy with the current program is covered.
+- Upload size limits at the reverse proxy. The server's own limits are covered.
+- A packaged restore script. The restore command line, including refused keys that are never echoed, is covered.
+
+The matrix covers the tests in this tree. It does not certify reverse proxy configuration, installed service units, rollback against historical binaries, external identity providers or a live upgrade. Keep those checks separate. A matching tool fingerprint does not establish identical instructions or behavior.
+
+Regenerate the lock inside `runtime/` with `uv pip compile --python-version 3.13.14 --python-platform x86_64-unknown-linux-gnu --only-binary :all: --generate-hashes --no-header --no-annotate requirements-test.txt -o requirements-linux.lock`. Review the lock and MCP snapshots together.
