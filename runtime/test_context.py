@@ -238,8 +238,7 @@ class Context(ChatCase):
         self.msg("뒤의 말")
         for more in ({}, {"cursor": ids[2]}, {"message": ids[0]}):
             self.still(self.refused, "^이 대화는 elm의 대화입니다.$", self.c.context, "lark", child, **more)
-        read = self.c.read(child, me="lark")
-        self.assertEqual(("origin" in read, {"chain", "ancestors", "reply_to"} & set(read["started_from"])), (False, set()))
+        self.refused("내 대화가 아닙니다", self.c.read, child, me="lark")
         with closing(self.s._connect()) as db:  # given to another one, what the one before talked about stays behind
             db.execute("UPDATE chats SET who='lark',parent=? WHERE id=?", (int(self.home["lark"][2:]), int(child[2:])))
         self.refused("lark의 대화", self.c.context, "elm", child, ids[2])

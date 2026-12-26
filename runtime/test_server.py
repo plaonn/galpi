@@ -294,6 +294,54 @@ class Live(unittest.TestCase):
             self.assertEqual((refused.isError, "체인 " in refused.content[0].text and "체인에" not in refused.content[0].text), (True, False), (who, args))
         self.ok("elm", "reply", chat=h, messages=ids, result="noted")
 
+    def test_an_assistant_reads_only_its_own_conversations(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        home = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
+        base = home["elm"]
+        self.assertEqual(send("say/" + base, text="CANARY-BASE").status_code, 200)
+        branch = send("chats", who="elm", text="CANARY-BRANCH", title="원문 경계").json()["id"]
+        unread = lambda h: next(c for c in client.get("/api/state").json()["chats"] if c["id"] == h)
+        before = [unread(h) for h in (base, branch)]
+        refusals = set()
+        for h in (base, branch, "H-999999"):
+            for more in ({}, {"before": 999999}):
+                refused = self.call("lark", ("read_chat", {"chat": h} | more))[0]
+                self.assertTrue(refused.isError, h)
+                refusals.add(refused.content[0].text)
+        self.assertEqual(len(refusals), 1, refusals)  # none and not yours look the same
+        self.assertNotRegex(next(iter(refusals)), "CANARY|원문 경계|elm|H-")
+        self.assertEqual([unread(h) for h in (base, branch)], before)  # a refusal reads nothing
+        for h, words in ((base, "CANARY-BASE"), (branch, "CANARY-BRANCH")):
+            self.assertIn(words, [m["text"] for m in self.ok("elm", "read_chat", chat=h)["waiting"]])
+        self.assertFalse(self.call("lark", ("read_chat", {"chat": home["lark"]}))[0].isError)
+
+    def test_after_a_task_is_handed_over_each_reads_its_own_conversations(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        home = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
+        def taken(h, title):
+            self.assertEqual(send("say/" + h, text=title + " 해 줘").status_code, 200)
+            m = self.ok("elm", "read_chat", chat=h)["waiting"][-1]["id"]
+            return self.ok("elm", "reply", chat=h, messages=[m], result="taking", text="네", title=title,
+                           done_when=title, next_check="2099-01-01T09:00:00Z")["task"]["id"]
+        alone = self.ok("elm", "open_chat", title="함께 가는 갈래")["id"]
+        stays = self.ok("elm", "open_chat", title="남는 갈래")["id"]
+        self.assertEqual(send("say/" + stays, text="CANARY-STAYS").status_code, 200)
+        m = self.ok("elm", "read_chat", chat=stays)["waiting"][-1]["id"]
+        self.ok("elm", "reply", chat=stays, messages=[m], result="answered", text="네")
+        going, left = taken(alone, "따라갈 일"), taken(stays, "떠날 일")
+        for task in (going, left):
+            self.ok("elm", "reassign", task=task, to="lark", reason="담당 교체", summary=task + " 이어서 할 상황")
+            got = self.ok("lark", "get_record", ref=task)
+            self.assertEqual((got["worker"], got["summary"]), ("lark", task + " 이어서 할 상황"))
+        # A branch of nothing but the task goes with it; one with earlier words stays, and the task shows in the new worker's base conversation.
+        self.assertEqual([t["id"] for t in self.ok("lark", "read_chat", chat=alone)["tasks"]], [going])
+        self.assertIn(left, [t["id"] for t in self.ok("lark", "read_chat", chat=home["lark"])["tasks"]])
+        self.assertTrue(self.call("elm", ("read_chat", {"chat": alone}))[0].isError)
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": stays}))[0].isError)
+        self.assertFalse(self.call("elm", ("read_chat", {"chat": stays}))[0].isError)
+
     def test_sibling_order_http_guards_and_old_client(self):
         client = self.browser()
         a = self.ok("elm", "open_chat", title="정렬-가")["id"]
@@ -351,7 +399,7 @@ class Live(unittest.TestCase):
         read = self.ok("elm", "read_chat", chat=chat)
         m = read["waiting"][-1]["id"]
         self.assertEqual(read["archive"], {"ok": False, "blockers": [{"why": "답하지 않은 메시지", "messages": [m]}], "user_confirms": ["답하지 않은 메시지"]})
-        self.assertNotIn("archive", self.ok("lark", "read_chat", chat=chat))
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": chat}))[0].isError)
         self.assertNotIn(chat, [c["chat"] for c in self.ok("lark", "my_chats")["chats"]])
         self.ok("elm", "reply", chat=chat, messages=[m], text="보관할게요.", result="answered", nothing_left=True)
         listed = next(c for c in self.ok("elm", "my_chats")["chats"] if c["chat"] == chat)
@@ -594,7 +642,8 @@ class Live(unittest.TestCase):
         home = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
         send("say/" + home["elm"], text="등록과 읽음 시험")
         last = lambda: client.get("/api/chats/" + home["elm"]).json()["messages"][-1]
-        self.ok("elm", "inbox"), self.ok("lark", "read_chat", chat=home["elm"])
+        self.ok("elm", "inbox")
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": home["elm"]}))[0].isError)
         self.assertFalse(last()["read"])
         ident = self.ok("elm", "read_chat", chat=home["elm"])["waiting"][-1]["id"]
         self.assertTrue(last()["read"])
@@ -722,7 +771,8 @@ class Live(unittest.TestCase):
         self.assertEqual(client.get("/api/state").json()["projects"][0]["guide"], "표로 정리")  # left alone by what does not speak of it
         side = send("chats", who="elm", text="시작", project=p).json()["id"]
         read = lambda who: json.loads(self.call(who, ("read_chat", {"chat": side}))[0].content[0].text).get("project", {}).get("guide")
-        self.assertEqual((read("elm"), read("lark")), ("표로 정리", None))
+        self.assertEqual(read("elm"), "표로 정리")
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": side}))[0].isError)
         send("chats/" + side, archived=True, anyway=True, unanswered=[m["id"] for m in client.get("/api/chats/" + side).json()["messages"]])
         out = {"Origin": self.url, "Authorization": f"Bearer {TEST_TOKENS['elm']}"}
         self.assertEqual([httpx.post(f"{self.url}/api/{x}", json={"who": "elm", "name": "y"}, headers=out).status_code for x in ("projects", "projects/" + p)], [401] * 2)
