@@ -48,7 +48,7 @@ INSTRUCTIONS = """\
   일마다 대화가 따로 생기지 않습니다. 맡은 일의 알림, 질문, 결정, 결과는 그 일을 부탁받은 대화에 보이고, 한 대화에 일이 여러 개일 수 있습니다(read_chat의 tasks).
   사용자가 그 일을 다른 갈래에서 다루길 원하고 그 갈래가 부탁한 말에서 갈라졌으면, 새로 만들 때(create_task의 user_messages, reply의 taking) destination에 그 갈래의 H-번호를 적으세요. 작업 카드와 뒤의 질문·결정·결과는 그 갈래에만 생기고, 부탁한 말과 그 답은 원래 대화에 남습니다. 갈래를 새로 만들지 않으며 이미 만든 작업은 옮기지 않습니다.
   중간 진행은 add_note로만 남기세요. 작업 옆 기록에 보입니다. 갈래(기본 대화에서 나뉜 대화)는 사용자가 원할 때만 여세요.
-  갈래에서 여러 단계로 이어지는 일은 change_steps로 걸음 목록을 둘 수 있습니다(선택). 약속이나 작업이 아닙니다. read_chat에 steps가 있으면 진행에 맞춰 고치세요.
+  갈래 작업은 걸음 하나에 소속됩니다. read_steps로 읽고 change_steps로 실제 진행을 관리하세요. 같은 순번은 병렬, 다음 순번은 앞 순번이 끝나야 진행합니다. 걸음은 새 작업이나 실행 허가를 만들지 않습니다.
 
 소식을 보낼 대화는 다음 기준으로 고르세요.
 - 프로젝트별 결과·질문·장애는 해당 작업의 원래 대화에 남기세요. contact_user를 쓸 때는 내가 맡은 작업의 T-번호를 ref에 적으세요. chat을 따로 적어도 작업의 대화로 갑니다. 추적으로 표시한 작업의 notice만 사용자가 새 소식을 받기로 한 갈래를 chat에 명시할 수 있습니다.
@@ -104,12 +104,13 @@ INSTRUCTIONS = """\
 
 class StepChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    do: Literal["add", "edit", "status", "move", "link", "remove"]
+    do: Literal["add", "edit", "status", "move", "link", "own", "remove"]
     step: int | None = Field(None, description="read_steps에 나온 걸음 번호. add 말고는 필요합니다")
     text: str = Field("", description="add·edit: 걸음 한 줄(200자까지)")
-    status: Literal["todo", "doing", "done"] | None = None
+    status: Literal["todo", "doing", "done", "dropped"] | None = None
     evidence: str = Field("", description="doing·done: 실제로 시작하거나 끝낸 근거 한 줄")
-    task: str | None = Field(None, description="add·link: 내가 맡았거나 맡긴 작업의 T-번호. link에 빈 문자열이면 연결 해제")
+    task: str | None = Field(None, description="own: 같은 갈래에서 맡은 작업의 T-번호. add·link: 내가 맡았거나 맡긴 작업 참조. link에 빈 문자열이면 참조 해제")
+    sequence: int | None = Field(None, strict=True, ge=1, description="add·move: 같은 순번은 병렬, 다른 순번은 순차. after와 함께 쓸 수 없습니다")
     after: int | None = Field(None, description="add·move: 앞에 올 걸음 번호. 0은 맨 앞")
 
 
@@ -324,7 +325,8 @@ def build(store, hooks, chats):
     @mcp.tool(annotations=LOOKS)
     def read_steps(ctx: Context, chat: Annotated[str, Field(description="내 갈래의 H-번호")]) -> dict:
         """내 갈래의 걸음 목록 전체를 순서대로 읽습니다. exists가 false면 목록이 없습니다(change_steps에 version 0으로 만듭니다).
-        status는 todo, doing, done, stopped(연결한 작업이 끝내지 못하고 닫힘)입니다. task가 붙은 걸음의 상태는 그 작업의 지금 상태입니다.
+        owned_tasks는 소속 작업, task는 별도 참조입니다. automatic과 derived는 status를 직접 정하기 전까지 작업 상태를 보여 줍니다.
+        status는 todo, doing, done, dropped 또는 stopped(끝내지 못한 기존 참조)입니다. current_sequence가 지금 진행할 순번입니다.
         removed는 하지 않기로 해 뺀 걸음과 그 이유입니다. 읽기만 하며 '읽음'으로 표시하지 않습니다."""
         return chats.steps(me(ctx), chat)
 
@@ -335,13 +337,12 @@ def build(store, hooks, chats):
         reason: Annotated[str, Field(description="이번에 왜 바꾸는지 한 줄. 기록에 남습니다")],
         changes: Annotated[list[StepChange], Field(description="적은 순서대로 모두 반영하거나 하나도 반영하지 않습니다")],
     ) -> dict:
-        """내 갈래의 걸음 목록(선택)을 만들고 고칩니다: 무엇을 어떤 순서로 하고 어디까지 왔는지 사용자에게 보여 주는 평평한 목록입니다.
-        약속도 작업도 아닙니다. 나중에 할 일은 지금처럼 reply의 taking이나 create_task로 맡고, 걸음 때문에 작업을 만들지 마세요.
-        한두 번에 끝나는 일에는 만들지 마세요. 실제로 시작한 것만 doing, 실제로 끝낸 것만 done으로 하고 evidence에 그 근거를 적습니다.
-        하지 않기로 한 걸음은 done으로 하지 말고 remove로 빼세요(reason에 이유). 작업에 연결한 걸음은 상태를 따로 바꿀 수 없습니다.
-        do별 값: add(text, 필요하면 after·task·status·evidence), edit(step, text), status(step, status, evidence),
-        move(step, after), link(step, task. 빈 문자열이면 연결을 풉니다), remove(step). after는 앞에 올 걸음 번호이고 0이면 맨 앞, add에서 비우면 맨 끝입니다.
-        사용자는 읽기만 합니다. 방향은 대화로 알려 주므로 그 말에 맞춰 고치세요."""
+        """내 갈래에서 실제 진행을 관리합니다. 사용자에게는 읽기 전용입니다. 작업의 담당·차례·검수·종료는 바뀌지 않습니다.
+        add(text), edit(step,text), status(step,status), move(step,sequence 또는 after), remove(step). add에도 sequence 또는 after를 쓸 수 있습니다.
+        같은 sequence는 병렬, 작은 순번을 마치거나 포기한 뒤 다음 순번을 진행합니다. after는 앞에 올 걸음 번호(0은 맨 앞)입니다.
+        doing·done은 실제 시작·완료 근거를 evidence에 적고 포기는 dropped로 남기세요. 기본 대화 외에는 작업마다 자동 걸음이 생깁니다.
+        own(step,task)으로 같은 갈래 작업의 소속을 옮겨 묶습니다. 소속 작업은 remove 전에 옮기세요.
+        add의 task나 link(step,task)는 여러 걸음에서 가능한 참조입니다. 빈 문자열로 참조만 풉니다. 걸음 때문에 작업을 만들지 마세요."""
         return chats.change_steps(me(ctx), chat, version, reason, [one.model_dump() for one in changes])
 
     @mcp.tool(annotations=LOOKS)

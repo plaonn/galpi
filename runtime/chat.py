@@ -53,7 +53,7 @@ import contracts as ct
 import review as rv
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
-from steps import SCHEMA as STEPS, Steps
+from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
 from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
 
 REVIEW_TERM = rv.TERM
@@ -289,6 +289,7 @@ def prepare(db):
         db.execute("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat)")
         for fill in FILL:
             db.execute(fill)
+        prepare_homes(db)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
@@ -492,23 +493,28 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         with closing(store._connect()) as db:
             prepare(db)
             rv.initialize(db, int(store.clock()))
+        store.on_reassign = self._follow
 
     def _run(self, work, told=None):
         def ready(db, now):
-            for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
-                db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
-            self._follow(db)
+            self._follow(db, now)
             return work(db, now)
         return self.s._run(ready, told)
 
-    def _follow(self, db):
+    def _set_chat(self, db, task, chat):
+        db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat, task))
+        place_task(db, task, int(self.s.clock()))
+
+    def _follow(self, db, now):
         """A task given to another assistant leaves its conversation behind and belongs to the base one of its new worker."""
+        for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
+            db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
         for t in db.execute("SELECT t.*,c.who FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker").fetchall():
             base = db.execute("SELECT id FROM chats WHERE base AND who=?", (t["worker"],)).fetchone()
             if base and self._goes(db, t):
                 db.execute("UPDATE chats SET who=?,parent=? WHERE id=?", (t["worker"], base["id"], t["chat"]))
             else:
-                db.execute("UPDATE tasks SET chat=? WHERE id=?", (base and base["id"], t["id"]))
+                self._set_chat(db, t["id"], base and base["id"])
 
     def _goes(self, db, t):
         """The one case in which a conversation goes along: a branch of nothing but this task, with nothing said in it before and nothing below it.
@@ -651,7 +657,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         c = db.execute("SELECT c.* FROM tasks t JOIN chats c ON c.id=t.chat WHERE t.id=?", (t["id"],)).fetchone()
         if not c:
             c = chat or self._base(db, t["worker"])
-            db.execute("UPDATE tasks SET chat=? WHERE id=?", (c["id"], t["id"]))
+            self._set_chat(db, t["id"], c["id"])
         return c
 
     def _in(self, db, chat):
@@ -772,7 +778,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _user_task(self, db, now, chat, title, goal, done_when=PLAIN, parent=None, auto=3, typed=False, explicit=False):
         """Review stays on by default, including after any further turn. It belongs where it was asked for."""
         ident = self.s._new_task(db, now, USER, title, goal, done_when, USER, self.s._member(chat["who"]), True, parent)
-        db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat["id"], ident))
+        self._set_chat(db, ident, chat["id"])
         self._name(db, chat["id"], title, auto, excerpt=typed, explicit=explicit)
         return ident
 
@@ -1472,7 +1478,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     return {"created": False, "reason": "이 말로 이미 같은 이름의 작업을 만들었습니다.", "task": self.s._brief(done, now)} | at(done)
             ident = self.s._new_task(db, now, me, title, goal, done_when, USER, me, True, up, next_action, context)
             db.executemany("INSERT INTO asked VALUES(?,?)", [(ident, m) for m in messages])
-            db.execute("UPDATE tasks SET chat=COALESCE(?,(SELECT chat FROM messages WHERE id=?)) WHERE id=?", (there and there["id"], min(messages), ident))
+            self._set_chat(db, ident, there["id"] if there else db.execute("SELECT chat FROM messages WHERE id=?", (min(messages),)).fetchone()[0])
             self._name(db, self.s._task(db, ident)["chat"], title, 1, excerpt=bool(contract))
             self.s._ack(db, now, self.s._task(db, ident), me, check, next_action)
             if proof:
@@ -2977,7 +2983,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             top = db.execute("SELECT COALESCE(MAX(id),0) FROM decisions").fetchone()[0]
             self.s._log(db, now, me, name, SHIFTED, t["turn"], **{"from": f"H-{c['id']}", "to": f"H-{up['id']}"})
             event = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
-            db.execute("UPDATE tasks SET chat=? WHERE id=?", (up["id"], t["id"]))
+            self._set_chat(db, t["id"], up["id"])
             db.execute("INSERT INTO task_moves(task,was,chat,gone,come,decision,event,actor,at) VALUES(?,?,?,?,?,?,?,?,?)", (t["id"], c["id"], up["id"], gone, come, top, event, me, now))
             return said(self.s._task(db, t["id"]), True)
 
@@ -3297,7 +3303,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             end_data = json.loads(end_row["data"]) if end_row else {}
             extra_closed = (({"conclusion_changed": {"prior_summary": end_data["prior_summary"], "prior_result_event": end_data.get("prior_result_event")}} if end_data.get("conclusion_changed") else {})
                             | ({"standing_id": end_data["standing"]} if end_data.get("standing") else {}))
-            return ({"unresolved": left} if left else {}) | ({"review_terms": rt} if rt else {}) | ({"late_evidence_event": late_ev} if late_ev else {}) | extra_closed | ({"work_contract": info} if info else {}) | ({"report_only": mode["action"]} if mode and t["state"] == "open" else {}) | consent | ({"registered_by": noted["actor"]} if noted else {}) | ({"adopted": True} if adopted else {}) | {"asked": [self._message(m) | {"chat": f"H-{m['chat']}"} for m in asked], "decisions": self._decisions(db, t["id"])} | (
+            home = db.execute("SELECT h.step FROM step_homes h JOIN chats c ON c.id=? WHERE h.task=? AND (? IS NULL OR c.who=?)",
+                              (t["chat"], t["id"], reader, reader)).fetchone()
+            return ({"home_step": home["step"]} if home else {}) | ({"unresolved": left} if left else {}) | ({"review_terms": rt} if rt else {}) | ({"late_evidence_event": late_ev} if late_ev else {}) | extra_closed | ({"work_contract": info} if info else {}) | ({"report_only": mode["action"]} if mode and t["state"] == "open" else {}) | consent | ({"registered_by": noted["actor"]} if noted else {}) | ({"adopted": True} if adopted else {}) | {"asked": [self._message(m) | {"chat": f"H-{m['chat']}"} for m in asked], "decisions": self._decisions(db, t["id"])} | (
                 {"chat": f"H-{t['chat']}", "chat_move": self._shift(db, t["id"])} if t["chat"] else {}) | ({"tracking": self._tracks(db, t)} if t["state"] == "open" else {})
 
         return self.s._look(work)

@@ -2259,7 +2259,7 @@ class Shifting(ChatCase):
         view = self.c.task(self.task)
         out = self.go(self.year)
         after = self.dump()
-        self.assertEqual({t for t in after if after[t] != before[t]}, {"tasks", "messages", "events", "task_moves"})
+        self.assertEqual({t for t in after if after[t] != before[t]}, {"tasks", "messages", "events", "task_moves", "steps", "step_lists", "step_log", "step_homes"})
         diff = [(a["id"], k, a[k], b[k]) for a, b in zip(before["tasks"], after["tasks"]) for k in a if a[k] != b[k]]
         self.assertEqual(diff, [(int(self.task[2:]), "chat", int(self.trip[2:]), int(self.year[2:]))])
         for t, n in (("messages", 2), ("events", 1), ("task_moves", 1)):
@@ -2270,7 +2270,7 @@ class Shifting(ChatCase):
         link = {"task": self.task, "from": self.trip, "to": self.year, "here": True, "by": "elm"}
         self.assertEqual((left["task_moved"], came["task_moved"]), (link | {"message": came["id"]}, link | {"message": left["id"]}))
         now = self.c.task(self.task)
-        self.assertEqual({k for k in now if now[k] != view.get(k)}, {"chat", "chat_move", "history"} | {k for k in now if k == "now" and now[k] != view[k]})
+        self.assertEqual({k for k in now if now[k] != view.get(k)}, {"chat", "chat_move", "history", "home_step"} | {k for k in now if k == "now" and now[k] != view[k]})
         self.assertEqual((now["origin"], now["history"][-1]["from"], now["history"][-1]["to"]), ({"chat": self.trip, "message": self.word}, self.trip, self.year))
         self.assertEqual((self.c.task(below)["chat"], self.s.inbox("elm"), {c["id"]: c["unread"] for c in self.c.state()["chats"]}), (self.trip, inbox, {c["id"]: c["unread"] for c in state["chats"]}))
         self.assertEqual([[t["id"] for t in self.c.read(x)["tasks"]] for x in (self.trip, self.year)], [[below], [self.task]])

@@ -97,7 +97,7 @@ class Listing(StepCase):
         self.refused("이유", self.change, ADD("x"), reason=" ")
         self.refused("비밀번호", self.change, ADD("AKIA" + "A" * 16))
         self.refused("1~30", self.change)
-        self.refused("30개", self.change, *[ADD(str(i)) for i in range(30)])
+        self.refused("1~30", self.change, *[ADD(str(i)) for i in range(31)])
         self.assertEqual(self.version(), 1)
 
     def test_one_line_each(self):
@@ -192,10 +192,10 @@ class Carried(StepCase):
         task = self.c.reply("elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "맡을게요", "taking", "예약", "끝", self.at(3))["task"]["id"]
         self.change(ADD("예약", task=task), ADD("확인"), chat=chat)
         self.c.act(task, 1, "move", to="lark")
-        self.assertEqual((self.row(chat)["who"], self.texts(self.c.steps("lark", chat))), ("lark", ["예약", "확인"]))
+        self.assertEqual((self.row(chat)["who"], self.texts(self.c.steps("lark", chat))), ("lark", ["예약", "예약", "확인"]))
         self.refused("lark의 대화", self.c.steps, "elm", chat)
-        self.change({"do": "remove", "step": self.c.steps("lark", chat)["steps"][1]["step"]}, chat=chat, who="lark")
-        self.assertEqual([r["actor"] for r in self.rows("SELECT actor FROM step_log ORDER BY id")], ["elm", "elm", "lark"])
+        self.change({"do": "remove", "step": self.c.steps("lark", chat)["steps"][-1]["step"]}, chat=chat, who="lark")
+        self.assertEqual([r["actor"] for r in self.rows("SELECT actor FROM step_log ORDER BY id")], ["system", "elm", "elm", "lark"])
         self.say("다른 얘기", "elm", self.branch)  # a branch with other things in it stays, and so does its list
         kept = self.work("남는 갈래의 일")
         self.change(ADD("남는 것", task=kept))
@@ -205,25 +205,22 @@ class Carried(StepCase):
     def test_what_is_there_already_is_kept_when_the_tables_come(self):
         task = self.work()
         with closing(sqlite3.connect(self.path)) as db:  # as a file of the version before
-            db.executescript("DROP TABLE step_log; DROP TABLE steps; DROP TABLE step_lists;")
+            db.executescript("DROP TABLE step_homes; DROP TABLE step_log; DROP TABLE steps; DROP TABLE step_lists;")
         dump = lambda: {t: self.rows(f"SELECT * FROM {t} ORDER BY rowid") for t in ("chats", "messages", "tasks", "events", "asked")}
         before = dump()
         self.c = Chats(self.s)
         self.assertEqual(dump(), before)
-        self.assertEqual(self.change(ADD("표 사기", task=task))["steps"][0]["task"], task)
+        self.assertEqual(self.change(ADD("표 사기", task=task))["steps"][-1]["task"], task)
 
 
 class Linked(StepCase):
     def step(self, out=None):
-        return (out or self.c.steps("elm", self.branch))["steps"][0]
+        return next(s for s in (out or self.c.steps("elm", self.branch))["steps"] if "task" in s)
 
-    def test_a_step_on_a_task_shows_what_the_task_is_and_cannot_be_finished_apart(self):
+    def test_legacy_reference_tracks_the_task_until_explicit_progress(self):
         task = self.work()
         step = self.step(self.change(ADD("숙소 예약", task=task)))
         self.assertEqual((step["task"], step["status"], step["task_now"]["state"]), (task, "doing", "open"))
-        for status in ("todo", "doing", "done"):
-            self.refused("작업에서 정해집니다", self.change, {"do": "status", "step": step["step"], "status": status, "evidence": "e"})
-        self.refused("작업에서 정해집니다", self.change, ADD("또", task=task, status="done", evidence="e"))
         self.c.done("elm", task, 1, "completed", "예약함", check=["예약 번호"], accept_if="번호가 있으면")
         step = self.step()
         self.assertEqual((step["status"], step["task_now"]["holder"], self.row()["steps"]["state"]), ("todo", USER, "remaining"))  # handed in is not done
@@ -245,19 +242,20 @@ class Linked(StepCase):
         other = self.work("다른 것")
         self.change(ADD("그만둘 것", task=other))
         self.c.act(other, 1, "stop")
-        self.assertEqual(self.statuses(self.c.steps("elm", self.branch)), ["stopped", "stopped"])
+        self.assertEqual(self.statuses(self.c.steps("elm", self.branch)), ["stopped", "dropped", "stopped"])
 
-    def test_the_same_task_once_in_a_list_but_in_more_than_one_list(self):
+    def test_multiple_references_in_the_same_or_other_lists_never_move_the_home(self):
         task = self.work()
         step = self.step(self.change(ADD("숙소", task=task)))["step"]
-        self.refused("이미 있습니다", self.change, ADD("또", task=task))
-        out = self.change(ADD("딴 것"))
-        self.refused("이미 있습니다", self.change, {"do": "link", "step": out["steps"][1]["step"], "task": task})
+        out = self.change(ADD("또", task=task), ADD("딴 것"))
+        out = self.change({"do": "link", "step": out["steps"][-1]["step"], "task": task})
+        self.assertEqual([s["task"] for s in out["steps"] if s.get("reference")], [task] * 3)
+        self.assertEqual([s["owned_tasks"] for s in out["steps"] if s["owned_tasks"]], [[task]])
         other = self.open("다른 일")
         out = self.change(ADD("같은 작업을 여기서도", task=task), chat=other)
         self.assertEqual((out["steps"][0]["task"], out["steps"][0]["task_chat"]), (task, self.branch))
         self.change({"do": "remove", "step": step}, reason="다시 적음")
-        self.assertEqual(self.change(ADD("다시", task=task))["steps"][-1]["task"], task)  # taken out, so no longer twice
+        self.assertEqual(self.change(ADD("다시", task=task))["steps"][-1]["task"], task)
 
     def test_only_work_of_its_own(self):
         theirs = self.s.create_task("lark", "남의 일", "g", "d", "spruce", False)["task"]["id"]
@@ -276,7 +274,7 @@ class Linked(StepCase):
         self.c.done("elm", task, 1, "completed", "예약함")
         self.c.act(task, 2, "accept")
         out = self.change({"do": "link", "step": step, "task": ""}, reason="작업과 별개로 봄")
-        self.assertEqual((self.statuses(out), "task" in out["steps"][0]), (["todo"], False))
+        self.assertEqual((self.statuses(out), "task" in out["steps"][-1]), (["done", "todo"], False))
         self.assertIn('"task": "' + task + '"', self.rows("SELECT was FROM step_log ORDER BY id DESC LIMIT 1")[0]["was"])
 
     def test_a_moved_task_keeps_where_the_step_was_pointed_at_it(self):
@@ -292,8 +290,131 @@ class Linked(StepCase):
         task = self.work()
         self.change(ADD("숙소", task=task))
         self.s.reassign("elm", task, "lark", "바쁨", "이어서")
-        step = self.step()
+        self.refused("lark의 대화", self.c.steps, "elm", self.branch)
+        step = self.step(self.c.steps("lark", self.branch))
         self.assertEqual((step["status"], step["task_now"]["worker"]), ("todo", "lark"))
+
+
+class Homes(StepCase):
+    def owned(self, chat, who="elm"):
+        return [ref for step in self.c.steps(who, chat).get("steps", []) for ref in step["owned_tasks"]]
+
+    def snapshot(self, tables):
+        return {name: self.rows(f"SELECT * FROM {name} ORDER BY rowid") for name in tables.split()}
+
+    def test_legacy_migration_is_atomic_repeatable_and_not_capped(self):
+        # Exercise historical placement, including a reference left at the old location.
+        old = self.open("예전 갈래")
+        moved = self.work("옮길 일", old)
+        self.change(ADD("원래 참조", task=moved), chat=old)
+        self.c.shift(moved, self.branch, old, 1, 0)
+        tasks = [moved] + [self.work(f"준비 {i}") for i in range(34)]
+        self.c.track(tasks[1], 1, True)
+        self.c.act(tasks[2], 1, "stop")
+        self.c.done("elm", tasks[3], 1, "completed", "결과")
+        self.c.act(tasks[3], 2, "accept")
+        self.c.done("elm", tasks[4], 1, "completed", "검수 요청")
+        self.c.propose("elm", tasks[5], "어느 날?", ["오늘", "내일"], "", "결정 이유")
+        self.change(ADD("같은 갈래 참조", task=moved), *[ADD(f"계획 {i}") for i in range(29)])
+        self.c.change(USER, self.branch, archived=True, anyway=True)
+        other = self.open("인계")
+        handed = self.work("인계할 일", other)
+        self.s.reassign("elm", handed, "lark", "교체", "요약")
+        direct = self.take()["id"]
+        # Reconstruct pre-membership tables in the disposable file only.
+        with closing(self.s._connect()) as db:
+            db.executescript("""
+                DROP TABLE step_homes;
+                DROP TRIGGER step_log_kept;
+                DELETE FROM step_log WHERE action='home';
+                DELETE FROM steps WHERE mode='auto';
+                ALTER TABLE steps DROP COLUMN mode;
+                DROP INDEX steps_one_link;
+                CREATE UNIQUE INDEX steps_one_link ON steps(chat,task) WHERE task IS NOT NULL AND removed_at IS NULL;
+                DELETE FROM step_lists WHERE chat NOT IN (SELECT chat FROM steps);
+                CREATE TRIGGER fake_failure BEFORE INSERT ON steps WHEN NEW.text='준비 9'
+                BEGIN SELECT RAISE(ABORT, 'test interruption'); END;
+            """)
+        records = "tasks events messages asked decisions task_moves chats kinds reads"
+        before = self.snapshot(records)
+        history = self.snapshot("steps step_log step_lists")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "test interruption"):
+            Chats(self.s)
+        self.assertEqual(self.snapshot("steps step_log step_lists"), history)
+        self.assertFalse(self.rows("SELECT 1 FROM sqlite_master WHERE name='step_homes'"))
+        self.assertEqual(self.snapshot(records), before)
+        with closing(self.s._connect()) as db:
+            db.execute("DROP TRIGGER fake_failure")
+        self.c = Chats(self.s)
+        once = self.snapshot("steps step_log step_lists step_homes")
+        self.c = Chats(self.s)
+        self.assertEqual(self.snapshot("steps step_log step_lists step_homes"), once)
+        self.assertEqual(self.snapshot(records), before)
+        self.assertEqual(once["step_log"][:len(history["step_log"])], history["step_log"])
+        self.assertEqual([{k: s[k] for k in history["steps"][0]} for s in once["steps"][:len(history["steps"])]], history["steps"])
+        self.assertFalse(self.rows("PRAGMA foreign_key_check"))
+        self.assertCountEqual(self.owned(self.branch), tasks)
+        self.assertEqual(self.owned(old), [])
+        self.assertEqual(self.owned(other, "lark"), [handed])
+        self.assertNotIn("home_step", self.c.task(direct))
+        view = self.c.show(self.branch)
+        self.assertTrue(view["chat"]["archived"])
+        self.assertEqual(len(view["steps"]["steps"]), 65)
+        self.assertEqual(view["tasks"][tasks[4]]["holder"], USER)
+        states = {t: s["status"] for s in view["steps"]["steps"] for t in s["owned_tasks"]}
+        self.assertEqual((states[tasks[2]], states[tasks[3]]), ("dropped", "done"))
+        self.assertTrue(self.c.about(tasks[1])["tracking"])
+        self.assertTrue(self.change(ADD("계속 정리"))["changed"])
+        self.assertEqual(self.snapshot(records), before)
+
+    def test_progress_and_ownership_are_independent_of_turns_and_review(self):
+        a, b = self.work("하나"), self.work("둘")
+        self.c.done("elm", b, 1, "completed", "확인해 주세요")
+        out = self.change(ADD("준비", sequence=1), ADD("검토", sequence=1), ADD("전달", sequence=2))
+        one, two, last = [s["step"] for s in out["steps"] if not s.get("automatic")]
+        action = lambda t, step: dict(do="own", task=t, step=step)
+        group = [action(a, one), action(b, one), dict(do="link", step=two, task=a)]
+        changed = self.change(*group, version=out["version"])
+        self.assertFalse(self.change(*group, version=out["version"])["changed"])
+        self.assertEqual([s["owned_tasks"] for s in changed["steps"]], [[a, b], [], []])
+        self.refused("소속", self.change, action(a, last), dict(do="remove", step=one))
+        self.assertEqual(self.c.about(a)["home_step"], one)
+        self.refused("이 갈래", self.change, action(self.work("다른 곳", self.open("다른 곳")), one))
+        self.assertEqual(self.owned(self.branch), [a, b])
+        before = self.snapshot("tasks events decisions messages asked chats")
+        finish = lambda step: dict(do="status", step=step, status="done", evidence="확인함")
+        self.refused("먼저", self.change, finish(last))
+        self.assertEqual(self.change(finish(one))["current_sequence"], 1)
+        self.refused("먼저", self.change, dict(do="status", step=last, status="doing", evidence="시작"))
+        out = self.change(dict(do="status", step=two, status="dropped"))
+        self.assertEqual((out["current_sequence"], out["steps"][1]["status"]), (2, "dropped"))
+        self.assertEqual(self.c.read(self.branch, me="elm")["steps"]["next_step"]["step"], last)
+        self.assertEqual(self.snapshot("tasks events decisions messages asked chats"), before)
+        self.assertEqual(self.c.task(b)["holder"], USER)
+        self.assertIn(b, [i["task"]["id"] for i in self.c.state()["mine"]])
+        self.c.act(b, 2, "accept")
+        self.change(action(b, last))
+        self.assertEqual(self.c.task(b)["state"], "closed")
+        self.assertEqual(self.owned(self.branch), [a, b])
+
+    def test_moved_again_and_back_to_base_never_reuses_an_old_reference(self):
+        task = self.work()
+        original = self.c.about(task)["home_step"]
+        second = self.open("다른 갈래")
+        self.change(ADD("참조", task=task), chat=second)
+        self.c.shift(task, second, self.branch, 1, 0)
+        self.assertEqual((self.owned(self.branch), self.owned(second)), ([], [task]))
+        ref, home = self.c.steps("elm", second)["steps"]
+        self.assertEqual((ref["owned_tasks"], home["owned_tasks"]), ([], [task]))
+        self.c.shift(task, self.home["elm"], second, 1, 1)
+        self.assertNotIn("home_step", self.c.about(task))
+        self.assertEqual(self.owned(second), [])
+        self.c.shift(task, self.branch, self.home["elm"], 1, 2)
+        self.assertNotEqual(self.c.about(task)["home_step"], original)
+        self.assertEqual(self.owned(self.branch), [task])
+        self.s.reassign("elm", task, "lark", "교체", "요약")
+        self.assertEqual(self.owned(self.branch), [])
+        self.assertEqual(self.c.about(task)["chat"], self.home["lark"])
 
 
 class Seen(StepCase):
@@ -301,12 +422,13 @@ class Seen(StepCase):
         out = self.change(ADD("가", status="done", evidence="e"))
         self.assertEqual(out["state"], "none")
         self.assertEqual(self.change(ADD("나"))["state"], "remaining")
-        self.assertEqual(self.change(ADD("다", status="doing", evidence="e"))["state"], "doing")
+        self.assertEqual(self.change(ADD("다", sequence=2, status="doing", evidence="e"))["state"], "doing")
 
     def test_read_chat_carries_only_a_little(self):
-        self.change(*[ADD(f"{i} " + "가" * 150, status="doing", evidence="e") for i in range(10)], *[ADD(f"남은 {i}") for i in range(10)])
+        self.change(*[ADD(f"{i} " + "가" * 150, sequence=1, status="doing", evidence="e") for i in range(10)], *[ADD(f"남은 {i}") for i in range(10)])
         label = self.c.read(self.branch, me="elm")["steps"]
-        self.assertEqual((label["state"], label["doing_count"], len(label["doing"]), label["remaining"], label["next_step"]["text"]), ("doing", 10, 3, 10, "남은 0"))
+        self.assertEqual((label["state"], label["doing_count"], len(label["doing"]), label["remaining"], label["current_sequence"]), ("doing", 10, 3, 10, 1))
+        self.assertNotIn("next_step", label)
         self.assertTrue(all(len(d["text"]) <= 81 for d in label["doing"]))
         self.assertLess(len(str(label)), 700)
         self.assertNotIn("steps", self.c.read(self.branch, before=10, me="elm"))

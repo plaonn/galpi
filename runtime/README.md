@@ -43,6 +43,17 @@ A screen that is looked at keeps one `GET /api/wait?v=` request open. The server
 - What another process writes to the data directory is not announced. Screens still ask for everything every 30 seconds.
 - On SIGTERM waiting requests are answered at once. Uploads and writes under way are finished first and the server sets no time limit on them, so the service manager's stop timeout is what bounds a stop.
 
+## Branch steps and task compatibility
+
+Every task in a branch has one current home in `step_homes`, keyed by task ID. A step may own several tasks. `tasks.chat` remains the conversation pointer for older clients, history, access checks and movement. Base conversations retain direct tasks, and work without a conversation remains unplaced. Moving a task changes its home in the same transaction. The existing handoff rules determine whether the entire branch follows or the task returns to a base conversation.
+
+- `read_steps` returns `owned_tasks` separately from the optional `task` reference. Multiple steps may refer to the same task. A reference retains its original `linked_chat` when work moves.
+- The branch assistant uses the latest version with `change_steps`. Use `own` to group a task under another step in the same branch. Move all members before removing a step. A task arriving without a specified step gets a one-task default. An empty untouched default retires when that task leaves.
+- Equal `sequence` numbers run in parallel. The earliest unfinished group determines `current_sequence`. Finish or drop earlier steps before explicitly starting or completing later ones. Existing task turns and reviews continue independently. Defaults and legacy references reflect task progress until customized. Recording a status never accepts, cancels or reopens work.
+- Initialization backfills all branch tasks after legacy conversation placement, including closed and archived records. The 30-change request bound does not limit membership or list size. Changes to membership advance the list version. Reread on a stale write.
+
+**Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

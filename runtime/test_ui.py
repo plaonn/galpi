@@ -3626,16 +3626,62 @@ class StepsShown(Page):
     """The list of steps of a branch: seen by the user, written by nobody on the screen. On a phone and a desk, in two engines."""
     engines, at, fits = AskedAgain.engines, AskedAgain.at, AskedAgain.fits
 
-    def listed(self):
+    def listed(self, *, local=False):
         branch = self.grow("여행")["여행"]
-        self.c.say(branch, "숙소 잡아 줘")
-        m = self.c.read(branch)["waiting"][-1]["id"]
-        task = self.c.reply("elm", branch, [m], "네", "taking", "숙소 잡기", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        source = branch if local else "H-1"  # also exercise a reference to a direct task
+        self.c.say(source, "숙소 잡아 줘")
+        m = self.c.read(source)["waiting"][-1]["id"]
+        task = self.c.reply("elm", source, [m], "네", "taking", "숙소 잡기", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
         add = lambda text, **more: {"do": "add", "text": text, **more}
-        out = self.c.change_steps("elm", branch, 0, "계획", [add("날짜 정하기", status="done", evidence="3월 첫 주로 정함"), add("숙소 잡기", task=task),
+        out = self.c.change_steps("elm", branch, self.c.steps("elm", branch)["version"], "계획", [add("날짜 정하기", after=0, status="done", evidence="3월 첫 주로 정함"), add("숙소 잡기", task=task),
                                                           add("표 사기"), add("짐 싸기 " + "띄어쓰기없는긴낱말" * 12), add("렌터카")])
-        self.c.change_steps("elm", branch, 1, "대중교통을 쓰기로 함", [{"do": "remove", "step": out["steps"][-1]["step"]}])
+        self.c.change_steps("elm", branch, out["version"], "대중교통을 쓰기로 함", [{"do": "remove", "step": out["steps"][-1]["step"]}])
         return branch, task
+
+    def test_branch_tasks_open_through_one_step_or_directly_from_now(self):
+        branch = self.grow("여행")["여행"]
+        tasks = []
+        for title in ("좌석 선택", "기차표 예약"):
+            self.c.say(branch, title)
+            m = self.c.read(branch)["waiting"][-1]["id"]
+            tasks.append(self.c.reply("elm", branch, [m], "네", "taking", title, "결과", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"])
+        out = self.c.steps("elm", branch)
+        step = out["steps"][0]["step"]
+        self.c.change_steps("elm", branch, out["version"], "같은 단계", [
+            dict(do="edit", step=step, text="교통편 결정"), dict(do="own", step=step, task=tasks[1]),
+            dict(do="add", sequence=1, text="숙소 선택"), dict(do="add", sequence=2, text="렌터카", status="dropped")])
+        self.c.done("elm", tasks[1], 1, "completed", "예약 정보", [PROOF])
+        for engine, browser in self.engines():
+            for width in (320, 1280):
+                with self.subTest(engine, width=width):
+                    errors = []
+                    page = self.at(browser, width, f"#chat/{branch}", errors)
+                    press = lambda target: target.tap() if width == 320 else target.click()
+                    if width == 320:
+                        press(page.locator("#strip", has_text="걸음"))
+                    rows = page.locator(".progress-steps > li")
+                    rows.first.wait_for()
+                    self.assertEqual(rows.evaluate_all("(items) => items.map(i => i.value)"), [1, 1, 2])
+                    self.assertIn("포기", rows.last.inner_text())
+                    owned = page.locator(f'[data-step="{step}"]')
+                    self.assertIn("교통편 결정", owned.inner_text())
+                    self.assertEqual(owned.locator(".task").count(), 2)
+                    self.assertEqual(page.locator(".task").count(), 2)
+                    self.assertEqual(page.locator(".by-step").evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+                    item = owned.locator(f"#own-{tasks[1]}")
+                    press(item.locator("summary"))
+                    press(item.get_by_role("link", name="작업 보기"))
+                    page.wait_for_url(f"**#task/{tasks[1]}")
+                    page.get_by_role("button", name="수락하고 끝내기").wait_for()
+                    self.fits(page)
+                    page.goto(self.url + "#now")
+                    card = page.locator(".g-mine .row", has_text="기차표 예약")
+                    card.wait_for()
+                    press(card)
+                    page.locator(f"#ask-R-{tasks[1]}").get_by_role("button", name="수락하고 끝내기").wait_for()
+                    self.assertEqual(page.locator("#drop").count(), 0)
+                    self.assertEqual(errors, [])
+                    page.context.close()
 
     def test_read_on_a_phone_and_a_desk(self):
         branch, task = self.listed()
@@ -3692,7 +3738,7 @@ class StepsShown(Page):
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), f"#task/{task}")
 
     def test_the_list_of_branches_says_it_after_what_was_there(self):
-        branch, task = self.listed()
+        branch, task = self.listed(local=True)
         self.s.done("elm", task, 1, "completed", "잡음", [PROOF])  # the user's turn now, and nothing is being done
         for width in (390, 1280):
             with self.subTest(width=width):
@@ -3701,7 +3747,9 @@ class StepsShown(Page):
                 self.until(["내 차례 1", "남음 3"], lambda: [t for t in marks.all_inner_texts() if not t.startswith("새 글")])
                 self.fits(page)
         self.c.act(task, 2, "accept")
-        self.c.change_steps("elm", branch, 2, "시작", [{"do": "status", "step": 3, "status": "doing", "evidence": "예매 중"}])
+        out = self.c.steps("elm", branch)
+        target = next(s["step"] for s in out["steps"] if s["text"] == "표 사기")
+        self.c.change_steps("elm", branch, out["version"], "시작", [{"do": "status", "step": target, "status": "doing", "evidence": "예매 중"}])
         page, names, row = self.list_at(390)
         self.assertEqual(row("여행").get_by_role("img", name="걸음 진행 중").inner_text(), "진행")
         self.assertNotIn("남음", row("여행").inner_text())
