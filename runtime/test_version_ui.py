@@ -3,6 +3,8 @@ in Chromium and WebKit, at wide (desktop) and narrow (mobile touch) viewports.
 Subclasses test_looks_ui.Settings so scripts/check.py automatically shards it into browser-*.
 """
 
+from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,6 +25,7 @@ import version_info as vi
 
 SHA1 = "1111111111111111111111111111111111111111"
 SHA2 = "2222222222222222222222222222222222222222"
+SHA3 = "3333333333333333333333333333333333333333"
 
 
 @unittest.skipUnless(sync_playwright and shutil.which("openssl"), "playwright or openssl is not installed")
@@ -49,6 +52,21 @@ class VersionScreen(test_looks_ui.Settings):
         if self.declared:
             vfile = self.root / "version.json"
             hfile = self.root / "history.jsonl"
+            # Seed 52 older synthetic records (> default page limit 50) + 4 recent records including failed attempt & rollback.
+            base = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+            lines = []
+            for i in range(52):
+                st = (base + timedelta(hours=i * 2)).isoformat().replace("+00:00", "Z")
+                ok = (base + timedelta(hours=i * 2, minutes=1)).isoformat().replace("+00:00", "Z")
+                rec = vi.build_record(
+                    record_id=f"old-{i + 1:03d}", build_id=f"personal-old-{i + 1:03d}",
+                    full_sha=SHA1, included_prs=[i + 1],
+                    deploy_started_at=st, deploy_succeeded_at=ok,
+                )
+                lines.append(vi._canonical_json(rec) + "\n")
+            hfile.write_text("".join(lines), encoding="utf-8")
+            os.chmod(hfile, 0o600)
+
             r1 = vi.build_record(
                 record_id="dep-001", build_id="personal-20261226T100000Z-1111111",
                 full_sha=SHA1, included_prs=[5],
@@ -59,8 +77,14 @@ class VersionScreen(test_looks_ui.Settings):
                 full_sha=SHA2, previous_sha=SHA1, included_prs=[6, 7],
                 deploy_started_at="2026-12-26T11:04:00Z", deploy_succeeded_at="2026-12-26T11:05:00Z",
             )
-            r3 = vi.build_record(
-                record_id="dep-003-rb", build_id="personal-20261226T120000Z-1111111-rb",
+            r3_fail = vi.build_record(
+                record_id="dep-003-fail", build_id="personal-20261226T113000Z-3333333",
+                full_sha=SHA3, previous_sha=SHA2, included_prs=[8],
+                deploy_started_at="2026-12-26T11:30:00Z", deploy_ended_at="2026-12-26T11:32:00Z",
+                deploy_outcome="failed",
+            )
+            r4_rb = vi.build_record(
+                record_id="dep-004-rb", build_id="personal-20261226T120000Z-1111111-rb",
                 full_sha=SHA1, previous_sha=SHA2, included_prs=[5],
                 deploy_started_at="2026-12-26T11:59:20Z", deploy_succeeded_at="2026-12-26T12:00:00Z",
                 is_rollback=True, rollback_from_build_id="personal-20261226T110500Z-2222222",
@@ -68,8 +92,9 @@ class VersionScreen(test_looks_ui.Settings):
             )
             vi.append_history_record(hfile, r1)
             vi.append_history_record(hfile, r2)
-            vi.append_history_record(hfile, r3)
-            vi.write_current_file(vfile, {k: v for k, v in r3.items() if k != "record_id"})
+            vi.append_history_record(hfile, r3_fail)
+            vi.append_history_record(hfile, r4_rb)
+            vi.write_current_file(vfile, {k: v for k, v in r4_rb.items() if k != "record_id"})
 
         key, cert = self.root / "key.pem", self.root / "cert.pem"
         subprocess.run(
@@ -125,7 +150,7 @@ class VersionScreen(test_looks_ui.Settings):
             .filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.outerHTML.slice(0, 80))""")
         self.assertEqual(small, [])
 
-    def test_version_dialog_declared_lookup_and_history(self):
+    def test_version_dialog_declared_lookup_transition_and_paginated_history(self):
         if not self.declared:
             return
         for width in WIDTHS:
@@ -141,31 +166,53 @@ class VersionScreen(test_looks_ui.Settings):
                 self.assertIn("2026-12-26 12:00:00 UTC", text)
                 self.check_dialog_fit(page)
 
-                # Reconstruct historical deployment at 2026-12-26 20:15:00 KST (11:15:00 UTC -> dep-002).
-                page.locator("dialog.version input[name=at]").fill("2026-12-26 20:15:00")
                 submit = page.locator("dialog.version form.ver-lookup button[type=submit]")
-                (submit.tap() if width == "narrow" else submit.click())
+                press = (lambda loc: loc.tap()) if width == "narrow" else (lambda loc: loc.click())
+
+                # 1. Verified active historical lookup (2026-12-26 20:15:00 KST -> dep-002).
+                page.locator("dialog.version input[name=at]").fill("2026-12-26 20:15:00")
+                press(submit)
                 out = page.locator("dialog.version .ver-lookup-out")
                 out.locator(".ver-match").wait_for()
                 out_text = out.inner_text()
                 self.assertIn("현재 실행 중인 버전과 다른 시점의 배포예요.", out_text)
+                self.assertIn("확인된 당시 운영 버전", out_text)
                 self.assertIn("personal-20261226T110500Z-2222222", out_text)
                 self.assertIn("#6, #7", out_text)
 
-                # Invalid timestamp shows inline error without closing the dialog.
+                # 2. Failed rollout transition window (2026-12-26 20:31:00 KST = 11:31:00 UTC) -> transition_uncertain.
+                page.locator("dialog.version input[name=at]").fill("2026-12-26 20:31:00")
+                press(submit)
+                out.locator(".warn:has-text('단정할 수 없어요')").wait_for()
+                trans_text = out.inner_text()
+                self.assertIn("전환 직전 운영 버전 (단정 불가)", trans_text)
+                self.assertIn("personal-20261226T113000Z-3333333", trans_text)
+                self.assertIn("실패 시도", trans_text)
+
+                # 3. Very old timestamp (record #1, outside first page of 50) still reconstructs accurately!
+                page.locator("dialog.version input[name=at]").fill("2026-12-01T00:30:00Z")
+                press(submit)
+                out.locator(".ver-match:has-text('personal-old-001')").wait_for()
+
+                # 4. Invalid timestamp shows inline error without closing the dialog.
                 page.locator("dialog.version input[name=at]").fill("bad-time")
-                (submit.tap() if width == "narrow" else submit.click())
+                press(submit)
                 out.locator(".warn:has-text('시각 형식')").wait_for()
 
-                # Expand append-only history list and verify rollback record is distinct from original v1.
+                # 5. Expand paginated history (56 total, first page 50) and load remaining 6 entries.
                 summary = page.locator("dialog.version .ver-history > summary")
-                self.assertIn("배포 이력 3건", summary.inner_text())
-                (summary.tap() if width == "narrow" else summary.click())
-                self.assertEqual(page.locator("dialog.version .ver-entry").count(), 3)
+                self.assertIn("배포 이력 56건", summary.inner_text())
+                press(summary)
+                self.assertEqual(page.locator("dialog.version .ver-history .ver-entry").count(), 50)
+                more_btn = page.locator("dialog.version .ver-more button", has_text="이전 이력 더 보기")
+                more_btn.wait_for()
                 self.check_dialog_fit(page)
+                press(more_btn)
+                page.wait_for_function("() => document.querySelectorAll('dialog.version .ver-history .ver-entry').length === 56")
+                self.assertEqual(page.locator("dialog.version .ver-more button").count(), 0)
 
                 close = page.locator("dialog.version .buttons button", has_text="닫기")
-                (close.tap() if width == "narrow" else close.click())
+                press(close)
                 page.wait_for_selector("dialog", state="hidden")
                 self.assertEqual(page.evaluate("__refused"), [])
                 self.assertEqual(self.broken, [])
@@ -178,7 +225,7 @@ class VersionScreenWebkit(VersionScreen):
 class VersionScreenUnknown(VersionScreen):
     declared = False
 
-    test_version_dialog_declared_lookup_and_history = None
+    test_version_dialog_declared_lookup_transition_and_paginated_history = None
 
     def test_unknown_undeclared_launch_ui(self):
         for width in WIDTHS:

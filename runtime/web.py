@@ -875,7 +875,13 @@ class Web:
             if not re.fullmatch(r"\d{1,4}", raw_limit):
                 raise ValueError("invalid limit")
             limit = int(raw_limit)
-        return self.version.history_payload(at=params.get("at"), limit=limit)
+        raw_offset = params.get("offset")
+        offset = 0
+        if raw_offset not in (None, ""):
+            if not re.fullmatch(r"\d{1,7}", raw_offset):
+                raise ValueError("invalid offset")
+            offset = int(raw_offset)
+        return self.version.history_payload(at=params.get("at"), limit=limit, offset=offset)
 
     @staticmethod
     def _sure(value):

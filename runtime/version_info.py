@@ -3,10 +3,16 @@
 Never invokes git, never inspects .git, never queries remote repositories or main, and never fabricates
 a release version or past deployments. Launch metadata is fixed once when the process starts; if none is
 declared (such as an older launch command), the runtime fails safe with status="unknown".
+
+History storage is streaming append-only NDJSON with bounded per-line validation and bounded paginated API
+responses, without an arbitrary total-record or total-file cap that would break future appends or drop older
+timestamps. Appends are serialized via an exclusive POSIX file lock under the trusted deploy process.
 """
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,9 +25,9 @@ KST = timezone(timedelta(hours=9))
 SCHEMA_VERSION = 1
 
 MAX_CURRENT_BYTES = 16 * 1024
-MAX_HISTORY_BYTES = 256 * 1024
 MAX_HISTORY_LINE_BYTES = 4 * 1024
-MAX_HISTORY_RECORDS = 500
+DEFAULT_HISTORY_PAGE_LIMIT = 50
+MAX_HISTORY_PAGE_LIMIT = 200
 MAX_INCLUDED_PRS = 100
 
 RE_BUILD_ID = re.compile(r"^[A-Za-z0-9._:@+-]{1,128}$")
@@ -40,7 +46,7 @@ CURRENT_KEYS = frozenset({"schema_version", "build_id", "channel", "personal", "
 HISTORY_KEYS = CURRENT_KEYS | frozenset({"record_id"})
 PERSONAL_KEYS = frozenset({"full_sha", "short_sha", "previous_sha", "included_prs"})
 OCI_KEYS = frozenset({"version", "revision", "digest", "created_at", "source"})
-DEPLOYED_KEYS = frozenset({"started_at", "succeeded_at", "outcome"})
+DEPLOYED_KEYS = frozenset({"started_at", "succeeded_at", "ended_at", "outcome"})
 ROLLBACK_KEYS = frozenset({"is_rollback", "from_build_id", "to_build_id", "reason_code"})
 
 ENV_FIELDS = (
@@ -52,6 +58,7 @@ ENV_FIELDS = (
     "GALPI_INCLUDED_PRS",
     "GALPI_DEPLOY_STARTED_AT",
     "GALPI_DEPLOY_SUCCEEDED_AT",
+    "GALPI_DEPLOY_ENDED_AT",
     "GALPI_DEPLOY_OUTCOME",
     "GALPI_ROLLBACK",
     "GALPI_ROLLBACK_FROM_BUILD_ID",
@@ -204,37 +211,49 @@ def _validate_oci(raw) -> dict | None:
     }
 
 
-def _validate_deployed(raw, *, required: bool) -> tuple[dict | None, datetime | None, datetime | None]:
+def _validate_deployed(raw, *, required: bool) -> tuple[dict | None, datetime | None, datetime | None, datetime | None]:
     if raw is None:
         if required:
             raise VersionMetadataError("missing_deployed", "deployed timing block is required")
-        return None, None, None
+        return None, None, None, None
     _check_keys(raw, DEPLOYED_KEYS, "deployed")
     started_raw = raw.get("started_at")
     succeeded_raw = raw.get("succeeded_at")
+    ended_raw = raw.get("ended_at")
     outcome = raw.get("outcome", "succeeded")
     if outcome not in OUTCOMES:
         raise VersionMetadataError("invalid_deploy_outcome", "outcome must be succeeded or failed")
     started_dt = _parse_iso_aware(started_raw, "deploy_started_at") if started_raw is not None else None
     succeeded_dt = _parse_iso_aware(succeeded_raw, "deploy_succeeded_at") if succeeded_raw is not None else None
+    ended_dt = _parse_iso_aware(ended_raw, "deploy_ended_at") if ended_raw is not None else None
     if required and started_dt is None:
         raise VersionMetadataError("missing_deploy_started_at", "deployed.started_at is required")
-    if outcome == "failed" and succeeded_dt is not None:
-        raise VersionMetadataError("failed_deploy_has_succeeded_at", "failed deployment must not set deployed.succeeded_at")
-    if outcome == "succeeded" and required and succeeded_dt is None:
-        raise VersionMetadataError("missing_deploy_succeeded_at", "deployed.succeeded_at is required for succeeded deployment")
-    if started_dt is not None and succeeded_dt is not None and succeeded_dt < started_dt:
-        raise VersionMetadataError("invalid_deploy_interval", "deployed.succeeded_at must not precede deployed.started_at")
-    if started_dt is None and succeeded_dt is None:
-        raise VersionMetadataError("empty_deployed", "deployed block requires started_at or succeeded_at")
+    if outcome == "failed":
+        if succeeded_dt is not None:
+            raise VersionMetadataError("failed_deploy_has_succeeded_at", "failed deployment must not set deployed.succeeded_at")
+        if started_dt is not None and ended_dt is not None and ended_dt < started_dt:
+            raise VersionMetadataError("invalid_deploy_interval", "deployed.ended_at must not precede deployed.started_at")
+    else:
+        if required and succeeded_dt is None:
+            raise VersionMetadataError("missing_deploy_succeeded_at", "deployed.succeeded_at is required for succeeded deployment")
+        if started_dt is not None and succeeded_dt is not None and succeeded_dt < started_dt:
+            raise VersionMetadataError("invalid_deploy_interval", "deployed.succeeded_at must not precede deployed.started_at")
+        if ended_dt is not None and succeeded_dt is not None and ended_dt != succeeded_dt:
+            raise VersionMetadataError("inconsistent_deploy_ended_at", "deployed.ended_at must match deployed.succeeded_at when outcome=succeeded")
+        if started_dt is not None and ended_dt is not None and ended_dt < started_dt:
+            raise VersionMetadataError("invalid_deploy_interval", "deployed.ended_at must not precede deployed.started_at")
+    if started_dt is None and succeeded_dt is None and ended_dt is None:
+        raise VersionMetadataError("empty_deployed", "deployed block requires a timestamp")
     return (
         {
             "outcome": outcome,
             "started_at": format_timestamp(started_dt),
             "succeeded_at": format_timestamp(succeeded_dt),
+            "ended_at": format_timestamp(ended_dt if outcome == "failed" else (ended_dt or succeeded_dt)),
         },
         started_dt,
         succeeded_dt,
+        ended_dt if outcome == "failed" else (ended_dt or succeeded_dt),
     )
 
 
@@ -258,7 +277,7 @@ def _validate_rollback(raw) -> dict:
     }
 
 
-def validate_snapshot(raw, *, require_record_id: bool = False, require_deployed: bool = False) -> tuple[dict, datetime | None, datetime | None]:
+def validate_snapshot(raw, *, require_record_id: bool = False, require_deployed: bool = False) -> tuple[dict, datetime | None, datetime | None, datetime | None]:
     """Validate a current snapshot or history entry strictly (fail closed)."""
     allowed = HISTORY_KEYS if require_record_id else CURRENT_KEYS
     _check_keys(raw, allowed, "history_record" if require_record_id else "version_metadata")
@@ -282,7 +301,7 @@ def validate_snapshot(raw, *, require_record_id: bool = False, require_deployed:
         raise VersionMetadataError("inconsistent_channel", "channel=public requires oci metadata")
     elif channel == "mixed" and (personal is None or oci is None):
         raise VersionMetadataError("inconsistent_channel", "channel=mixed requires both personal and oci metadata")
-    deployed, started_dt, succeeded_dt = _validate_deployed(raw.get("deployed"), required=require_deployed)
+    deployed, started_dt, succeeded_dt, ended_dt = _validate_deployed(raw.get("deployed"), required=require_deployed)
     rollback = _validate_rollback(raw.get("rollback"))
     out = {
         "schema_version": SCHEMA_VERSION,
@@ -295,31 +314,45 @@ def validate_snapshot(raw, *, require_record_id: bool = False, require_deployed:
     }
     if require_record_id:
         out["record_id"] = _check_regex(raw.get("record_id"), RE_RECORD_ID, "invalid_record_id")
-    return out, started_dt, succeeded_dt
+    return out, started_dt, succeeded_dt, ended_dt
 
 
-def _read_bounded_regular(path: Path, max_bytes: int, code_prefix: str) -> bytes:
-    """Read a regular file up to max_bytes without following FIFOs/devices or loading unbounded data."""
+def _open_regular_readonly(path: Path, code_prefix: str):
+    """Open a regular file safely without blocking on FIFOs and without following a final symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, flags)
     except FileNotFoundError as error:
         raise VersionMetadataError(f"{code_prefix}_not_found", "metadata file does not exist") from error
     except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise VersionMetadataError(f"{code_prefix}_symlink_refused", "metadata path must not be a symlink") from error
+        if error.errno == errno.ENXIO:
+            raise VersionMetadataError(f"{code_prefix}_not_regular", "metadata path must be a regular file") from error
         raise VersionMetadataError(f"{code_prefix}_unreadable", type(error).__name__) from error
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise VersionMetadataError(f"{code_prefix}_not_regular", "metadata path must be a regular file")
+        return os.fdopen(fd, "rb"), st
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _read_bounded_regular(path: Path, max_bytes: int, code_prefix: str) -> bytes:
+    """Read a regular file up to max_bytes safely (non-blocking, no final symlink, bounded read)."""
+    handle, st = _open_regular_readonly(path, code_prefix)
+    try:
         if st.st_size > max_bytes:
             raise VersionMetadataError(f"{code_prefix}_too_large", f"exceeds {max_bytes} byte limit")
-        with os.fdopen(fd, "rb") as handle:
-            fd = -1
-            data = handle.read(max_bytes + 1)
+        data = handle.read(max_bytes + 1)
+    except VersionMetadataError:
+        raise
     except OSError as error:
         raise VersionMetadataError(f"{code_prefix}_unreadable", type(error).__name__) from error
     finally:
-        if fd >= 0:
-            os.close(fd)
+        handle.close()
     if len(data) > max_bytes:
         raise VersionMetadataError(f"{code_prefix}_too_large", f"exceeds {max_bytes} byte limit")
     return data
@@ -345,7 +378,7 @@ def load_current_file(path: Path) -> dict:
     except UnicodeDecodeError as error:
         raise VersionMetadataError("version_file_encoding", "file must be valid UTF-8") from error
     parsed = _parse_json_strict(text, "version_file_json")
-    snapshot, _, _ = validate_snapshot(parsed, require_record_id=False, require_deployed=False)
+    snapshot, _, _, _ = validate_snapshot(parsed, require_record_id=False, require_deployed=False)
     return snapshot
 
 
@@ -381,10 +414,11 @@ def load_current_env(environ) -> dict | None:
             "created_at": present.get("GALPI_OCI_CREATED"),
             "source": present.get("GALPI_OCI_SOURCE"),
         }
-    if any(k in present for k in ("GALPI_DEPLOY_STARTED_AT", "GALPI_DEPLOY_SUCCEEDED_AT", "GALPI_DEPLOY_OUTCOME")):
+    if any(k in present for k in ("GALPI_DEPLOY_STARTED_AT", "GALPI_DEPLOY_SUCCEEDED_AT", "GALPI_DEPLOY_ENDED_AT", "GALPI_DEPLOY_OUTCOME")):
         raw["deployed"] = {
             "started_at": present.get("GALPI_DEPLOY_STARTED_AT"),
             "succeeded_at": present.get("GALPI_DEPLOY_SUCCEEDED_AT"),
+            "ended_at": present.get("GALPI_DEPLOY_ENDED_AT"),
             "outcome": present.get("GALPI_DEPLOY_OUTCOME", "succeeded"),
         }
     if any(k in present for k in ("GALPI_ROLLBACK", "GALPI_ROLLBACK_FROM_BUILD_ID", "GALPI_ROLLBACK_TO_BUILD_ID", "GALPI_ROLLBACK_REASON_CODE")):
@@ -397,37 +431,55 @@ def load_current_env(environ) -> dict | None:
             "to_build_id": present.get("GALPI_ROLLBACK_TO_BUILD_ID"),
             "reason_code": present.get("GALPI_ROLLBACK_REASON_CODE"),
         }
-    snapshot, _, _ = validate_snapshot(raw, require_record_id=False, require_deployed=False)
+    snapshot, _, _, _ = validate_snapshot(raw, require_record_id=False, require_deployed=False)
     return snapshot
 
 
-def load_history_file(path: Path) -> list[dict]:
-    """Read and strictly validate an append-only NDJSON deployment history file and compute active intervals."""
-    data = _read_bounded_regular(path, MAX_HISTORY_BYTES, "history_file")
+def _iter_history_lines(path: Path):
+    """Stream lines from an append-only NDJSON history file with strict per-line byte bounds and no arbitrary total cap."""
+    handle, _st = _open_regular_readonly(path, "history_file")
     try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise VersionMetadataError("history_file_encoding", "history file must be valid UTF-8") from error
-    lines = text.splitlines()
+        line_no = 0
+        while True:
+            raw_line = handle.readline(MAX_HISTORY_LINE_BYTES + 2)
+            if not raw_line:
+                break
+            line_no += 1
+            stripped = raw_line.rstrip(b"\r\n")
+            if len(stripped) > MAX_HISTORY_LINE_BYTES:
+                raise VersionMetadataError("history_line_too_large", f"line {line_no} exceeds {MAX_HISTORY_LINE_BYTES} bytes")
+            if not stripped.strip():
+                continue
+            try:
+                text = stripped.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise VersionMetadataError("history_file_encoding", "history file must be valid UTF-8") from error
+            yield line_no, text
+    except VersionMetadataError:
+        raise
+    except OSError as error:
+        raise VersionMetadataError("history_file_unreadable", type(error).__name__) from error
+    finally:
+        handle.close()
+
+
+def load_history_file(path: Path) -> list[dict]:
+    """Stream-read and strictly validate an append-only NDJSON deployment history file and compute active intervals.
+
+    Has no fixed total-record or total-file cap so long-lived histories remain appendable and queryable.
+    """
     parsed_rows = []
     seen_ids = set()
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
-        if len(line.encode("utf-8")) > MAX_HISTORY_LINE_BYTES:
-            raise VersionMetadataError("history_line_too_large", f"line {index + 1} exceeds {MAX_HISTORY_LINE_BYTES} bytes")
-        if len(parsed_rows) >= MAX_HISTORY_RECORDS:
-            raise VersionMetadataError("history_too_many_records", f"exceeds {MAX_HISTORY_RECORDS} records")
-        obj = _parse_json_strict(line, "history_file_json")
-        snap, started_dt, succeeded_dt = validate_snapshot(obj, require_record_id=True, require_deployed=True)
+    for _line_no, text in _iter_history_lines(path):
+        obj = _parse_json_strict(text, "history_file_json")
+        snap, started_dt, succeeded_dt, ended_dt = validate_snapshot(obj, require_record_id=True, require_deployed=True)
         if snap["record_id"] in seen_ids:
             raise VersionMetadataError("duplicate_record_id", "history contains duplicate record_id")
         seen_ids.add(snap["record_id"])
-        parsed_rows.append((index, snap, started_dt, succeeded_dt))
+        parsed_rows.append((len(parsed_rows), snap, started_dt, succeeded_dt, ended_dt))
 
-    # Compute exact half-open active intervals [active_from, active_until) for succeeded deployments.
     succeeded_order = sorted(
-        [(idx, snap, started_dt, succeeded_dt) for idx, snap, started_dt, succeeded_dt in parsed_rows if snap["deployed"]["outcome"] == "succeeded"],
+        [(idx, snap, started_dt, succeeded_dt) for idx, snap, started_dt, succeeded_dt, _ended_dt in parsed_rows if snap["deployed"]["outcome"] == "succeeded"],
         key=lambda row: (row[3], row[0]),
     )
     intervals = {}
@@ -436,10 +488,10 @@ def load_history_file(path: Path) -> list[dict]:
         intervals[idx] = (succeeded_dt, until_dt)
 
     enriched = []
-    for idx, snap, started_dt, succeeded_dt in parsed_rows:
+    for idx, snap, started_dt, succeeded_dt, ended_dt in parsed_rows:
         active_from, active_until = intervals.get(idx, (None, None))
         entry = dict(snap)
-        entry["sequence"] = len(enriched) + 1
+        entry["sequence"] = idx + 1
         entry["interval"] = {
             "active_from": format_timestamp(active_from),
             "active_until": format_timestamp(active_until),
@@ -447,6 +499,7 @@ def load_history_file(path: Path) -> list[dict]:
         }
         entry["_started_dt"] = started_dt
         entry["_succeeded_dt"] = succeeded_dt
+        entry["_ended_dt"] = ended_dt
         entry["_active_from_dt"] = active_from
         entry["_active_until_dt"] = active_until
         enriched.append(entry)
@@ -457,38 +510,125 @@ def _public_entry(entry: dict) -> dict:
     return {k: v for k, v in entry.items() if not k.startswith("_")}
 
 
-def reconstruct_at(entries: list[dict], target_dt: datetime, current_build_id: str | None = None) -> dict:
-    """Reconstruct the active deployed snapshot and any overlapping rollout window at target_dt."""
-    matched = None
+def reconstruct_at(
+    entries: list[dict],
+    target_dt: datetime,
+    *,
+    current_build_id: str | None = None,
+    current_boundary_dt: datetime | None = None,
+) -> dict:
+    """Reconstruct deployment state at target_dt honestly, distinguishing verified active, transition uncertainty, and gaps."""
+    prior_or_active = None
+    latest_succeeded = None
     overlapping_rollouts = []
+
+    succeeded_entries = [e for e in entries if e["deployed"]["outcome"] == "succeeded"]
+    if succeeded_entries:
+        latest_succeeded = max(succeeded_entries, key=lambda e: (e["_succeeded_dt"], e["sequence"]))
+
     for entry in entries:
         started_dt = entry["_started_dt"]
         succeeded_dt = entry["_succeeded_dt"]
+        ended_dt = entry["_ended_dt"]
         active_from = entry["_active_from_dt"]
         active_until = entry["_active_until_dt"]
+        outcome = entry["deployed"]["outcome"]
+
         if active_from is not None and active_from <= target_dt and (active_until is None or target_dt < active_until):
-            matched = entry
+            prior_or_active = entry
+
         if started_dt is not None:
-            window_end = succeeded_dt if succeeded_dt is not None else started_dt
-            if started_dt <= target_dt <= window_end:
-                overlapping_rollouts.append(_public_entry(entry))
+            if outcome == "succeeded":
+                # Strict half-open [started_at, succeeded_at): during transition before verified cutover, version is uncertain.
+                if succeeded_dt is not None and started_dt <= target_dt < succeeded_dt:
+                    overlapping_rollouts.append(_public_entry(entry) | {"transition_end_unknown": False})
+            else:
+                # Failed attempt: [started_at, ended_at] when terminal time recorded; otherwise end is unknown until a later succeeded deploy.
+                if ended_dt is not None:
+                    if started_dt <= target_dt <= ended_dt:
+                        overlapping_rollouts.append(_public_entry(entry) | {"transition_end_unknown": False})
+                else:
+                    next_succeeded_after = min(
+                        (e["_succeeded_dt"] for e in succeeded_entries if e["_succeeded_dt"] >= started_dt),
+                        default=None,
+                    )
+                    if started_dt <= target_dt and (next_succeeded_after is None or target_dt < next_succeeded_after):
+                        overlapping_rollouts.append(_public_entry(entry) | {"transition_end_unknown": True})
+
+    # Detect unrecorded history gap when the running process has a declared build not present as the latest succeeded history record.
+    has_unrecorded_current_gap = False
+    if (
+        current_build_id
+        and current_boundary_dt is not None
+        and target_dt >= current_boundary_dt
+        and (latest_succeeded is None or latest_succeeded["build_id"] != current_build_id)
+    ):
+        has_unrecorded_current_gap = True
+
+    prior_public = _public_entry(prior_or_active) if prior_or_active else None
 
     if not entries:
-        match_status = "history_empty"
-    elif matched is not None:
-        match_status = "matched"
-    else:
-        match_status = "before_history"
+        return {
+            "queried_at": format_timestamp(target_dt),
+            "match_status": "history_gap" if has_unrecorded_current_gap else "history_empty",
+            "certainty": "unknown",
+            "snapshot": None,
+            "prior_active_snapshot": None,
+            "overlapping_rollouts": [],
+            "gap_reason": "current_launch_unrecorded_in_history" if has_unrecorded_current_gap else None,
+            "current_build_id": current_build_id,
+            "current_mismatch": False,
+        }
 
-    matched_public = _public_entry(matched) if matched else None
-    current_mismatch = bool(matched_public and current_build_id and matched_public["build_id"] != current_build_id)
+    if has_unrecorded_current_gap:
+        return {
+            "queried_at": format_timestamp(target_dt),
+            "match_status": "history_gap",
+            "certainty": "unknown",
+            "snapshot": None,
+            "prior_active_snapshot": prior_public,
+            "overlapping_rollouts": overlapping_rollouts,
+            "gap_reason": "current_launch_unrecorded_in_history",
+            "current_build_id": current_build_id,
+            "current_mismatch": False,
+        }
+
+    if overlapping_rollouts:
+        return {
+            "queried_at": format_timestamp(target_dt),
+            "match_status": "transition_uncertain",
+            "certainty": "uncertain",
+            "snapshot": None,
+            "prior_active_snapshot": prior_public,
+            "overlapping_rollouts": overlapping_rollouts,
+            "gap_reason": None,
+            "current_build_id": current_build_id,
+            "current_mismatch": False,
+        }
+
+    if prior_public is not None:
+        return {
+            "queried_at": format_timestamp(target_dt),
+            "match_status": "verified_active",
+            "certainty": "verified",
+            "snapshot": prior_public,
+            "prior_active_snapshot": None,
+            "overlapping_rollouts": [],
+            "gap_reason": None,
+            "current_build_id": current_build_id,
+            "current_mismatch": bool(current_build_id and prior_public["build_id"] != current_build_id),
+        }
+
     return {
         "queried_at": format_timestamp(target_dt),
-        "match_status": match_status,
-        "snapshot": matched_public,
-        "overlapping_rollouts": overlapping_rollouts,
+        "match_status": "before_history",
+        "certainty": "unknown",
+        "snapshot": None,
+        "prior_active_snapshot": None,
+        "overlapping_rollouts": [],
+        "gap_reason": None,
         "current_build_id": current_build_id,
-        "current_mismatch": current_mismatch,
+        "current_mismatch": False,
     }
 
 
@@ -549,15 +689,23 @@ class VersionRegistry:
             return cls(status="unknown", snapshot=None, reason="undeclared", source="none", process_started_at=started_at, history_path=history_file)
         return cls(status="ok", snapshot=snap, reason=None, source="env", process_started_at=started_at, history_path=history_file)
 
+    def _current_boundary_dt(self) -> datetime:
+        if self.snapshot and self.snapshot.get("deployed"):
+            for key in ("started_at", "succeeded_at"):
+                ts = self.snapshot["deployed"].get(key)
+                if ts and ts.get("utc"):
+                    return _parse_iso_aware(ts["utc"], key)
+        return self.process_started_at
+
     def _read_history(self) -> tuple[str, list[dict], str | None]:
         if self._history_path is None:
             return "unavailable", [], "not_configured"
-        if not self._history_path.exists():
-            return "unavailable", [], "history_file_not_found"
         try:
             entries = load_history_file(self._history_path)
             return "ok", entries, None
         except VersionMetadataError as error:
+            if error.code == "history_file_not_found":
+                return "unavailable", [], "history_file_not_found"
             print(f"version history not used: {error.code}", file=sys.stderr)
             return "invalid", [], error.code
 
@@ -585,36 +733,55 @@ class VersionRegistry:
             "disclosure": dict(DISCLOSURE),
         }
 
-    def history_payload(self, *, at: str | None = None, limit: int | None = None) -> dict:
+    def history_payload(self, *, at: str | None = None, limit: int | None = None, offset: int = 0) -> dict:
         target_dt = parse_query_timestamp(at) if at not in (None, "") else None
-        if limit is not None:
-            if type(limit) is not int or limit < 1 or limit > MAX_HISTORY_RECORDS:
-                raise VersionMetadataError("invalid_limit", f"limit must be 1..{MAX_HISTORY_RECORDS}")
+        effective_limit = DEFAULT_HISTORY_PAGE_LIMIT if limit is None else limit
+        if type(effective_limit) is not int or effective_limit < 1 or effective_limit > MAX_HISTORY_PAGE_LIMIT:
+            raise VersionMetadataError("invalid_limit", f"limit must be 1..{MAX_HISTORY_PAGE_LIMIT}")
+        if type(offset) is not int or offset < 0:
+            raise VersionMetadataError("invalid_offset", "offset must be >= 0")
+
         history_status, entries, history_reason = self._read_history()
         current_build_id = self.snapshot["build_id"] if self.snapshot else None
-        ordered = [_public_entry(e) for e in reversed(entries)]
-        if limit is not None:
-            ordered = ordered[:limit]
+        total = len(entries)
+        # Slice newest-first without copying the entire history list into response dicts.
+        end_index = max(0, total - offset)
+        start_index = max(0, end_index - effective_limit)
+        page_entries = [_public_entry(entries[i]) for i in range(end_index - 1, start_index - 1, -1)]
+        has_more = start_index > 0
+
         payload = {
             "schema_version": SCHEMA_VERSION,
             "status": history_status,
             "reason": history_reason,
-            "count": len(entries),
-            "returned": len(ordered),
+            "count": total,
+            "returned": len(page_entries),
+            "limit": effective_limit,
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": offset + len(page_entries) if has_more else None,
             "append_only": True,
             "current_build_id": current_build_id,
-            "entries": ordered,
+            "entries": page_entries,
             "disclosure": dict(DISCLOSURE),
         }
         if target_dt is not None:
             if history_status == "ok":
-                payload["lookup"] = reconstruct_at(entries, target_dt, current_build_id=current_build_id)
+                payload["lookup"] = reconstruct_at(
+                    entries,
+                    target_dt,
+                    current_build_id=current_build_id,
+                    current_boundary_dt=self._current_boundary_dt(),
+                )
             else:
                 payload["lookup"] = {
                     "queried_at": format_timestamp(target_dt),
                     "match_status": "history_unavailable" if history_status == "unavailable" else "history_invalid",
+                    "certainty": "unknown",
                     "snapshot": None,
+                    "prior_active_snapshot": None,
                     "overlapping_rollouts": [],
+                    "gap_reason": None,
                     "current_build_id": current_build_id,
                     "current_mismatch": False,
                 }
@@ -641,6 +808,7 @@ def build_record(
     oci_source: str | None = None,
     deploy_started_at: str | None = None,
     deploy_succeeded_at: str | None = None,
+    deploy_ended_at: str | None = None,
     deploy_outcome: str = "succeeded",
     is_rollback: bool = False,
     rollback_from_build_id: str | None = None,
@@ -668,10 +836,11 @@ def build_record(
             "created_at": oci_created_at,
             "source": oci_source,
         }
-    if deploy_started_at is not None or deploy_succeeded_at is not None:
+    if deploy_started_at is not None or deploy_succeeded_at is not None or deploy_ended_at is not None:
         raw["deployed"] = {
             "started_at": deploy_started_at,
             "succeeded_at": deploy_succeeded_at,
+            "ended_at": deploy_ended_at,
             "outcome": deploy_outcome,
         }
     raw["rollback"] = {
@@ -682,8 +851,7 @@ def build_record(
     }
     if record_id is not None:
         raw["record_id"] = record_id
-    # Validate strictly, then emit canonical storage form (ISO UTC strings for timestamps).
-    snap, started_dt, succeeded_dt = validate_snapshot(raw, require_record_id=record_id is not None, require_deployed=record_id is not None)
+    snap, started_dt, succeeded_dt, ended_dt = validate_snapshot(raw, require_record_id=record_id is not None, require_deployed=record_id is not None)
     stored = {
         "schema_version": SCHEMA_VERSION,
         "build_id": snap["build_id"],
@@ -714,6 +882,7 @@ def build_record(
                 "outcome": snap["deployed"]["outcome"],
                 "started_at": format_timestamp(started_dt)["utc"] if started_dt else None,
                 "succeeded_at": format_timestamp(succeeded_dt)["utc"] if succeeded_dt else None,
+                "ended_at": format_timestamp(ended_dt)["utc"] if ended_dt else None,
             }
             if snap["deployed"]
             else None
@@ -725,8 +894,10 @@ def build_record(
     return stored
 
 
-def write_current_file(path: Path, record: dict) -> bytes:
-    """Validate and atomically write a current version metadata JSON file."""
+def write_current_file(path: Path, record: dict, *, mode: int = 0o600) -> bytes:
+    """Validate and atomically replace a launch metadata JSON file (owner-only 0600 by default)."""
+    if path.is_symlink():
+        raise VersionMetadataError("version_file_symlink_refused", "target version file must not be a symlink")
     validate_snapshot(record, require_record_id=False, require_deployed=False)
     encoded = (_canonical_json(record) + "\n").encode("utf-8")
     if len(encoded) > MAX_CURRENT_BYTES:
@@ -734,11 +905,11 @@ def write_current_file(path: Path, record: dict) -> bytes:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".version-", suffix=".tmp", dir=path.parent)
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -749,34 +920,90 @@ def write_current_file(path: Path, record: dict) -> bytes:
     return encoded
 
 
-def append_history_record(path: Path, record: dict) -> bytes:
-    """Validate and append one immutable record to an append-only NDJSON history file (never rewrites prior lines)."""
-    snap, _, _ = validate_snapshot(record, require_record_id=True, require_deployed=True)
+def _open_lock_file(lock_path: Path, mode: int = 0o600) -> int:
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, mode)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise VersionMetadataError("history_lock_symlink_refused", "lock path must not be a symlink") from error
+        raise VersionMetadataError("history_lock_unusable", type(error).__name__) from error
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise VersionMetadataError("history_lock_not_regular", "lock path must be a regular file")
+        os.fchmod(fd, mode)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def append_history_record(path: Path, record: dict, *, lock_path: Path | None = None, mode: int = 0o600) -> bytes:
+    """Validate and append one immutable record to append-only NDJSON history under an exclusive deploy lock.
+
+    Serialization guarantee: acquires an exclusive POSIX flock on the sibling lockfile (or explicit lock_path)
+    before validating existing records and appending. This guarantees single-host serialization among writers
+    sharing that trusted deploy lock; it does not claim lockless multi-host atomicity across network filesystems.
+    """
+    snap, _, _, _ = validate_snapshot(record, require_record_id=True, require_deployed=True)
     line = (_canonical_json(record) + "\n").encode("utf-8")
     if len(line) > MAX_HISTORY_LINE_BYTES:
         raise VersionMetadataError("history_line_too_large", f"exceeds {MAX_HISTORY_LINE_BYTES} bytes")
-    existing_size = 0
-    existing_entries = []
-    if path.exists():
-        existing_bytes = _read_bounded_regular(path, MAX_HISTORY_BYTES, "history_file")
-        existing_size = len(existing_bytes)
-        existing_entries = load_history_file(path)
-        if existing_bytes and not existing_bytes.endswith(b"\n"):
-            raise VersionMetadataError("history_missing_newline", "existing history file must end with newline")
-        if any(e["record_id"] == snap["record_id"] for e in existing_entries):
-            raise VersionMetadataError("duplicate_record_id", f"record_id {snap['record_id']} already exists")
-    if len(existing_entries) + 1 > MAX_HISTORY_RECORDS:
-        raise VersionMetadataError("history_too_many_records", f"exceeds {MAX_HISTORY_RECORDS} records")
-    if existing_size + len(line) > MAX_HISTORY_BYTES:
-        raise VersionMetadataError("history_file_too_large", f"exceeds {MAX_HISTORY_BYTES} byte limit")
+    if path.is_symlink():
+        raise VersionMetadataError("history_file_symlink_refused", "history file must not be a symlink")
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    resolved_lock = lock_path or (path.parent / f".{path.name}.lock")
+    lock_fd = _open_lock_file(resolved_lock, mode=0o600)
     try:
-        os.write(fd, line)
-        os.fsync(fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if path.exists():
+            # Verify existing file is regular, ends with newline, has valid records, and has no duplicate record_id.
+            handle, st = _open_regular_readonly(path, "history_file")
+            try:
+                if st.st_size > 0:
+                    handle.seek(-1, os.SEEK_END)
+                    if handle.read(1) != b"\n":
+                        raise VersionMetadataError("history_missing_newline", "existing history file must end with newline")
+            finally:
+                handle.close()
+            for _line_no, text in _iter_history_lines(path):
+                obj = _parse_json_strict(text, "history_file_json")
+                existing_snap, _, _, _ = validate_snapshot(obj, require_record_id=True, require_deployed=True)
+                if existing_snap["record_id"] == snap["record_id"]:
+                    raise VersionMetadataError("duplicate_record_id", f"record_id {snap['record_id']} already exists")
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(path, flags, mode)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise VersionMetadataError("history_file_symlink_refused", "history file must not be a symlink") from error
+            if error.errno == errno.ENXIO:
+                raise VersionMetadataError("history_file_not_regular", "history file must be a regular file") from error
+            raise VersionMetadataError("history_file_unwritable", type(error).__name__) from error
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise VersionMetadataError("history_file_not_regular", "history file must be a regular file")
+            if st.st_size == 0:
+                os.fchmod(fd, mode)
+            written = 0
+            while written < len(line):
+                n = os.write(fd, line[written:])
+                if n <= 0:
+                    raise VersionMetadataError("history_file_short_write", "failed to write full history line")
+                written += n
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return line
     finally:
-        os.close(fd)
-    return line
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
 
 
 def verify_handoff(
@@ -793,10 +1020,14 @@ def verify_handoff(
 
     history_entries = []
     if history_file is not None:
-        raw_history = _read_bounded_regular(history_file, MAX_HISTORY_BYTES, "history_file")
-        if prior_history_bytes is not None and not raw_history.startswith(prior_history_bytes):
-            raise VersionMetadataError("history_prefix_mutated", "append-only history prefix was modified")
         if prior_history_bytes is not None:
+            handle, _st = _open_regular_readonly(history_file, "history_file")
+            try:
+                prefix = handle.read(len(prior_history_bytes))
+            finally:
+                handle.close()
+            if prefix != prior_history_bytes:
+                raise VersionMetadataError("history_prefix_mutated", "append-only history prefix was modified")
             checks.append("history_append_only_prefix_preserved")
         history_entries = load_history_file(history_file)
         checks.append("history_file_valid")
@@ -864,18 +1095,20 @@ def main(argv=None) -> int:
         p.add_argument("--oci-source")
         p.add_argument("--deploy-started-at", required=with_record_id)
         p.add_argument("--deploy-succeeded-at")
+        p.add_argument("--deploy-ended-at", help="terminal time for a failed deployment attempt (aware ISO-8601)")
         p.add_argument("--deploy-outcome", choices=sorted(OUTCOMES), default="succeeded")
         p.add_argument("--rollback", action="store_true")
         p.add_argument("--rollback-from-build-id")
         p.add_argument("--rollback-to-build-id")
         p.add_argument("--rollback-reason-code")
 
-    gen = sub.add_parser("generate", help="Write validated launch metadata JSON atomically")
+    gen = sub.add_parser("generate", help="Write validated launch metadata JSON atomically (owner-only 0600)")
     gen.add_argument("--out", type=Path, required=True)
     add_record_args(gen, with_record_id=False)
 
-    app = sub.add_parser("append-history", help="Append one validated record to append-only history JSONL")
+    app = sub.add_parser("append-history", help="Append one validated record to append-only history JSONL under exclusive deploy lock")
     app.add_argument("--history", type=Path, required=True)
+    app.add_argument("--lock-file", type=Path, help="explicit exclusive lockfile path (default: sibling .<history>.lock)")
     add_record_args(app, with_record_id=True)
 
     ver = sub.add_parser("verify-handoff", help="Validate launch metadata, history consistency, and optional /api/version receipt JSON")
@@ -900,6 +1133,7 @@ def main(argv=None) -> int:
                 oci_source=args.oci_source,
                 deploy_started_at=args.deploy_started_at,
                 deploy_succeeded_at=args.deploy_succeeded_at,
+                deploy_ended_at=args.deploy_ended_at,
                 deploy_outcome=args.deploy_outcome,
                 is_rollback=args.rollback,
                 rollback_from_build_id=args.rollback_from_build_id,
@@ -925,13 +1159,14 @@ def main(argv=None) -> int:
                 oci_source=args.oci_source,
                 deploy_started_at=args.deploy_started_at,
                 deploy_succeeded_at=args.deploy_succeeded_at,
+                deploy_ended_at=args.deploy_ended_at,
                 deploy_outcome=args.deploy_outcome,
                 is_rollback=args.rollback,
                 rollback_from_build_id=args.rollback_from_build_id,
                 rollback_to_build_id=args.rollback_to_build_id,
                 rollback_reason_code=args.rollback_reason_code,
             )
-            append_history_record(args.history, record)
+            append_history_record(args.history, record, lock_path=args.lock_file)
             print(json.dumps({"ok": True, "record_id": record["record_id"], "build_id": record["build_id"]}, ensure_ascii=False))
             return 0
         receipt = None

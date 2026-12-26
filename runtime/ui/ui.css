@@ -449,6 +449,9 @@ dialog.version { width: min(560px, calc(100vw - 24px)); overflow-y: auto; }
 .ver-lookup-out { display: grid; gap: 8px; }
 .ver-history > summary { min-height: 44px; display: flex; align-items: center; padding: 8px 4px; font-weight: 600; color: var(--text); }
 .ver-list { display: grid; gap: 8px; padding-top: 4px; }
+.ver-history-body { display: grid; gap: 8px; }
+.ver-more { display: flex; justify-content: flex-start; }
+.ver-more .btn { min-height: 44px; }
 .ver-entry { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; }
 @media (max-width: 760px) {
   .ver-dl { grid-template-columns: 1fr; gap: 2px; }
