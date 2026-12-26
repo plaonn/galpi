@@ -29,6 +29,7 @@ from chat import Chats
 from files import registration
 import mcp_contract
 from hooks import Hooks
+import latency
 from looks import Looks, look_registrations
 from oauth import OAuth, load
 from store import Refused, Store
@@ -684,7 +685,21 @@ async def read(receive):
     return b"".join(m.get("body", b"") for m in messages), again
 
 
-def front(mcp_app, web_app, tokens, hosts, hooks, oauth=None):
+def mcp_route(message, tools):
+    """What an MCP message asks for, in words of ours: the name of a tool only when it is one of this server's."""
+    method = message.get("method") if isinstance(message, dict) else None
+    if method == "tools/call":
+        params = message.get("params")
+        name = params.get("name") if isinstance(params, dict) else None
+        return f"mcp_tool_{name}" if isinstance(name, str) and name in tools else "mcp_tool_unknown"
+    if method in ("initialize", "tools/list", "ping", "notifications/initialized"):
+        return "mcp_" + method.replace("/", "_")
+    if isinstance(method, str) and method.startswith("events/"):
+        return "mcp_events"
+    return "mcp_other"
+
+
+def front(mcp_app, web_app, tokens, hosts, hooks, oauth=None, tools=frozenset()):
     """Route /mcp to the assistants' endpoint, /new to the new-work links and the rest to the web page. Logs no path, query or name."""
 
     async def app(scope, receive, send):
@@ -727,13 +742,14 @@ def front(mcp_app, web_app, tokens, hosts, hooks, oauth=None):
                 return await web_app(scope, receive, watched)
             auth = headers.get(b"authorization", b"")
             given = auth[7:].strip() if auth[:7].lower() == b"bearer " else b""
-            name = tokens.who(given) if given else None
-            shown = registration("token", hashlib.sha256(given).hexdigest()) if name else None
-            signed = None  # the OAuth access token, when that is what let this request in
-            if given and not name and oauth:
-                signed = given.decode("latin1")
-                name, made = oauth.identity(signed)
-                shown = registration("oauth", made) if made else None
+            with latency.stage("auth"):
+                name = tokens.who(given) if given else None
+                shown = registration("token", hashlib.sha256(given).hexdigest()) if name else None
+                signed = None  # the OAuth access token, when that is what let this request in
+                if given and not name and oauth:
+                    signed = given.decode("latin1")
+                    name, made = oauth.identity(signed)
+                    shown = registration("oauth", made) if made else None
             if not name:
                 return await refuse(401, b"denied", more=[(b"www-authenticate", oauth.challenge.encode())] if oauth else ())
             if scope["method"] == "POST":
@@ -742,6 +758,7 @@ def front(mcp_app, web_app, tokens, hosts, hooks, oauth=None):
                     message = json.loads(body)
                 except ValueError:
                     message = None  # the SDK answers this
+                latency.route(mcp_route(message, tools))
                 if signed and isinstance(message, dict) and "id" in message and isinstance(message.get("method"), str):
                     await run_in_threadpool(oauth.confirm_use, signed)  # a call, not only a token shown: the app holds what it was last given
                 if isinstance(message, dict) and "id" in message and str(message.get("method")).startswith("events/"):
@@ -765,7 +782,7 @@ def registrations(tokens, oauth):
 
 
 def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint=None,
-             version_file=None, version_history_file=None, version=None):
+             version_file=None, version_history_file=None, version=None, latency_dir=None):
     tokens = Tokens(data / "tokens")
     tokens.load()
     settings = load(data)
@@ -789,7 +806,11 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
         version_file=version_file, history_file=version_history_file, clock=clock
     )
     web = Web(store, data / "web-password", chats=chats, wrote=hooks.bell.set, brands=data / "brands.json", looks=looks, version=runtime_version)
-    app = front(mcp.streamable_http_app(), web, tokens, set(hosts), hooks, oauth)
+    app = front(mcp.streamable_http_app(), web, tokens, set(hosts), hooks, oauth,
+                frozenset(tool.name for tool in mcp._tool_manager.list_tools()))
+    record = latency.recorder(latency_dir, data)
+    if record:
+        app = latency.timed(app, record)
     app.stopping = store.changes.close  # for whoever serves it: see Served
     return app
 
@@ -824,7 +845,8 @@ def main():
     journal = args.file_journal or (resolved.parent / "file-journal" if resolved.name == "data" else None)
     checkpoint = args.file_checkpoint or (resolved.parent / "file-checkpoint" if resolved.name == "data" else None)
     app = make_app(args.data, args.host_name, journal=journal, journal_key=args.file_journal_key, checkpoint=checkpoint,
-                   version_file=args.version_file, version_history_file=args.version_history_file)
+                   version_file=args.version_file, version_history_file=args.version_history_file,
+                   latency_dir=os.environ.get("GALPI_LATENCY_DIR"))  # no option: a unit that names one must still start an older program
     server = Served(uvicorn.Config(app, host="127.0.0.1", port=args.port, access_log=False, log_level="warning", proxy_headers=False))
     try:
         server.run()
