@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import sys
 
 
@@ -14,15 +15,69 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+CONTRACT_DIGEST_PREFIX = "도구 계약 다이제스트: "
+CONTRACT_DIGEST_PLACEHOLDER = "<contract-digest>"
+CONTRACT_DIGEST_PATTERN = re.compile(rf"{re.escape(CONTRACT_DIGEST_PREFIX)}([0-9a-f]{{64}})")
+_NORMALIZE_DIGEST_PATTERN = re.compile(
+    rf"{re.escape(CONTRACT_DIGEST_PREFIX)}(?:[0-9a-f]{{64}}|{re.escape(CONTRACT_DIGEST_PLACEHOLDER)})"
+)
+
+# Pinned normalized digest of the current tool contract, embedded as constant text in inbox's
+# registered description. Callers with stale tool registrations (either a mismatched digest or
+# no marker at all) compare it against inbox()["tool_contract"]["digest"] to detect drift.
+# Updating any tool definition requires updating this pin; tests fail otherwise.
+PINNED_TOOL_CONTRACT_DIGEST = "13544b544e0964d76cd60b7731ee1901ce22b93ae0b5d18a9533015ff4ad3ddb"
+
+
+def format_contract_marker(value=PINNED_TOOL_CONTRACT_DIGEST):
+    return f"{CONTRACT_DIGEST_PREFIX}{value}"
+
+
+def extract_contract_digests(description):
+    if not isinstance(description, str):
+        return []
+    return CONTRACT_DIGEST_PATTERN.findall(description)
+
+
+def tool_definitions(tools):
+    by_name = {t.name: t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools}
+    if len(by_name) != len(tools):
+        raise ValueError("duplicate tool name")
+    return by_name
+
+
+def normalize_tool_definitions(definitions):
+    """Replace only the self-referential digest marker in inbox's description with a placeholder."""
+    inbox = definitions.get("inbox")
+    if not isinstance(inbox, dict) or not isinstance(inbox.get("description"), str):
+        return definitions
+    description = inbox["description"]
+    normalized_description, count = _NORMALIZE_DIGEST_PATTERN.subn(
+        f"{CONTRACT_DIGEST_PREFIX}{CONTRACT_DIGEST_PLACEHOLDER}",
+        description,
+        count=1,
+    )
+    if not count or normalized_description == description:
+        return definitions
+    return {**definitions, "inbox": {**inbox, "description": normalized_description}}
+
+
+def normalized_tool_digest(definitions):
+    return digest(normalize_tool_definitions(definitions))
+
+
+def inbox_contract(tools):
+    """Identifies the running tool contract so callers with stale registrations can detect drift."""
+    definitions = tool_definitions(tools)
+    return {"digest": normalized_tool_digest(definitions), "tool_names": sorted(definitions)}
+
+
 def snapshot():
     from server import build
 
     server = build(None, None, None)
     tools = asyncio.run(server.list_tools())
-    by_name = {t.name: t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools}
-    if len(by_name) != len(tools):
-        raise ValueError("duplicate tool name")
-    return {"tools": by_name, "instructions": server.instructions}
+    return {"tools": tool_definitions(tools), "instructions": server.instructions}
 
 
 def fingerprints(snapshot):

@@ -18,6 +18,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent, ToolAnnotations
+from mcp.types import Tool as MCPTool
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 import uvicorn
@@ -26,6 +27,7 @@ import contracts as ct
 from admin import Tokens
 from chat import Chats
 from files import registration
+import mcp_contract
 from hooks import Hooks
 from looks import Looks, look_registrations
 from oauth import OAuth, load
@@ -174,10 +176,37 @@ def build(store, hooks, chats):
     def presented(ctx):
         return ctx.request_context.request.scope.get("registration")  # of the very credential of this request; without it no attached file
 
-    @mcp.tool(annotations=ADDS_ONCE)
+    def running_tools():
+        # Same conversion as FastMCP.list_tools, read from the registered tools at call time.
+        return [
+            MCPTool(name=i.name, title=i.title, description=i.description, inputSchema=i.parameters,
+                    outputSchema=i.output_schema, annotations=i.annotations, icons=i.icons, _meta=i.meta)
+            for i in mcp._tool_manager.list_tools()
+        ]
+
+    cached_contract = None
+
+    def current_tool_contract():
+        nonlocal cached_contract
+        if cached_contract is None:
+            cached_contract = mcp_contract.inbox_contract(running_tools())
+        return {"digest": cached_contract["digest"], "tool_names": list(cached_contract["tool_names"])}
+
+    @mcp.tool(
+        annotations=ADDS_ONCE,
+        description=(
+            "내 차례인 일, 맡은 일, 멈춘 요청, 최근 결과, 내가 돌리는 추적, 답을 기다리는 대화와 질문을 봅니다. "
+            "먼저 호출하세요. "
+            f"{mcp_contract.format_contract_marker()} "
+            "(등록된 설명에 이 표식이 없거나 응답의 tool_contract.digest와 다르면 도구 목록 갱신이 필요합니다.)"
+        ),
+    )
     def inbox(ctx: Context) -> dict:
-        """내 차례인 일, 맡은 일, 멈춘 요청, 최근 결과, 내가 돌리는 추적, 답을 기다리는 대화와 질문을 봅니다. 먼저 호출하세요."""
-        return hooks.read_inbox(me(ctx)) | {"chats": chats.waiting(me(ctx))}
+        return (
+            hooks.read_inbox(me(ctx))
+            | {"chats": chats.waiting(me(ctx))}
+            | {"tool_contract": current_tool_contract()}
+        )
 
     @mcp.tool(annotations=ENDS)
     def new_work_link(

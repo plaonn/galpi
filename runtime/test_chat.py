@@ -895,7 +895,7 @@ class ReadMarks(ChatCase):
         chat, _ = self.say("하나")
         hooks = Hooks(self.s, "https://x.example")
         hooks.read_inbox("elm"), self.c.waiting("elm"), hooks._news("elm"), self.c.show(chat)
-        self.c.read(chat, me="lark")
+        self.refused("내 대화가 아닙니다", self.c.read, chat, me="lark")
         self.assertEqual(self.marks(chat), [False])
         self.c.read(chat, me="elm")
         self.c.say(chat, "둘")
@@ -1158,7 +1158,8 @@ class Naming(ChatCase):
 
     def test_only_its_own_assistant_is_told_and_no_answer_is_held_back(self):
         side = self.side()
-        self.assertEqual((self.hint(side, "lark"), self.hint(side, None), self.hint(self.home["elm"])), (None, None, None))
+        self.refused("내 대화가 아닙니다", self.c.read, side, me="lark")
+        self.assertEqual((self.hint(side, None), self.hint(self.home["elm"])), (None, None))
         m = self.say("응", chat=side)[1]
         self.c.reply("elm", side, [m], "네, 좋아요.", "answered")
         self.assertEqual((self.name(side), self.hint(side)), (self.AFTER, NAME_IT))
@@ -1184,7 +1185,8 @@ class Naming(ChatCase):
         m = self.say("그림책은 낮은 곳에 놓고, 주제별로 나눠 줘", chat=side)[1]
         self.assertEqual((self.name(side), self.hint(side)), ("책장 배치", None))
         self.assertEqual(self.c.reply("elm", side, [m], "네, 그림책은 아래에 두고 주제별로 나눴어요.", "answered")["title_hint"], NAME_WELL)
-        self.assertEqual((self.hint(side), self.hint(side, "lark"), self.hint(side, None)), (NAME_WELL, None, None))
+        self.assertEqual((self.hint(side), self.hint(side, None)), (NAME_WELL, None))
+        self.refused("내 대화가 아닙니다", self.c.read, side, me="lark")
         self.assertEqual(self.name(side), "책장 배치")
         out = self.c.change("elm", side, "작은 도서관 책장 배치와 주제 분류")
         self.assertEqual((out["title"], self.auto(side), self.hint(side), "title_hint" in out), ("작은 도서관 책장 배치와 주제 분류", 1, None, False))
@@ -1789,6 +1791,9 @@ class BeforePuttingAway(ChatCase):
         t_up = self.c.reply("elm", side, [m_up], "상위 작업 맡을게요", "taking", "상위 일", "끝", self.at(3))["task"]["id"]
         self.holds(side, ["끝나지 않은 작업"], ["끝나지 않은 작업"])
         self.refused("사용자가 화면에서", self.c.change, "elm", side, archived=True, anyway=True)
+        with self.assertRaises(Refused) as no:
+            self.c.change("elm", side, archived=True)
+        self.assertNotIn("하위 갈래", str(no.exception))  # the open child is not named as a reason
         self.c.track(t_up, 1, True, "elm")
         self.holds(side)
         self.c.propose("elm", t_up, "결정", ["가", "나"], "", "이유")
@@ -1808,7 +1813,7 @@ class BeforePuttingAway(ChatCase):
 
     def test_nothing_is_said_to_anyone_else(self):
         side, _ = self.branch("비밀 이야기")
-        self.assertNotIn("archive", self.c.read(side, me="lark"))
+        self.refused("내 대화가 아닙니다", self.c.read, side, me="lark")
         self.assertNotIn("archive", self.c.read(side))
         self.assertNotIn(side, str(self.c.mine("lark")))
 
@@ -2658,7 +2663,8 @@ class Beginning(ChatCase):
         said = self.c.start("elm", "", message=self.c.show(one)["messages"][0]["id"], title="말에서")["id"]
         self.assertEqual([self.guide(x) for x in (kid, said, self.trip, self.base, two)], ["비용은 표로", "비용은 표로", None, None, None])
         self.assertNotIn("비용은 표로", str([self.c.read(x, me="elm") for x in (two, self.trip, self.base)]) + str(self.c.mine("elm")) + str(self.c.waiting("elm")))
-        self.assertEqual([self.guide(one, "lark"), self.guide(one, None), "project" in self.c.read(one, before=99999, me="elm")], [None, None, False])  # nobody else, and not with every page further back
+        self.assertEqual([self.guide(one, None), "project" in self.c.read(one, before=99999, me="elm")], [None, False])  # nobody else, and not with every page further back
+        self.refused("내 대화가 아닙니다", self.c.read, one, me="lark")
         self.assertNotIn("비용은 표로", str([self.c.show(x) for x in (one, kid, self.base)]))  # nothing in the conversations themselves
         self.assertEqual(len(self.dump()["messages"]), words + 2)
         marked = lambda: {c["id"] for c in self.c.state()["chats"] if c.get("guided") == p}
@@ -2707,7 +2713,8 @@ class Beginning(ChatCase):
         kid = self.c.start("elm", "업체", parent=one)["id"]
         task = self.c.reply("elm", kid, [self.c.read(kid)["waiting"][0]["id"]], "네", "taking", "일", "끝", self.at(5))["task"]["id"]
         self.c.act(task, 1, "move", to="lark")
-        for x in (one, kid, self.home["lark"]):
+        self.refused("내 대화가 아닙니다", self.c.read, one, me="lark")
+        for x in (kid, self.home["lark"]):  # the branch of nothing but the task went with it
             self.assertIsNone(self.guide(x, "lark"))
         self.assertNotIn("비용은", str(self.s.get(task)) + str(self.c.about(task)))
 

@@ -476,6 +476,9 @@ ABOVE = ("이 갈래가 시작된 말이 답한 앞선 말들의 원문이고 �
 NOT_ABOVE = "이 갈래가 시작된 답장 체인에 없는 메시지입니다."  # the same for one that is beside it, later, elsewhere or nowhere
 
 
+NOT_READABLE = "읽을 수 있는 내 대화가 아닙니다."  # the same for another assistant's and for none, so neither can be told apart
+
+
 ONCE = re.compile(r"[0-9a-f]{32}")  # the random name a page gives one sending: 128 bits
 SAID = "SELECT s.ended,m.* FROM said s JOIN messages m ON m.id=s.message WHERE s.once=?"
 
@@ -1029,12 +1032,15 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 " WHERE c.who=? AND m.sender=? AND m.handled_at IS NULL GROUP BY c.id ORDER BY since", (me, USER))])
 
     def read(self, ref, before=None, me=None, presented=None):
-        """me: the assistant reading. Only the one whose conversation it is moves the read mark, and never backwards.
+        """me: the assistant reading, who is given only a conversation of its own and moves its read mark, never backwards.
         presented: the registration the request was made with; attached files show only under it."""
         mine = self._confirmed(me, presented)
 
         def work(db, now):
-            c = self._chat(db, ref)
+            c = db.execute("SELECT * FROM chats WHERE id=?", (number(ref, "H"),)).fetchone()
+            if me is not None and (not c or c["who"] != me):
+                raise Refused(NOT_READABLE)
+            c = c or self._chat(db, ref)
             out = {"chat": f"H-{c['id']}", "with": c["who"], "title": c["title"], "now": stamp(now)} | (self._to_name(db, c) if me == c["who"] else {})
             start, first, threads = self._anchor(db, c), self._origin(db, c), self._threads(db, c["id"])
             if start and start["who"] == c["who"]:  # after a move to another assistant, only what the task itself says
@@ -2862,7 +2868,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             below = len(held["below"])
             if archived and not c["archived_at"] and not (anyway and me == USER):
                 counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below}
-                left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key]]
+                left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
                 if any(counts[key] for key in (ASKS_USER if me == USER else STOPS_ASSISTANT) if key != "words"):
                     raise Refused(f"{'와 '.join(left)}가 있습니다. " + ("그래도 보관하려면 다시 확인해 주세요." if me == USER else "보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다."), counts)
             auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1 if naming or means(title) else 2
