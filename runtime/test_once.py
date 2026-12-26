@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import re
+import time
 import unittest
 
 from starlette.testclient import TestClient
@@ -520,6 +521,33 @@ class OnceScreen(test_ui.Page):
         self.until("", self.box(page).input_value)
         self.shown(page, "느린 저장").wait_for()
         self.assertEqual((self.shown(page, "느린 저장").count(), self.saved("느린 저장"), len(self.posts)), (1, 1, 1))
+
+    def test_the_following_refresh_keeps_the_shown_messages_in_place(self):
+        fixed = time.time()
+        self.s.clock = lambda: fixed
+        page = self.open(width=1440)
+        self.write(page, "첫마디")
+        self.shown(page, "첫마디").wait_for()
+        page.wait_for_load_state("networkidle")
+        slow = self.held(page, self.CHAT)
+        self.write(page, "둘째")
+        self.shown(page, "둘째").wait_for()
+        page.evaluate("window.__first = document.querySelector('.message')")
+        page.evaluate("document.activeElement.blur()")
+        first = page.locator(".message", has_text="첫마디")
+        first.hover()
+        seen = lambda: page.locator(".act").evaluate_all("(all) => all.filter((e) => getComputedStyle(e).opacity === '1').map((e) => e.textContent)")
+        self.assertEqual(seen(), ["답장", "갈래로 이어가기", "작업으로 맡기기", "갈래로 이어가기"])
+        route = self.arrived(page, slow)[0]
+        self.release()
+        route.continue_()
+        page.wait_for_function("() => !pressed && !later && !asking")
+        self.assertTrue(page.evaluate("window.__first === document.querySelector('.message')"))
+        self.assertEqual(seen(), ["답장", "갈래로 이어가기", "작업으로 맡기기", "갈래로 이어가기"])
+        m = self.c.read("H-1")["waiting"][-1]["id"]
+        self.c.reply("elm", "H-1", [m], "잘 받았어요", "noted")
+        page.evaluate("refresh()")
+        self.shown(page, "잘 받았어요").wait_for()
 
 
 if __name__ == "__main__":

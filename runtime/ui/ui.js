@@ -1986,8 +1986,12 @@ function saved(id, out, it, direct) {
   const data = current?.chat?.id === id ? current : null;
   if (data) {
     const gone = new Set(m ? (m.files || []).map((f) => f.id) : it.files);
-    if (data.staged) data.staged = data.staged.filter((f) => !gone.has(f.id));
-    data.talked = [...(data.talked || []), ...(data.cards || []).filter((x) => ended.includes(x.id) && x.task).map((x) => x.task)];
+    if (data.staged) {
+      data.staged = data.staged.filter((f) => !gone.has(f.id));
+      if (!data.staged.length) delete data.staged;
+    }
+    const more = (data.cards || []).filter((x) => ended.includes(x.id) && x.task).map((x) => x.task);
+    if (more.length) data.talked = [...(data.talked || []), ...more];
     data.cards = (data.cards || []).filter((x) => !ended.includes(x.id));
     if (m && !data.messages.some((x) => x.id === m.id)) {
       const after = data.messages.findIndex((x) => x.id > m.id);
@@ -1997,8 +2001,11 @@ function saved(id, out, it, direct) {
   if (route().key !== `chat/${id}`) return; // another screen is left as it is
   if (direct) { // to the end of what was said, as after any sending
     shown = null;
-    firstRead.delete(id);
-    if (data && m) data.read0 = m.id;
+    if (data && m) {
+      const top = Math.max(data.chat.read || 0, data.messages.findLast((x) => x.from !== "user")?.id ?? 0);
+      firstRead.set(id, top);
+      data.read0 = top;
+    } else firstRead.delete(id);
   }
   drawn = ""; // what was chosen for the next words is not part of what the server says, so that alone would not draw it again
   if (data && m) draw(direct);
@@ -2017,8 +2024,8 @@ async function lookUp() {
       if (unsure.get(id) !== it) continue; // being sent again by now: that one tells
       await clearSent(`say/${id}`, null, it.raw);
       if (unsure.get(id) !== it) continue;
-      saved(id, out, it, false);
       if (unsent.some((x) => x.text === it.text)) keepUnsent(unsent.filter((x) => x.text !== it.text)); // its box was gone before this was known
+      saved(id, out, it, false);
       toast("보낸 말이 저장된 것을 확인했어요.");
       refresh();
     }
@@ -2615,8 +2622,10 @@ function draw(force = false) {
     shown = onScreen = null;
     return;
   }
-  const { now, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
-  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, current && { ...current, now: 0 }, now.slice(0, 16), unsent]);
+  const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
+  const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
+  const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
+  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent]);
   const beside = r.screen === "chat" && panelShown(current);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) return;
