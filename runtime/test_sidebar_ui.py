@@ -190,7 +190,7 @@ class Sidebar(SidebarBase):
         for width in (390, 1200):
             with self.subTest(width=width):
                 page, errors, row = self.open_at(width)
-                temp, named = row("새 갈래"), row("정한 이름")
+                temp, named = row("제주 숙소 알아보자"), row("정한 이름")
                 style = lambda r: r.locator("strong").evaluate("(e) => getComputedStyle(e).fontStyle")
                 self.assertEqual((style(temp), style(named)), ("italic", "normal"))
                 self.assertIn("임시 제목", temp.locator(".chat-row").inner_text())
