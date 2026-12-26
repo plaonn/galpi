@@ -816,10 +816,10 @@ const TERM_ORIGIN = {
   user_button: "사용자 직접 설정",
   assistant_interpreted: "비서 해석",
   plan: "맡을 때 설정",
-  legacy_alarm: "표현 경보",
+  legacy_snapshot: "이전 버전의 보류",
   default: "일반 작업 기본값",
 };
-const TERM_LABEL = { hold: "검수 필요", release: "검수 없이 보고", aside: "옆길(별도 언급)" };
+const TERM_LABEL = { no_effect: "검수 조건 변경 없음", hold: "검수 필요", release: "검수 없이 보고", aside: "옆길(별도 언급)" };
 const SCOPE_LABEL = { task: "작업 전체 유지", result: "이 결과 한정" };
 
 function highlightSource(src) {
@@ -845,7 +845,8 @@ function reviewTermsBox(t) {
   const result = rt.scope === "result";
   const undo = released && rt.origin === "assistant_interpreted";
   const label = reported ? "검수 없이 보고 완료" : held ? "검수 필요" : released ? "검수 없이 보고 가능" : rt.late_lookup ? "보고 조건" : "일반 작업";
-  const sentence = reported ? rt.reason : held
+  const pending = rt.pending_inputs?.length && working;
+  const sentence = pending && !held ? "비서가 새 원문을 확인하고 있어요. 지금 하실 일은 없어요." : reported ? rt.reason : held
     ? (result ? "이번 결과는 내가 직접 확인해요." : "이 작업은 다시 열어도 내가 직접 확인해요.")
     : released
       ? (result ? "결론과 근거, 조사 사실이 모두 같은 이번 결과만 바로 보고할 수 있어요." : "같은 작업에서 결과가 바뀌어도 확인을 마치면 바로 보고할 수 있어요.")
@@ -857,12 +858,12 @@ function reviewTermsBox(t) {
     setTerm(e.currentTarget, { term: "hold", scope: "task", ...(undo ? { reverts: rt.event } : {}) }, "이 작업은 내가 직접 확인해요."));
   const terms = h("section", { class: `review-terms rt-${rt.state}`, "aria-label": `‘${t.title}’ 검수 조건` },
     h("div", { class: "rt-head" },
-      h("h3", {}, label),
+      h("h3", {}, pending && !held ? "비서 확인 중" : label),
       !plain && h("span", { class: `origin-badge orig-${rt.origin}` }, TERM_ORIGIN[rt.origin] || rt.origin)),
     h("p", { class: "rt-summary" }, sentence),
     rt.source && h("div", { class: "rt-source" },
       h("blockquote", {}, highlightSource(rt.source)),
-      link("근거 원문 보기", chatHash(rt.source.chat, rt.source.message, t.id))),
+      rt.source.message && link("근거 원문 보기", chatHash(rt.source.chat, rt.source.message, t.id))),
     working && !t.report_consent?.granted && h("div", { class: "buttons" },
       held || rt.late_lookup ? allow() : lock(), rt.late_lookup && lock()),
     (history.length > 0 || rt.alarm) && fold(`rt-log/${t.id}`, `검수 조건 기록 ${history.length}개`,
@@ -877,7 +878,7 @@ function reviewTermsBox(t) {
         e.expired_by_resume && h("span", { class: "dim" }, " · 재개로 종료"),
         e.lapsed_why && h("p", { class: "dim" }, e.lapsed_why),
         e.source && h("div", { class: "rt-source" }, h("blockquote", {}, highlightSource(e.source)),
-          link("원문", chatHash(e.source.chat, e.source.message, t.id))))))));
+          e.source.message && link("원문", chatHash(e.source.chat, e.source.message, t.id))))))));
   const canStand = working && !t.unresolved?.length && !t.to_decide && !t.to_answer;
   const showPlain = plain && working;
   return [

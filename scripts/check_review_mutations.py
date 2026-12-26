@@ -1,0 +1,83 @@
+"""Negative controls for the review boundary. Run in a fresh test process.
+Only replaces methods in memory. Each test creates its own disposable store.
+"""
+import inspect
+from pathlib import Path
+import sys
+import textwrap
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
+import chat
+import review
+import review_migration as migration
+
+BOUNDARY = "test_review_v2.Boundary."
+TERMS = "test_review_terms."
+SNAPSHOT = "test_review_v2.Snapshot.test_snapshot_and_exact_partial_retirement_once"
+PROBES = [
+    ("pending", chat.Chats, "_report", "if rv.pending(", "if False and rv.pending(",
+     BOUNDARY + "test_ambiguous_ownership_survives_assistant_selection"),
+    ("dynamic veto", review, "pending", 'mid, eid = s.get("source_message"), s.get("source_event")',
+     'if "검수 필요" in s["text"]: return [s]\n        mid, eid = s.get("source_message"), s.get("source_event")',
+     BOUNDARY + "test_no_live_language_classifier"),
+    ("hold", chat.Chats, "_report", "if wanted:", "if False and wanted:",
+     BOUNDARY + "test_reply_cannot_clear_unclassified_or_erase_hold"),
+    ("command", chat.Chats, "record_review_term", "if not _exact_command(", "if False and not _exact_command(",
+     BOUNDARY + "test_reply_cannot_clear_unclassified_or_erase_hold"),
+    ("target", chat.Chats, "_current_instruction", "or not self._instruction_target(", "or False and not self._instruction_target(",
+     TERMS + "AdversarialReviewTerms.test_actor_turn_foreign_task_ambiguous_multitask_and_result_binding"),
+    ("contract", chat.Chats, "_report", "if not contract and not (released", "if False and not contract and not (released",
+     BOUNDARY + "test_legacy_connector_does_not_bypass_typed_result"),
+    ("permission", chat.Chats, "_report", "self._settled_first(db, t)", "pass",
+     "test_cards.Permission.test_no_way_around_a_permission"),
+    ("result", chat.Chats, "_review_terms_eval", "elif evidence is not None and", "elif False and evidence is not None and",
+     TERMS + "AuditCase1To16.test_case02_result_only_release_postdates_review_after_and_blocks_fact_mutation"),
+    ("snapshot", chat.Chats, "_review_terms_eval", 'holds.extend(rv.snapshots(db, t["id"]))', "pass", SNAPSHOT),
+    ("manifest", migration, "apply_once", 'm["text"] == approval_command(manifest)', "True", SNAPSHOT),
+    ("shared reply", review, "route", "if parent and not commanded:", "if False and parent and not commanded:",
+     BOUNDARY + "test_a_reply_to_the_answer_of_a_shared_request_asks_all_its_tasks"),
+    ("deep reply", review, "_thread", "todo += [", "if m == start: todo += [",
+     BOUNDARY + "test_a_reply_far_down_a_thread_still_asks_every_task_of_the_request"),
+    ("late thread", review, "_thread", "todo += [", "if m == start: todo += [",
+     BOUNDARY + "test_a_task_registered_after_a_long_thread_gets_all_of_it"),
+    ("too long", review, "_thread", "return None", "return seen",
+     BOUNDARY + "test_a_thread_longer_than_is_followed_asks_instead_of_closing"),
+    ("narrowed", review, "_narrowed", "FROM own_tasks WHERE message=?1", "FROM own_tasks WHERE message=?1 AND 0",
+     BOUNDARY + "test_a_thread_the_user_put_on_one_task_is_not_widened_past_that"),
+    ("exact candidates", migration, "check", "and all(canonical(x) in rows for x in manifest)", "", SNAPSHOT),
+    ("question owner", review, "_asked_about", "AND t.worker=q.actor", "",
+     BOUNDARY + "test_a_question_recorded_without_a_message_still_leads_to_its_task"),
+    ("successor", chat.Chats, "_review_terms_view", "return out if reader is None else", "return out if True else",
+     BOUNDARY + "test_a_successor_gets_no_words_of_the_old_conversation_from_review_terms"),
+    ("planned cleanup", migration, "eligible", 'or plan and plan["plan"]["review"] == "required"', "",
+     "test_review_v2.Snapshot.test_work_planned_for_review_is_never_offered_for_cleanup"),
+]
+
+
+def run(name):
+    test = unittest.defaultTestLoader.loadTestsFromName(name)
+    result = unittest.TestResult()
+    test.run(result)
+    if result.errors or result.skipped or result.testsRun != 1:
+        raise RuntimeError(name, result.errors, result.skipped)
+    return result.failures
+
+
+def main():
+    for label, owner, method, old, new, case in PROBES:
+        fn = getattr(owner, method)
+        source = textwrap.dedent(inspect.getsource(fn))
+        if source.count(old) != 1 or run(case):
+            raise RuntimeError("invalid baseline", label)
+        changed = {}
+        exec(compile(source.replace(old, new), "<synthetic mutation>", "exec"), fn.__globals__, changed)
+        with patch.object(owner, method, changed[method]):
+            if not run(case):
+                raise AssertionError("survived: " + label)
+        print("detected", label)
+
+
+if __name__ == "__main__":
+    main()

@@ -32,6 +32,14 @@ def register(folder, names):
     write_private(folder / "tokens", "".join(f"{n}:{hashlib.sha256(TEST_TOKENS[n].encode()).hexdigest()}\n" for n in names))
 
 
+def classify(case, task, term="no_effect"):
+    inputs = case.ok("elm", "get_record", ref=task)["review_terms"]["pending_inputs"]
+    for item in inputs:
+        text = item["text"]
+        case.ok("elm", "record_review_term", task=task, turn=1, term=term, source_message=item["source_message"],
+                quote=text, quote_start=0, quote_end=len(text), reason="합성 원문 대조")
+
+
 class Live(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -116,11 +124,16 @@ class Live(unittest.TestCase):
         for text in ("report_only=true", "보고 허용", "review_action=request", "이야기 중"):
             self.assertIn(text, actual)
 
-    def test_the_tools_and_their_inputs_are_the_same_but_for_read_context_and_the_consent_request(self):
+    def test_public_tool_inputs_and_review_v2(self):
         tools = {t.name: t for t in self.call("elm")}
         self.assertEqual(len(tools), 38)
         self.assertEqual(sorted(tools["request_report_consent"].inputSchema["properties"]), ["task", "text", "turn"])
-        self.assertIn("record_review_term", tools)
+        review = tools["record_review_term"].inputSchema
+        self.assertIn("source_message", review["required"])
+        self.assertIn("no_effect", review["properties"]["term"]["enum"])
+        for name in ("source_event", "also_unrelated"):
+            self.assertIn(name, review["properties"])
+            self.assertNotIn(name, review["required"])
         self.assertIn("record_standing", tools)
         action = tools["reply"].inputSchema["properties"]["review_action"]["anyOf"][0]["enum"]
         self.assertEqual(action, ["explain", "verify", "revise", "request"])
@@ -141,12 +154,15 @@ class Live(unittest.TestCase):
         ask = dict(chat=h, messages=[m], result="taking", title="검토", text="네", done_when="요약", report_only=True,
                    next_check="2099-01-01T09:00:00Z")
         plan = dict(v=1, responsibility="take", plan=PLAN)
-        for bad in (None, {}, plan | {"plan": {}}, plan | {"v": 2}, plan | {"user_approved": True}):
+        for bad in ({}, plan | {"plan": {}}, plan | {"v": 2}, plan | {"user_approved": True}):
             self.assertTrue(self.call("elm", ("reply", ask | {"contract": bad}))[0].isError)
         t = self.ok("elm", "reply", **ask, contract=plan)["task"]["id"]
         self.assertEqual(self.ok("elm", "get_record", ref=t)["work_contract"]["sources"], [m])
         done = dict(task=t, turn=1, outcome="completed", summary=SUMMARY, evidence=PROOF, report_only=True, contract=result(m))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
+        self.assertTrue(self.call("elm", ("done", done))[0].isError)
+        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])
+        classify(self, t)
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         self.assertEqual(client.get("/api/chats/" + h).json()["messages"][-1]["text"], SUMMARY)
@@ -175,6 +191,8 @@ class Live(unittest.TestCase):
                     contract=attested(m, info["evidence_event"]))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
         self.assertTrue(self.call("elm", ("done", done | dict(evidence=["다른 결과"])))[0].isError)
+        self.assertTrue(self.call("elm", ("done", done))[0].isError)
+        classify(self, t)
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         chat = client.get("/api/chats/" + h).json()
@@ -364,6 +382,34 @@ class Live(unittest.TestCase):
         self.assertEqual(client.post(f"/api/flag/{warning}", headers={"Origin": self.url}, json={}).status_code, 200)
         self.assertTrue(self.call("elm", ("settle_warning", args))[0].isError)
 
+    def test_record_history_keeps_the_old_conversation_from_a_successor(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        h = self.ok("elm", "open_chat", title="담당 교체")["id"]
+        def said(text):
+            self.assertEqual(send("say/" + h, text=text).status_code, 200)
+            return self.ok("elm", "read_chat", chat=h)["waiting"][-1]["id"]
+        # Something said here before the task keeps the conversation with its assistant when the task goes to another.
+        self.ok("elm", "reply", chat=h, messages=[said("안녕")], result="answered", text="네")
+        t = self.ok("elm", "reply", chat=h, messages=[said("표 만들어 줘")], result="taking", text="네", title="표",
+                    done_when="표", next_check="2099-01-01T09:00:00Z")["task"]["id"]
+        for term, words in (("hold", "CANARY-HOLD 결과는 내가 검수할게"), ("no_effect", "CANARY-PRIVATE 병원에 다녀올게")):
+            m = said(words)
+            self.ok("elm", "reply", chat=h, messages=[m], result="answered", text="네")
+            self.ok("elm", "record_review_term", task=t, turn=1, term=term, source_message=m, quote=words,
+                    quote_start=0, quote_end=len(words), reason="CANARY-WHY 원문 대조")
+        kept = [e for e in self.ok("elm", "get_record", ref=t)["history"] if e["action"] == "검수 조건"]
+        self.ok("elm", "reassign", task=t, to="lark", reason="담당 교체", summary="표를 이어 만듭니다")
+        self.ok("lark", "inbox")  # the task leaves the conversation, which stays elm's
+        self.assertNotEqual(self.ok("lark", "get_record", ref=t)["chat"], h)
+        for who in ("lark", "elm"):
+            record = self.ok(who, "get_record", ref=t)
+            self.assertNotIn("CANARY", json.dumps([record["history"], record["review_terms"]], ensure_ascii=False), who)
+        seen = [e for e in self.ok("lark", "get_record", ref=t)["history"] if e["action"] == "검수 조건"]
+        self.assertEqual([(e["term"], e["source_message"], e["source_hash"]) for e in seen],
+                         [(e["term"], e["source_message"], e["source_hash"]) for e in kept])
+        self.assertIn("CANARY-HOLD", client.get("/api/tasks/" + t).text)
+
     def test_report_review_and_web_authority(self):
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
@@ -374,8 +420,14 @@ class Live(unittest.TestCase):
             return self.ok("elm", "reply", chat=h, messages=[m], result="taking", text="네", title="설명", done_when="결론",
                            next_check="2099-01-01T09:00:00Z", report_only=report)["task"]["id"]
         t = take(True)
-        done = dict(task=t, turn=1, outcome="completed", summary="두 항목입니다.", evidence=["표"], report_only=True)
+        from test_contracts import result
+        m = self.ok("elm", "get_record", ref=t)["asked"][0]["id"]
+        done = dict(task=t, turn=1, outcome="completed", summary="두 항목입니다.", evidence=["표"], report_only=True,
+                    contract=result(m, late=True))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
+        self.assertTrue(self.call("elm", ("done", done))[0].isError)
+        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])
+        classify(self, t)
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         self.assertEqual(client.get("/" + t).status_code, 200)
@@ -398,6 +450,7 @@ class Live(unittest.TestCase):
         self.assertEqual(result["task"]["turn"], 3)
         # taken back: only the user, on the page, can waive the review they said they want
         c = take(False, "설계 설명해 줘. 결과는 내가 검수할게")
+        classify(self, c, "hold")
         self.ok("elm", "done", task=c, turn=1, outcome="completed", summary="셋을 확인했습니다.", evidence=["표"])
         self.ok("elm", "withdraw_request", ref=c, turn=2, why="한 번 더 봄", next_action="확인", next_check="2099-01-01T09:00:00Z")
         follow = dict(task=c, turn=3, outcome="completed", summary="셋을 확인했습니다.", evidence=["표", "다시 센 표"], report_only=True)
@@ -486,15 +539,18 @@ class Live(unittest.TestCase):
         self.assertEqual(hidden(), [])
 
     def test_an_assistant_that_only_promises_is_seen_through_the_whole_way(self):
-        """The reason this exists: over MCP, words alone are refused, and a taken task that is not done shows as stuck."""
+        """The reason this exists: over MCP, words alone are delivered with a warning the user sees, and a taken task that is not done shows as stuck."""
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
         home = next(c["id"] for c in client.get("/api/state").json()["chats"] if c["who"] == "elm" and c["base"])
         self.assertEqual(send("say/" + home, text="정산 왜 늦는지 봐 줘").status_code, 200)
         self.assertIn(home, [c["chat"] for c in self.ok("elm", "inbox")["chats"]])
         m = self.ok("elm", "read_chat", chat=home)["waiting"][-1]["id"]
-        words = self.call("elm", ("reply", {"chat": home, "messages": [m], "result": "answered", "text": "네, 확인해서 알려드릴게요."}))[0]
-        self.assertTrue(words.isError)
+        words = self.ok("elm", "reply", chat=home, messages=[m], result="answered", text="네, 확인해서 알려드릴게요.")
+        self.assertIn("flagged", words)
+        self.assertIn("words", [i["kind"] for i in client.get("/api/state").json()["stalled"]])
+        self.assertEqual(send("say/" + home, text="그럼 맡아서 봐 줘").status_code, 200)
+        m = self.ok("elm", "read_chat", chat=home)["waiting"][-1]["id"]
         soon = datetime.fromtimestamp(int(time.time()) + 2, timezone.utc).isoformat()
         task = self.ok("elm", "reply", chat=home, messages=[m], result="taking", text="네, 확인해서 알려드릴게요.",
                        title="정산 지연", done_when="원인을 적음", next_check=soon)["task"]["id"]

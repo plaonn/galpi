@@ -16,10 +16,12 @@ class CardCase(ChatCase):
         super().setUp()
         self.h = self.home["elm"]
 
-    def work(self, title="배포", chat=None, ask=None, report=False):
+    def work(self, title="배포", chat=None, ask=None, report=False, hold=False):
         self.c.say(chat or self.h, ask or title, cards=[])
         m = self.c.read(chat or self.h, me="elm")["waiting"][-1]["id"]
         t = self.c.reply("elm", chat or self.h, [m], "네", "taking", title, "끝", self.at(200), report_only=report)["task"]["id"]
+        if hold:
+            self.classify(t, "hold")
         self.now += 60
         return t
 
@@ -54,7 +56,12 @@ class CardCase(ChatCase):
         self.now += 60
 
     def tell(self, t, turn=1, evidence=("새 시험 기록",), summary="바꾸고 시험까지 마쳤습니다."):
-        return self.c.done("elm", t, turn, "completed", summary, list(evidence), report_only=True)
+        terms = self.c.about(t)["review_terms"]
+        if terms["state"] == "default_report":
+            self.classify(t)
+        exact = terms["scope"] == "result" or self.c.task(t).get("report_consent")
+        return self.c.done("elm", t, turn, "completed", summary, list(evidence), report_only=True,
+                           contract=None if exact and not self.c.task(t).get("contract") else self.late(t))
 
     def look(self, get):
         return self.s._look(lambda db, now: get(db))
@@ -73,7 +80,7 @@ class Ending(CardCase):
         for kind in ("choice", "permission", "question", "review", "failure", "consent"):
             chat = self.c.open("elm", kind)["id"]
             t = (self.handed(kind, "not_completed" if kind == "failure" else "completed", chat=chat) if kind in ("review", "failure") else
-                 self.handed(kind, chat=chat, ask="설계 비교해 줘. 내가 검수할게") if kind == "consent" else self.work(kind, chat))
+                 self.handed(kind, chat=chat, ask="설계 비교해 줘. 내가 검수할게", hold=True) if kind == "consent" else self.work(kind, chat))
             if kind in ("choice", "permission"):
                 self.c.propose("elm", t, "색", ["가", "나"], "", "이유", kind)
             elif kind == "question":
@@ -343,7 +350,7 @@ class Anew(CardCase):
 
     def test_taken_back_by_the_assistant_after_it_ended(self):
         """`withdrawn` alone is the assistant's; one that ended says so beside it, and never where the assistant took the result back."""
-        t = self.handed(ask="비교해 줘. 내가 검수할게")
+        t = self.handed(ask="비교해 줘. 내가 검수할게", hold=True)
         self.answer(self.words(task=t)[0], task="")
         last = lambda: self.c.show(self.h)["results"][-1]
         self.assertEqual((last()["verdict"], last()["expired"], self.c.task(t).get("report_consent")), ("withdrawn", True, None))  # nothing to agree to
@@ -363,7 +370,7 @@ class Anew(CardCase):
         self.assertEqual((came["replaces"], came["message"], came["chat"]), (d, m, self.h))
 
     def test_a_question_about_reporting(self):
-        t = self.handed(ask="비교해 줘. 내가 검수할게")
+        t = self.handed(ask="비교해 줘. 내가 검수할게", hold=True)
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.c.ask_report("elm", t, 3, "알려도 될까요?")
         self.now += 60
@@ -453,7 +460,7 @@ class Permission(CardCase):
         self.tell(t)
 
     def test_even_with_the_users_word_that_a_report_will_do(self):
-        t = self.handed(ask="비교해 줘. 내가 검수할게")
+        t = self.handed(ask="비교해 줘. 내가 검수할게", hold=True)
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         v = self.c.task(t)["report_consent"]
         self.c.act(t, 3, "consent_report", scope="evidence", basis=v["basis"], seen=v["seen"])
@@ -508,21 +515,22 @@ class Objective(CardCase):
         self.assertNotIn("report_consent", self.c.task(t))
         self.assertTrue(self.c.ask_report("elm", t, 3, "알려도 될까요?")["not_needed"])
         self.assertEqual(self.c.state()["consents"], [])
-        self.c.done("elm", t, 3, "completed", "결과", ["근거"], report_only=True)
+        self.tell(t, 3, ["근거"], "결과")
         v = self.s.get(t)
         self.assertEqual((v["result"], [e["actor"] for e in v["history"] if e["action"] == "끝냄"]), ("completed", ["elm", "elm"]))  # the user accepted nothing
 
     def test_what_the_user_wants_to_judge_stays_theirs(self):
         for ask in ("내가 검수할게", "마음에 드는지 볼게", "승인 받고 배포해"):
-            t = self.handed("일", ask=ask)
+            t = self.handed("일", ask=ask, hold=True)
             self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
             self.refused("허용 없이는", self.tell, t, 3)
         t = self.handed("둘")
         self.words("결과는 내가 직접 볼게", task=t)
+        self.classify(t, "hold")
         self.answer(self.c.read(self.h)["waiting"][-1]["id"])
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.refused("허용 없이는", self.tell, t, 3)
-        t = self.work("셋")
+        t = self.work("셋", hold=True)
         self.c.done("elm", t, 1, "completed", "결과", ["근거"], ["색이 마음에 드는지"])  # it was theirs to judge as it was asked
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.refused("허용 없이는", self.tell, t, 3)
@@ -635,7 +643,7 @@ class StepsWithIt(CardCase):
         self.assertEqual(self.c.show(h)["steps"]["steps"][0]["awaits"], USER)
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.assertNotIn("awaits_user", label())
-        told = self.c.done("elm", t, 3, "completed", "결과", ["근거"], report_only=True)
+        told = self.tell(t, 3, ["근거"], "결과")
         self.assertEqual((told["steps"]["next_step"]["text"], told["steps"]["done"]), ("둘째", 1))
         self.assertEqual(len(self.c.show(h)["own"]), 1)  # nothing was begun by it
         self.now += 60

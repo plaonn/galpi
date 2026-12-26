@@ -74,6 +74,7 @@ class ReviewCases(CardCase):
 
     def test_d01_past_failure_investigation_planned(self):
         h, m, t = self.typed_take("어제 야간 배치 실패 원인 조회해서 보고해 줘", outside="none")
+        self.classify(t)
         findings = ["어제 03:00 배치 job-42 타임아웃으로 실패함", "DB 락 경합 42초 확인"]
         out = self.c.done("elm", t, 1, "completed", "어제 배치 작업이 DB 락 경합으로 실패했습니다. 원인 조회를 마쳤습니다.",
                           ["배치 로그 sample 확인", "락 통계 조회 완료"], report_only=True,
@@ -88,7 +89,8 @@ class ReviewCases(CardCase):
         h = self.c.open("elm", "후행")["id"]
         _, m = self.say("어제 배치 실패 원인 조회해 줘", chat=h)
         t = self.c.reply("elm", h, [m], "조회할게요.", "taking", "배치 실패 조회", "원인 파악", self.at(200))["task"]["id"]
-        # Legacy call without contract hits UNSURE regex on "실패했습니다"
+        self.classify(t)
+        # A legacy call lacks a completion contract.
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "어제 배치가 타임아웃으로 실패했습니다.", ["로그 확인: 실패함"], report_only=True)
         # Plain v1 Result without late=True is still refused (preserves legacy isolation)
@@ -103,13 +105,14 @@ class ReviewCases(CardCase):
         self.assertEqual(out["task"]["result"], "completed")
         self.assertEqual(self.c.task(t)["contract"]["findings"], findings)
 
-        # Late result STILL blocks if user wanted review or unresolved permission exists or summary promises future work
+        # The typed result cannot erase pending work, permission, or a user hold.
         for kind in ("user_hold", "permission", "promise", "external"):
             with self.subTest(kind=kind):
                 h2 = self.c.open("elm", f"보호 {kind}")["id"]
                 ask = "어제 배치 실패 조회해 줘. 내가 검수할게" if kind == "user_hold" else "어제 배치 실패 조회해 줘"
                 _, m2 = self.say(ask, chat=h2)
                 t2 = self.c.reply("elm", h2, [m2], "네.", "taking", f"조회 {kind}", "끝", self.at(200))["task"]["id"]
+                self.classify(t2, "hold" if kind == "user_hold" else "no_effect")
                 if kind == "permission":
                     d = self.c.propose("elm", t2, "재실행할까요?", ["예", "아니요"], "", "권한", "permission")["decision"]["id"]
                     self.now += 60
@@ -118,7 +121,8 @@ class ReviewCases(CardCase):
                 scope = "external" if kind == "external" else "delivery"
                 with self.assertRaises(Refused):
                     self.c.done("elm", t2, 1, "completed", summary, ["로그 sample"], report_only=True,
-                                contract=ct.result(m2, scope=scope, outside="none", findings=findings, late=True))
+                                contract=ct.result(m2, scope=scope, outside="none", findings=findings, late=True,
+                                                   pending=["재확인"] if kind == "promise" else []))
 
     def test_d03_current_task_failed_goes_to_review(self):
         h, m, t = self.typed_take("어제 배치 실패 원인 조회해 줘", outside="none")
@@ -147,6 +151,7 @@ class ReviewCases(CardCase):
     def test_d11_normal_task_default_report(self):
         h, m, t = self.typed_take("주간 메모 정리해서 알려 줘", outside="none")
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "default_report")
+        self.classify(t)
         out = self.c.done("elm", t, 1, "completed", "정리했습니다.", ["메모 3건"], report_only=True, contract=ct.result(m, outside="none"))
         self.assertEqual(out["task"]["result"], "completed")
 
@@ -167,7 +172,7 @@ class ReviewCases(CardCase):
 
     def test_d13_direct_user_button_release_and_revert(self):
         h, m1, t = self.typed_take("문서 정리해 줘. 내가 검수할게", review="required", outside="none")
-        res = self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        res = self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         self.assertEqual((res["review_terms"]["state"], res["review_terms"]["origin"]), ("released", "user_button"))
         # User reverts back to hold with direct button
         rev = self.c.act(t, 1, "review_term", term="hold", scope="task", reverts=res["event"])
@@ -175,7 +180,7 @@ class ReviewCases(CardCase):
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "정리 완료", ["근거"], report_only=True, contract=ct.result(m1, outside="none"))
         # User releases again with direct button -> succeeds
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         out = self.c.done("elm", t, 1, "completed", "정리 완료", ["근거"], report_only=True, contract=ct.result(m1, outside="none"))
         self.assertEqual(out["task"]["result"], "completed")
 
@@ -229,7 +234,7 @@ class ReviewCases(CardCase):
         self.record_term(t, m4, w4, w4, "hold")
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
         # Direct button release beats m4
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "released")
         # Even newer user message m5 beats earlier button release
         w5 = "역시 내가 최종 사인해야 끝나"
@@ -239,22 +244,23 @@ class ReviewCases(CardCase):
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
 
     def test_d16_aside_prevents_false_regex_hold_but_never_releases_active_hold(self):
-        # Case 1: unheld task + unscoped side remark triggering regex -> aside clears false regex veto with visible alarm
+        # A side remark needs assistant processing but does not change the review state.
         h1, m1, t1 = self.typed_take("주간 요약해 줘", outside="none")
+        self.classify(t1)
         aside_txt = "아 딴 얘기인데 다른 프로젝트 배포는 내일 내가 승인할게"
         m2, _ = self.words(aside_txt, chat=h1)
         self.answer(m2, chat=h1)
         with self.assertRaises(Refused):
             self.c.done("elm", t1, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m1, outside="none"))
-        rec = self.record_term(t1, m2, aside_txt, "다른 프로젝트 배포는 내일 내가 승인할게", "aside", aside_action="다른 프로젝트 배포 승인")
-        self.assertIn("alarm", rec)
+        rec = self.record_term(t1, m2, aside_txt, aside_txt, "no_effect", reason="다른 프로젝트 배포 승인")
+        self.assertNotIn("alarm", rec)
         self.assertEqual(self.c.done("elm", t1, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m1, outside="none"))["task"]["result"], "completed")
 
         # Case 2: active hold + aside -> hold stays active!
         h2, m3, t2 = self.typed_take("주간 요약해 줘", review="required", outside="none")
         m4, _ = self.words(aside_txt, chat=h2)
         self.answer(m4, chat=h2)
-        self.record_term(t2, m4, aside_txt, "다른 프로젝트 배포는 내일 내가 승인할게", "aside", aside_action="다른 프로젝트 배포 승인")
+        self.record_term(t2, m4, aside_txt, aside_txt, "no_effect", reason="다른 프로젝트 배포 승인")
         self.assertEqual(self.c.task(t2)["review_terms"]["state"], "held")
         with self.assertRaises(Refused):
             self.c.done("elm", t2, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m3, outside="none"))
@@ -263,6 +269,7 @@ class ReviewCases(CardCase):
         for scope, should_hold_after in (("result", False), ("task", True)):
             with self.subTest(scope=scope):
                 h, m1, t = self.typed_take(f"표 정리 {scope}", outside="none")
+                self.classify(t)
                 w = "이번 결과만 내가 볼게" if scope == "result" else "이 작업은 계속 내가 검수할게"
                 m2, _ = self.words(w, chat=h, task=t)
                 self.answer(m2, chat=h)
@@ -280,6 +287,7 @@ class ReviewCases(CardCase):
                         self.c.done("elm", t, 3, "completed", "2차 결과", ["근거 2"], report_only=True, contract=ct.result(m1, outside="none"))
                 else:
                     self.assertEqual(self.c.task(t)["review_terms"]["state"], "default_report")
+                    self.classify(t)
                     out = self.c.done("elm", t, 3, "completed", "2차 결과", ["근거 2"], report_only=True, contract=ct.result(m1, outside="none"))
                     self.assertEqual(out["task"]["result"], "completed")
                     self.assertEqual(out["conclusion_changed"]["prior_summary"], "1차 결과")
@@ -306,9 +314,11 @@ class ReviewCases(CardCase):
 
         # Unheld task with changed conclusion after reopen: reportable AND marks conclusion_changed!
         h2, m3, t2 = self.typed_take("가격 비교", outside="none")
+        self.classify(t2)
         self.c.done("elm", t2, 1, "completed", "후보 A가 최저가", ["표 1"], report_only=True, contract=ct.result(m3, outside="none"))
         self.c.act(t2, 1, "reopen", "세금 포함해서 다시 봐 줘")
         self.s.ack("elm", t2, 2, self.at(200))
+        self.classify(t2)
         out2 = self.c.done("elm", t2, 2, "completed", "세금 포함 시 후보 B가 최저가", ["표 2"], report_only=True, contract=ct.result(m3, outside="none"))
         self.assertEqual(out2["conclusion_changed"]["prior_summary"], "후보 A가 최저가")
         self.assertEqual(self.c.task(t2)["conclusion_changed"]["prior_summary"], "후보 A가 최저가")
@@ -329,7 +339,7 @@ class ReviewCases(CardCase):
         self.answer(m2, chat=h)
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
         # Even if user releases review requirement, unresolved permission STILL blocks report AND does NOT grant permission!
-        self.c.act(t, 3, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 3, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         with self.assertRaisesRegex(Refused, d):
             self.c.done("elm", t, 3, "completed", "결과", ["새 근거"], report_only=True, contract=ct.result(m1, outside="none"))
         self.assertIsNone(self.c.task(t)["decisions"][0]["choice"])
@@ -341,7 +351,7 @@ class ReviewCases(CardCase):
         self.s.note("elm", t, "표본과 기준 비교", ct.METRICS, ct.FINDING)
         self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])
         # User clicks direct button to release review (no new user words after note!)
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         # _observation skips legitimate 검수 조건 event and exposes the exact original add_note evidence_event!
         ev = self.c.about(t)["work_contract"]["evidence_event"]
         self.assertIsInstance(ev, int)
@@ -354,6 +364,7 @@ class ReviewCases(CardCase):
         self.answer(m2, chat=h)
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", ct.FINDING, ct.METRICS, report_only=True, contract=ct.attested(m, ev))
+        self.classify(t)
         # Fresh note after m2 succeeds
         ev2 = ct.ObjectiveReport.observe(self, t)
         out = self.c.done("elm", t, 1, "completed", ct.FINDING, ct.METRICS, report_only=True, contract=ct.attested(m, ev2))
@@ -362,9 +373,9 @@ class ReviewCases(CardCase):
     def test_d21_h7_multi_candidate_reopen_requires_direct_binding(self):
         h = self.c.open("elm", "H7 다중 후보")["id"]
         a = self.work("보고서 A", h)
-        self.c.done("elm", a, 1, "completed", "결과 A", ["근거 A"], report_only=True)
+        self.tell(a, summary="결과 A", evidence=["근거 A"])
         b = self.work("보고서 B", h)
-        self.c.done("elm", b, 1, "completed", "결과 B", ["근거 B"], report_only=True)
+        self.tell(b, summary="결과 B", evidence=["근거 B"])
         report_a = next(x["id"] for x in self.c.show(h)["messages"] if x["text"] == "결과 A")
         self.now += 60
         # Unscoped message with 2 closed candidates -> NOT offered in can_go_on and REFUSED for both!
@@ -560,7 +571,7 @@ class AdversarialReviewTerms(CardCase):
         _, m = self.say("운영 서버 배포 준비해 줘", chat=h)
         t = self.c.reply("elm", h, [m], "네", "taking", "배포 준비", "완료", self.at(200),
                          contract=dict(v=1, responsibility="take", plan=dict(v=1, scope="external", review="required", outside="awaiting_approval")))["task"]["id"]
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "배포 완료", ["로그"], report_only=True,
                         contract=ct.result(m, scope="external"))
@@ -586,6 +597,7 @@ class ReviewTermsConcurrency(CardCase):
         _, m3 = self.say("요약해 줘", chat=h2)
         t2 = self.c.reply("elm", h2, [m3], "네", "taking", "요약", "끝", self.at(200), report_only=True,
                           contract=dict(v=1, responsibility="take", plan=ct.PLAN | {"outside": "none"}))["task"]["id"]
+        self.classify(t2)
         def run(fn):
             try:
                 return ("ok", fn())
@@ -613,6 +625,44 @@ class ReviewTermsWire(unittest.TestCase):
     ok = ts.Live.ok
     browser = ts.Live.browser
 
+    def test_pending_routing_after_reply_on_wire(self):
+        client = self.browser()
+        h = self.ok("elm", "open_chat", title="대상 확인")["id"]
+
+        def say(text):
+            response = client.post("/api/say/" + h, headers={"Origin": self.url}, json={"text": text, "naming": 1})
+            self.assertEqual(response.status_code, 200)
+            return self.ok("elm", "read_chat", chat=h)["waiting"][-1]["id"]
+
+        tasks = []
+        for word in ("가", "나"):
+            mid = say(word)
+            t = self.ok("elm", "reply", chat=h, messages=[mid], result="taking", text="네", title=word,
+                        done_when="표", next_check="2099-01-01T09:00:00Z", report_only=True,
+                        contract=dict(v=1, responsibility="take", plan=ct.PLAN))["task"]["id"]
+            tasks.append((t, mid))
+        for t, mid in tasks:
+            ts.classify(self, t)
+        a, b = [t for t, mid in tasks]
+        text = "다른 작업 보고서 > 검수 필요"
+        m = say(text)
+        self.ok("elm", "reply", chat=h, messages=[m], result="answered", task=a, text="네")
+        term = dict(task=a, turn=1, term="no_effect", source_message=m, quote=text, quote_start=0,
+                    quote_end=len(text), reason="타 작업 인용문", also_unrelated={b: 1})
+        self.assertTrue(self.call("lark", ("record_review_term", term))[0].isError)
+        for t, mid in tasks:
+            r = self.ok("elm", "get_record", ref=t)["review_terms"]
+            self.assertEqual((r["state"], r["pending_inputs"][0]["source_message"]), ("default_report", m))
+            self.assertTrue(self.call("elm", ("done", dict(task=t, turn=1, outcome="completed", summary="요약",
+                                                           evidence=["표"], report_only=True, contract=ct.result(mid))))[0].isError)
+        self.ok("elm", "record_review_term", **term)
+        for t, mid in tasks:
+            r = self.ok("elm", "get_record", ref=t)["review_terms"]
+            self.assertFalse(r["pending_inputs"])
+            self.assertEqual(r["entries"][-1]["source"]["full_text"], text)
+            self.ok("elm", "done", task=t, turn=1, outcome="completed", summary="요약", evidence=["표"],
+                    report_only=True, contract=ct.result(mid))
+
     def test_mcp_and_web_api_roundtrip(self):
         client = self.browser()
         h = self.ok("elm", "open_chat", title="검수 조건 시험")["id"]
@@ -631,10 +681,10 @@ class ReviewTermsWire(unittest.TestCase):
                                                        report_only=True, contract=ct.result(m1, outside="none"))))[0].isError)
         # CSRF / origin guard on user direct review_term button
         self.assertEqual(client.post("/api/tasks/" + t, headers={"Origin": "https://evil.example"},
-                                     json={"turn": 1, "action": "review_term", "term": "release", "scope": "task", "seen": rec["review_terms"]["seen"]}).status_code, 403)
+                                     json={"turn": 1, "action": "review_term", "term": "release", "scope": "task", "seen": rec["review_terms"]["seen"], "basis": rec["review_terms"]["basis"]}).status_code, 403)
         # User direct button releases over HTTP API
         r = client.post("/api/tasks/" + t, headers={"Origin": self.url},
-                        json={"turn": 1, "action": "review_term", "term": "release", "scope": "task", "seen": rec["review_terms"]["seen"]})
+                        json={"turn": 1, "action": "review_term", "term": "release", "scope": "task", "seen": rec["review_terms"]["seen"], "basis": rec["review_terms"]["basis"]})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["review_terms"]["origin"], "user_button")
         # Now done(report_only=True) with findings succeeds over MCP
@@ -676,7 +726,7 @@ class CurrentAuthority(CardCase):
                 self.c.act(t, 1, "reopen", "표 다시 확인")
                 self.s.ack("elm", t, 2, self.at(200))
                 self.c.act(t, 2, "review_term", term="hold")
-                self.c.done("elm", t, 2, "completed", "결론 B", ["표 B"])
+                self.c.done("elm", t, 2, "completed", "결론 B", ["표 B"], contract=self.late(t))
                 b = int(self.cards(h)["review"].split(".")[1])
                 self.c.withdraw_request("elm", t, "확인", 3, "확인", self.at(200))
                 mid, _ = self.words(cmd, chat=h, task=t if target in ("B", "A-with-task") else "",
@@ -692,7 +742,8 @@ class CurrentAuthority(CardCase):
                     self.command(t, 4, mid, cmd, scope="result", result_event=b)
                     with self.assertRaises(Refused):
                         self.tell(t, 4, ["표 A"], "결론 B")
-                    self.assertEqual(self.tell(t, 4, ["표 B"], "결론 B")["task"]["result"], "completed")
+                    self.assertEqual(self.c.done("elm", t, 4, "completed", "결론 B", ["표 B"], report_only=True,
+                                                 contract=self.late(t))["task"]["result"], "completed")
 
     def test_reply_to_review_request_must_match_this_submission_even_in_same_cycle(self):
         t = self.work("비교")
@@ -823,7 +874,7 @@ class CurrentAuthority(CardCase):
                 self.c.withdraw_request("elm", t, "확인", 2, "확인", self.at(200))
                 if button:
                     grant = self.c.act(t, 3, "review_term", term="release", scope="result",
-                                       seen=self.c.task(t)["review_terms"]["seen"])
+                                       seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
                 else:
                     cmd = "이 결과만 검수 없이 보고해 줘"
                     mid, _ = self.words(cmd, chat=h, task=t)
@@ -914,6 +965,7 @@ class ReviewTermsScreen(test_ui.Page):
                                 contract=ct.result(m1, outside="none", findings=["과거 실패 1건"]))
                     self.c.act(t, 3, "reopen", "다시 확인해 줘")
                     self.s.ack("elm", t, 4, due)
+                    self.classify(t)
                     self.c.done("elm", t, 4, "completed", "2차 새 결론", ["근거 2"], report_only=True,
                                 contract=ct.result(m1, outside="none", findings=["과거 실패 1건 재확인"]))
                     page.reload()
@@ -926,6 +978,7 @@ class ReviewTermsScreen(test_ui.Page):
                     request = self.c.read(h)["waiting"][-1]["id"]
                     side = self.c.reply("elm", h, [request], "네", "taking", "보고서", "완료", due, report_only=True,
                                         contract=dict(v=1, responsibility="take", plan=ct.PLAN | {"outside": "none"}))["task"]["id"]
+                    self.classify(side)
                     for action in ("배포", "공개"):
                         words = f"다른 프로젝트 {action}는 내일 내가 승인할게"
                         self.c.say(h, words, cards=[])
@@ -936,7 +989,7 @@ class ReviewTermsScreen(test_ui.Page):
                     check_state("일반 작업", ["검수 필요로 잠그기"])
                     press(rt_box.get_by_role("button", name="검수 필요로 잠그기"))
                     check_state("검수 필요", ["검수 없이 보고 허용"])
-                    self.assertEqual(len(self.c.task(side)["review_terms"]["entries"]), 3)
+                    self.assertEqual(len(self.c.task(side)["review_terms"]["entries"]), 4)
 
                     # sample: Default open user task keeps hold/standing controls inside collapsed fold (clean page buttons + accessible!)
                     self.c.say(h, "상시 감시", cards=[])
@@ -947,7 +1000,8 @@ class ReviewTermsScreen(test_ui.Page):
                     page.locator("details.fold summary", has_text="검수 조건 · 지속 역할").wait_for()
                     self.assertEqual(page.locator(".page .btn:visible").all_inner_texts(), [])
                     press(page.locator("details.fold summary", has_text="검수 조건 · 지속 역할"))
-                    check_state("일반 작업", ["검수 필요로 잠그기"])
+                    check_state("비서 확인 중", ["검수 필요로 잠그기"])
+                    self.classify(t2)
                     self.s.note("elm", t2, "상태 조회", ["합성 기록"], "조회 완료")
                     page.reload()
                     check_state("보고 조건", ["검수 없이 보고 허용", "검수 필요로 잠그기"])
@@ -1069,13 +1123,14 @@ class AuditCase1To16(CardCase):
     def test_aside_cannot_slice_away_a_review_instruction(self):
         h = self.h
         t = self.work("주간 보고", h)
-        for text, quote in [("내가 검수할게", "내가 검수할게"), ("이 작업은 내가 검수할게", "내가 검수할게"),
-                            ("다른 프로젝트 배포는 별개고 내가 검수할게", "다른 프로젝트 배포는 별개고 내가 검수할게")]:
-            mid, _ = self.words(text, chat=h)
-            self.answer(mid, chat=h)
+        text = "다른 프로젝트 배포는 별개고 내가 검수할게"
+        mid, _ = self.words(text, chat=h)
+        self.answer(mid, chat=h)
+        for term in ("aside", "no_effect"):
             with self.assertRaises(Refused):
-                self.c.record_review_term("elm", t, 1, "aside", mid, *span(text, quote), aside_action="다른 프로젝트 배포")
-        self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
+                self.c.record_review_term("elm", t, 1, term, mid, *span(text, "다른 프로젝트 배포"),
+                                          reason="부분 인용", aside_action="다른 일" if term == "aside" else "")
+        self.assertTrue(self.c.task(t)["review_terms"]["pending_inputs"])
 
     def test_standing_is_a_command_not_a_substring(self):
         h, _, t = self.setup_held()
@@ -1159,7 +1214,7 @@ class AuditCase1To16(CardCase):
         r = ct.result(source, scope="external", late=True)
         self.c.done("elm", t, 1, "completed", "첫 조회", ["표"], contract=r)
         self.c.withdraw_request("elm", t, "확인", 2, "확인", self.at(200))
-        self.c.act(t, 3, "review_term", term="release", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 3, "review_term", term="release", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         for candidate in (None, r | {"scope": "delivery"}, r | {"outside": "none"}):
             with self.assertRaises(Refused):
                 self.c.done("elm", t, 3, "completed", "새 조회", ["표 2"], report_only=True, contract=candidate)
@@ -1294,9 +1349,10 @@ class AuditCase1To16(CardCase):
         q2, s2, e2 = span(mixed, "그리고 월간 요약도 내가 검수할게")
         with self.assertRaises(Refused):
             self.c.record_review_term("elm", t, 1, "aside", m2, q2, s2, e2, aside_action="다른 일")
-        # Recording aside on ONLY the first clause does NOT mask the second clause -> task STILL held!
-        rec = self.c.record_review_term("elm", t, 1, "aside", m2, q1, s1, e1, aside_action="다른 프로젝트 배포 승인")
-        self.assertEqual(rec["review_terms"]["state"], "held")
+        with self.assertRaises(Refused):
+            self.c.record_review_term("elm", t, 1, "aside", m2, q1, s1, e1, aside_action="다른 프로젝트 배포 승인")
+        self.c.record_review_term("elm", t, 1, "hold", m2, q2, s2, e2)
+        self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m1, outside="none"))
 
@@ -1377,7 +1433,7 @@ class AuditCase1To16(CardCase):
                         contract=ct.result(m1, scope="external", outside="none", findings=findings, late=True,
                                            attestation={"objective": "verification", "evidence_event": ev}))
         # Explicit user release -> NOW check implementation objective is STILL REFUSED on late=True!
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", summary, proof, report_only=True,
                         contract=ct.result(m1, scope="external", outside="none", findings=findings, late=True,
@@ -1447,9 +1503,9 @@ class AuditCase1To16(CardCase):
     def test_case08_explicit_one_task_reopen_blocks_foreign_id(self):
         h = self.c.open("elm", "재개 경계")["id"]
         a = self.work("작업 A", h)
-        self.c.done("elm", a, 1, "completed", "결과 A", ["근거 A"], report_only=True)
+        self.tell(a, summary="결과 A", evidence=["근거 A"])
         b = self.work("작업 B", h)
-        self.c.done("elm", b, 1, "completed", "결과 B", ["근거 B"], report_only=True)
+        self.tell(b, summary="결과 B", evidence=["근거 B"])
         self.now += 60
         # Message mentioning foreign task ID T-B cannot reopen T-A even if sent in same chat
         m_other, _ = self.words(f"{b} 결과 고쳐 줘", chat=h)
@@ -1471,7 +1527,7 @@ class AuditCase1To16(CardCase):
         self.answer(m2, chat=h)
         rec = self.c.record_review_term("elm", t, 3, "release", m2, rel, 0, len(rel))
         self.assertEqual(rec["review_terms"]["state"], "released")
-        out = self.c.done("elm", t, 3, "completed", "정리 완료", ["근거 1", "근거 2"], report_only=True)
+        out = self.c.done("elm", t, 3, "completed", "정리 완료", ["근거 1", "근거 2"], report_only=True, contract=self.late(t))
         self.assertEqual(out["task"]["result"], "completed")
 
     def test_case10_and_11_withdrawal_clear_source_and_old_task_hold_after_reopen(self):
@@ -1514,7 +1570,7 @@ class AuditCase1To16(CardCase):
         with self.assertRaises(Refused):
             self.c.act(t, 1, "review_term", term="release", scope="task", seen=m2)
         fresh_seen = self.c.task(t)["review_terms"]["seen"]
-        res = self.c.act(t, 1, "review_term", term="release", scope="task", seen=fresh_seen)
+        res = self.c.act(t, 1, "review_term", term="release", scope="task", seen=fresh_seen, basis=self.c.task(t)["review_terms"]["basis"])
         self.assertEqual(res["review_terms"]["state"], "released")
 
     def test_case13_prior_result_consent_superseded_by_later_task_release(self):
@@ -1539,7 +1595,7 @@ class AuditCase1To16(CardCase):
         self.c.withdraw_request("elm", t2, "확인", 2, "확인", self.at(200))
         rc2 = self.c.task(t2)["report_consent"]
         self.c.act(t2, 3, "consent_report", scope="same", basis=rc2["basis"], seen=rc2["seen"])
-        self.c.act(t2, 3, "review_term", term="release", scope="task", seen=self.c.task(t2)["review_terms"]["seen"])
+        self.c.act(t2, 3, "review_term", term="release", scope="task", seen=self.c.task(t2)["review_terms"]["seen"], basis=self.c.task(t2)["review_terms"]["basis"])
         out2 = self.c.done("elm", t2, 3, "completed", "새로운 결론 B", ["근거 1", "새 근거 2"], report_only=True,
                            contract=ct.result(m3, outside="none"))
         self.assertEqual(out2["task"]["result"], "completed")
@@ -1554,7 +1610,7 @@ class AuditCase1To16(CardCase):
                         contract=ct.result(m1, outside="none", findings=["어제 오류 1건"], late=True))
         # Also external late without attestation -> REFUSED
         self.c.withdraw("elm", d, "기본값")
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "조회 완료", ["로그"], report_only=True,
                         contract=ct.result(m1, scope="external", outside="none", findings=["어제 오류 1건"], late=True))
@@ -1563,7 +1619,7 @@ class AuditCase1To16(CardCase):
         h = self.c.open("elm", "관찰 엄격 건너뛰기")["id"]
         t, m = ct.ObjectiveReport.take_pilot(self, h=h, plan=ct.EXTERNAL | {"review": "required"})
         self.s.note("elm", t, "표본과 기준 비교", ct.METRICS, ct.FINDING)
-        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"])
+        self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         ev = self.c.about(t)["work_contract"]["evidence_event"]
         self.assertIsInstance(ev, int)
         # Adding a follow-up plain note without summary/evidence invalidates the older observation!
@@ -1593,6 +1649,7 @@ class ReviewTermsReopen(CardCase):
         self.c.act(t2, 1, "to_standing", title="상시 모니터링", text="계속 관찰")
         _, m3 = self.say("어제 실패 조회해 줘", chat=h)
         t3 = self.c.reply("elm", h, [m3], "네", "taking", "실패 조회", "끝", self.at(200))["task"]["id"]
+        self.classify(t3)
         self.c.done("elm", t3, 1, "completed", "어제 배치 실패 원인 확인 완료", ["로그 #1"], report_only=True,
                     contract=ct.result(m3, outside="none", findings=["어제 03:00 실패함"], late=True))
 
