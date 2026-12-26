@@ -3,7 +3,11 @@ import ast
 from contextlib import closing
 import inspect
 import json
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import textwrap
 import store
 from unittest.mock import patch
@@ -404,6 +408,46 @@ class Snapshot(CardCase):
         h = self.c.open("elm", "별도 승인 " + once)["id"]
         self.c.say(h, migration.approval_command(manifest), once=once * 32, cards=[])
         return self.c.read(h)["waiting"][-1]["id"]
+
+    def test_the_offline_commands_run_the_cutover_and_print_no_words(self):
+        t = self.work()
+        m, _ = self.words("CANARY 검수 필요", cards=[])
+        self.answer(m)
+        self.before_cutover()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name)
+        manifest, review_file = data / "manifest.json", data / "review.json"
+
+        def run(*args, ok=True):
+            got = subprocess.run([sys.executable, Path(migration.__file__).with_name("review_cutover.py"), "--data", data, *args],
+                                 capture_output=True, text=True)
+            self.assertEqual(got.returncode == 0, ok, got.stderr)
+            self.assertNotIn("CANARY", got.stdout + got.stderr)
+            return json.loads(got.stdout) if ok else got.stderr
+
+        self.assertIn("no database", run("freeze", "--writes-stopped", ok=False))
+        self.assertFalse((data / "handoff.sqlite3").exists())
+        with closing(self.s._connect()) as old, closing(sqlite3.connect(data / "handoff.sqlite3")) as copy:
+            old.backup(copy)
+        run("freeze", ok=False)  # not without saying that writes are stopped
+        self.assertEqual(run("freeze", "--writes-stopped")["tasks"], 1)
+        self.assertIn("이미", run("freeze", "--writes-stopped", ok=False))
+        self.assertEqual(run("eligible", "--manifest", manifest, "--review", review_file), {"candidates": 1})
+        self.assertEqual((manifest.stat().st_mode & 0o777, review_file.stat().st_mode & 0o777), (0o600, 0o600))
+        self.assertNotIn("CANARY", manifest.read_text())
+        self.assertIn("CANARY", review_file.read_text())
+        run("eligible", "--manifest", manifest, ok=False)  # never over a list that was read
+        command = run("approval", "--manifest", manifest)["approval_command"]
+        copy = store.Store(data / "handoff.sqlite3", self.s.members, self.s.clock)
+        c = chat.Chats(copy)
+        self.assertEqual(c.about(t)["review_terms"]["state"], "held")
+        h = c.open("elm", "승인")["id"]
+        c.say(h, command, once="a" * 32, cards=[])
+        approval = c.read(h)["waiting"][-1]["id"]
+        self.assertEqual(run("apply", "--manifest", manifest, "--approval", str(approval), "--writes-stopped")["applied"], 1)
+        self.assertEqual(c.about(t)["review_terms"]["state"], "default_report")
+        self.assertIn("이미", run("apply", "--manifest", manifest, "--approval", str(approval), "--writes-stopped", ok=False))
 
     def test_work_planned_for_review_is_never_offered_for_cleanup(self):
         h, mid = self.say("표 만들어 줘")
