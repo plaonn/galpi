@@ -549,13 +549,13 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         with closing(store._connect()) as db:
             prepare(db)
 
-    def _run(self, work):
+    def _run(self, work, told=None):
         def ready(db, now):
             for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
                 db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
             self._follow(db)
             return work(db, now)
-        return self.s._run(ready)
+        return self.s._run(ready, told)
 
     def _follow(self, db):
         """A task given to another assistant leaves its conversation behind and belongs to the base one of its new worker."""
@@ -3599,13 +3599,21 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         view = self._run(work)
         return record | extra | view
 
-    def seen(self, ref, upto):
+    def seen(self, ref, upto, moved=None):
+        """moved: called with `before>after` when this read mark is all that was written, so that the screen that made it need not ask for what it shows."""
+        marked = []
+
         def work(db, now):
             c = self._chat(db, ref)
             top = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=? AND id<=?", (c["id"], int(upto))).fetchone()[0]
-            db.execute("UPDATE chats SET read=MAX(read,?) WHERE id=?", (top, c["id"]))
+            marked.append(db.execute("UPDATE chats SET read=? WHERE id=? AND read<?", (top, c["id"], top)).rowcount)  # nothing is written where nothing moves
             return {}
-        return self._run(work)
+
+        def told(before, after, rows):
+            if rows == 1 and marked == [1]:
+                moved(f"{before}>{after}")
+
+        return self._run(work, told if moved else None)
 
     def hide(self, who, hidden):
         """Owner-only sidebar visibility. Never changes connection, tasks, or notifications."""

@@ -2488,6 +2488,8 @@ class Consent(Page):
                 else:
                     now["granted"] = {"id": 7, "scope": body["scope"], "at": datetime.now(timezone.utc).isoformat()}
                 return route.fulfill(json={})
+            if path == "/api/wait":
+                return route.continue_()  # held by the server: not to be fetched whole here
             response = route.fetch(headers={k: v for k, v in request.headers.items() if k != "if-none-match"})  # the whole answer, to be rewritten
             data = response.json()
             if path == f"/api/tasks/{task}":

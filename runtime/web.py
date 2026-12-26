@@ -23,6 +23,7 @@ from starlette.routing import Route
 from app_icon import app_icon
 from settings import PALETTES
 from admin import hash_password
+from changes import Busy, Changes
 from files import THUMB
 import images
 from store import KST, LOOK, USER, Refused
@@ -39,6 +40,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
     "Cache-Control": "private, no-store",  # not written to the browser's disk: the screen keeps what it shows in memory, for as long as it is open
 }
 PACKED = 1024  # an answer longer than this is sent compressed
+WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
 @media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#222220;--text:#ecece7;--dim:#a3a39b;--line:#3a3a36;--warn:#f0986f;--link:#8ab8ec;--new:#57491c}}
@@ -555,9 +557,10 @@ class Web:
         self.brands = brands  # the file read_brands reads, each time: a change needs no restart
         self.looks = looks  # looks.py: what the owner set on the screen
         self.chats, self.wrote = chats, wrote
+        self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
-            Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
+            Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/wait", self.wait), Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
             Route("/files/{ref}", self.original), Route("/files/{ref}/preview", self.picture), Route("/files/{ref}/thumb", self.small), Route("/login", self.login, methods=["GET", "POST"]),
             *(Route(path, self.kept) for path in KEPT),
             Route("/look/{ident}", self.look),  # the owner's pictures: not among the kept files, which anyone may fetch
@@ -735,6 +738,26 @@ class Web:
     async def small(self, request: Request):
         return await self.original(request, "thumb")
 
+    async def wait(self, request: Request):
+        """Held until something is written, or for a while. It answers with the number of the version alone: nothing is read, marked or received."""
+        def say(value, status=200, more=()):
+            return JSONResponse(value, status, HEADERS | dict(more))
+
+        async def gone():
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        away = {"message": "다시 로그인해 주세요."}
+        if not self._logged_in(request):
+            return say(away, 401)
+        try:
+            version = await self.changes.wait(request.query_params.get("v", ""), self.patience, gone)
+        except Busy:
+            return say({"message": "지금은 새 소식을 기다리게 할 수 없습니다."}, 503, {"Retry-After": "10"})
+        if not self._logged_in(request):  # the session ran out or the password was changed while it waited
+            return say(away, 401)
+        return say({"v": version})
+
     async def api(self, request: Request):
         """What the 갈피 screens read and write. A write needs the session, JSON and this very page as its origin."""
         def say(value, status=200):
@@ -762,6 +785,7 @@ class Web:
         given = lambda key: text(key) if data.get(key) is not None else None  # a page from before does not know of it
         if "naming" in data and (type(data["naming"]) is not int or data["naming"] != 1):
             return say({"message": "대화 이름 버전을 확인하세요."}, 400)
+        moved = []
         calls = {
             ("GET", "state", 1): lambda: c.state() | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
@@ -776,7 +800,7 @@ class Web:
             ("POST", "unstage", 2): lambda: c.unstage(what[1]),
             ("POST", "delete", 2): lambda: c.delete(what[1]),
             ("POST", "share", 2): lambda: c.share(what[1], text("who"), self._sure(data["on"])),
-            ("POST", "seen", 2): lambda: c.seen(what[1], data["upto"]),
+            ("POST", "seen", 2): lambda: c.seen(what[1], data["upto"], moved.append),
             ("POST", "hide", 2): lambda: c.hide(what[1], self._sure(data.get("hidden"))),
             ("POST", "chats", 1): lambda: c.start(text("who"), text("text"), data.get("message"), text("title"), text("parent"), text("project"), text("once"), data.get("naming")),
             ("POST", "projects", 1): lambda: c.project(text("who"), text("name"), text("parent"), guide=given("guide")),
@@ -808,6 +832,8 @@ class Web:
         call = calls.get((request.method, what[0], len(what)))
         if not call or what[0] == "looks" and not self.looks:
             return say({"message": "없는 주소입니다."}, 404)
+        # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
+        mark = self.changes.version() if request.method == "GET" and what[0] in ("state", "chats", "tasks") else None
         try:
             out = await run_in_threadpool(call)
         except Refused as e:
@@ -815,9 +841,17 @@ class Web:
         except (KeyError, ValueError, TypeError):
             return say({"message": "내용이 올바르지 않습니다."}, 400)
         if request.method == "POST":
+            if what[0] == "looks":  # kept in a file of its own
+                self.changes.bump()
             self.wrote()  # wake the assistants' signals now, not at the next tick
-            return say(out)
-        return answered(request, out)
+            response = say(out)
+            if moved:
+                response.headers["X-Moved"] = moved[0]
+            return response
+        response = answered(request, out)
+        if mark:
+            response.headers["X-Mark"] = mark
+        return response
 
     @staticmethod
     def _whole(value):

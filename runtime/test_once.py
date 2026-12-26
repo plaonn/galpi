@@ -200,6 +200,10 @@ class OnceScreen(test_ui.Page):
         page.locator(".composer textarea").wait_for()
         return page
 
+    def settled(self, page):
+        """Nothing is being fetched for the screen. Not "network idle": one question stays open for news."""
+        self.until(0, lambda: page.evaluate("asking"))
+
     def box(self, page):
         return page.locator(".composer textarea")
 
@@ -323,7 +327,7 @@ class OnceScreen(test_ui.Page):
     def test_words_found_saved_are_not_kept_as_unsent_when_their_box_is_gone(self):
         branch = self.below("H-1", "갈래")
         page = self.open(where=f"#chat/{branch}")
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         gone = [re.compile(r"/api/sent/"), re.compile(rf"/api/chats/{branch}(\?.*)?$")]
         for pattern in gone:
             page.route(pattern, lambda r: r.abort())
@@ -347,7 +351,7 @@ class OnceScreen(test_ui.Page):
             page.locator(".composer .attach").click()
         chooser.value.set_files({"name": "메모.txt", "mimeType": "text/plain", "buffer": b"made up"})
         page.locator(".foot", has_text="메모.txt").wait_for()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         for pattern in (self.CHAT, self.SENT):
             page.route(pattern, lambda r: r.abort())
         page.route(self.SAY, self.lose)
@@ -364,7 +368,7 @@ class OnceScreen(test_ui.Page):
 
     def test_the_words_are_shown_and_the_button_is_free_though_the_screen_cannot_be_fetched(self):
         page = self.open()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         for pattern in (self.CHAT, self.STATE):
             page.route(pattern, lambda r: r.abort())
         self.write(page, "새로고침 없이")
@@ -375,7 +379,7 @@ class OnceScreen(test_ui.Page):
 
     def test_the_next_words_go_while_the_screen_is_still_being_fetched(self):
         page = self.open()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         slow = self.held(page, self.CHAT)
         self.write(page, "하나")
         self.shown(page, "하나").wait_for()
@@ -390,7 +394,7 @@ class OnceScreen(test_ui.Page):
 
     def test_an_older_answer_that_comes_late_does_not_take_the_words_away(self):
         page = self.open()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         slow = self.held(page, self.CHAT)
         page.evaluate("void refresh()")
         route = self.arrived(page, slow)[0]
@@ -421,7 +425,7 @@ class OnceScreen(test_ui.Page):
         page.locator("main .scroll").evaluate("(e) => { e.scrollTop = 0; }")
         route.continue_()
         self.until(0, lambda: page.evaluate("sending.size"))
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         self.assertEqual(page.locator("main .scroll").evaluate("(e) => e.scrollTop"), 0)
         self.assertEqual(self.shown(page, "보낸 말").count(), 0)
         go("H-1")
@@ -467,7 +471,7 @@ class OnceScreen(test_ui.Page):
         page.locator("#panel summary", has_text="앞일").click()
         page.locator("#panel details", has_text="앞일").get_by_role("button", name="이 작업에 대해 말하기").click()
         page.locator(".tag.ends", has_text="답 없이 끝나요").wait_for()  # once the card is old enough to be meant
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         for pattern in (self.CHAT, self.STATE):
             page.route(pattern, lambda r: r.abort())
         self.write(page, "그건 됐어")
@@ -528,7 +532,7 @@ class OnceScreen(test_ui.Page):
         page = self.open(width=1440)
         self.write(page, "첫마디")
         self.shown(page, "첫마디").wait_for()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         slow = self.held(page, self.CHAT)
         self.write(page, "둘째")
         self.shown(page, "둘째").wait_for()
