@@ -71,15 +71,15 @@ def approval(path, args):
     rows = _read(args.manifest)
     with _look(path) as db:
         migration.check(db, rows)
-    return {"items": len(rows), "approval_command": migration.approval_command(rows)}
+    return {"items": len(rows), "card": migration.approval_card(rows)}
 
 
 def apply(path, args):
     rows = _read(args.manifest)
     with _look(path) as db:
         migration.cut_over(db)  # before the store is opened, which would make its tables
-    receipt = migration.apply_once(Store(path, set), rows, args.approval)
-    return {"applied": len(receipt["manifest"]), "approval": receipt["message"]}
+    receipt = migration.apply_once(Store(path, set), rows, args.decision)
+    return {"applied": len(receipt["manifest"]), "decision": receipt["decision"]}
 
 
 def main(argv=None):
@@ -93,12 +93,12 @@ def main(argv=None):
     one.add_argument("--manifest", type=Path, required=True, help="new file for the list")
     one.add_argument("--review", type=Path, help="new file for the list with the original words, to read before approving")
     one.set_defaults(run=eligible)
-    one = sub.add_parser("approval", help="the exact words the user sends to approve a list")
+    one = sub.add_parser("approval", help="the decision card the assistant puts to the user for a list")
     one.add_argument("--manifest", type=Path, required=True)
     one.set_defaults(run=approval)
-    one = sub.add_parser("apply", help="once: retire the holds of the approved list")
+    one = sub.add_parser("apply", help="retire the holds of one approved list, once")
     one.add_argument("--manifest", type=Path, required=True)
-    one.add_argument("--approval", type=int, required=True, help="number of the user's message with those words")
+    one.add_argument("--decision", required=True, help="D-number of the card the user answered")
     one.add_argument("--writes-stopped", action="store_true", required=True)
     one.set_defaults(run=apply)
     args = parser.parse_args(argv)
