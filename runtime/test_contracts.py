@@ -7,7 +7,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from chat import Chats, JUDGES, promises, says
+from chat import Chats, promises
 from store import Refused
 from test_chat import ChatCase
 import test_ui
@@ -29,6 +29,8 @@ class Contract(ChatCase):
         h, m = self.say(ASK, chat=chat)
         t = self.c.reply("elm", h, [m], "I'll check", "taking", "설계 검토", "답 전달", self.at(1),
                          contract=dict(v=1, responsibility="take", plan=plan), report_only=plan["review"] == "report")
+        if plan["review"] == "report":
+            self.classify(t["task"]["id"])
         return t["task"]["id"], result(m, scope=plan["scope"])
 
     def report(self, task, contract, **changes):
@@ -36,8 +38,6 @@ class Contract(ChatCase):
         return self.c.done(**(opts | changes))
 
     def test_shadow_and_atomic_delivery(self):
-        self.assertTrue(says(JUDGES, ASK))
-        self.assertTrue(self.c._tellable(SUMMARY, PROOF))
         t, r = self.plan()
         before = self.rows()
         for bad in (None, {}, r | {"v": True}, r | {"v": 2}, r | {"approved": True}, r | {"sources": [True]},
@@ -111,6 +111,7 @@ class Contract(ChatCase):
                     if obstacle != "message":
                         self.c.reply("elm", h, [m], "네", "answered", contract=NONE)
                     if obstacle == "answered":  # what was said and answered since is no reason by itself
+                        self.classify(task)
                         self.assertEqual(self.report(task, r)["task"]["result"], "completed")
                         continue
                 with self.assertRaises(Refused):
@@ -218,6 +219,8 @@ class ObjectiveReport(ChatCase):
         _, m = self.say(PILOT, chat=h)
         t = self.c.reply("elm", h, [m], "측정하겠습니다.", "taking", "첫 후보", "측정 결과 보고", self.at(1),
                          report_only=plan["review"] == "report", contract=dict(v=1, responsibility="take", plan=plan))
+        if plan["review"] == "report":
+            self.classify(t["task"]["id"])
         return t["task"]["id"], m
 
     def observe(self, t):
@@ -229,8 +232,6 @@ class ObjectiveReport(ChatCase):
                                    report_only=True, contract=r) | changes))
 
     def test_negative_finding_is_a_completed_report_without_acceptance(self):
-        self.assertTrue(says(JUDGES, PILOT))
-        self.assertTrue(self.c._tellable(FINDING, METRICS))
         for kind, outside in (("research", "excluded"), ("measurement", "awaiting_approval"), ("verification", "excluded")):
             h = self.c.open("elm", kind)["id"]
             t, m = self.take_pilot(h, EXTERNAL | dict(objective=kind, outside=outside))
@@ -311,6 +312,7 @@ class ObjectiveReport(ChatCase):
                         self.c.reply("elm", h, [extra - 1, extra], "네", "answered", contract=NONE)
                         with self.assertRaises(Refused):
                             self.report(t, r)
+                        self.classify(t)
                         self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
                         continue
                 elif case == "tracking":
@@ -373,6 +375,7 @@ class ObjectiveReport(ChatCase):
         self.c.reply("elm", h, [m], "측정할게요.", "answered", task=t, contract=dict(v=1, responsibility="held", turn=1))
         with self.assertRaises(Refused):
             self.report(t, r)
+        self.classify(t)
         self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
 
     def test_subtree_must_be_finished_before_evidence(self):
@@ -393,6 +396,7 @@ class ObjectiveReport(ChatCase):
         plan = EXTERNAL | dict(objective="implementation", outside="none")
         t = self.c.reply("elm", "H-1", [m], "고치겠습니다.", "taking", "버튼", "시험 통과", self.at(3), report_only=True,
                          contract=dict(v=1, responsibility="take", plan=plan))["task"]["id"]
+        self.classify(t)
         proof = lambda: attested(m, self.observe(t), "implementation") | dict(outside="none")
         self.report(t, proof(), report_only=False, contract=result(m, scope="external", outside="none"))  # shown for review first
         self.c.withdraw_request("elm", t, "판단할 것이 없음", 2, "보고", self.at(3))
@@ -405,6 +409,7 @@ class ObjectiveReport(ChatCase):
                      next_action="모바일", next_check=self.at(3), contract=dict(v=1, responsibility="resume"))
         with self.assertRaises(Refused):  # the very same evidence once more
             self.report(t, proof(), turn=4)
+        self.classify(t)
         self.s.note("elm", t, "모바일 시험", ["모바일 시험 기록"], FINDING)
         event = self.c.about(t)["work_contract"]["evidence_event"]
         self.assertEqual(self.report(t, attested(m, event, "implementation") | dict(outside="none"), turn=4, evidence=["모바일 시험 기록"])["task"]["result"], "completed")
@@ -435,6 +440,7 @@ class ObjectiveReport(ChatCase):
             t = self.c.reply("elm", h, [m], "네", "taking", "비교", "표", self.at(1), contract=dict(v=1, responsibility="take", plan=EXTERNAL | dict(review="unknown")))["task"]["id"]
             r = attested(m, self.observe(t))
             if told:
+                self.classify(t)
                 self.assertEqual(self.report(t, r)["task"]["result"], "completed")
             else:
                 with self.assertRaises(Refused):
@@ -452,6 +458,7 @@ class ObjectiveReport(ChatCase):
             with self.assertRaises(Refused):
                 self.report(t, attested(m, self.observe(t)))
             self.c.withdraw_request("elm", q, "안 함", no_action=True)
+            self.classify(t)
             self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
 
     def test_review_history_and_old_clients(self):
@@ -629,6 +636,7 @@ class Screens(test_ui.Page):
                     m = self.c.read(h)["waiting"][-1]["id"]
                     t = self.c.reply("elm", h, [m], "측정할게요.", "taking", "후보", "측정", due,
                                      report_only=True, contract=dict(v=1, responsibility="take", plan=EXTERNAL))["task"]["id"]
+                    self.classify(t)
                     self.c.s.note("elm", t, "표본 비교", METRICS, FINDING)
                     self.c.done("elm", t, 1, "completed", FINDING, METRICS, report_only=True,
                                 contract=attested(m, self.c.about(t)["work_contract"]["evidence_event"]))

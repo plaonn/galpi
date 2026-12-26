@@ -45,6 +45,8 @@ class PastedImages(Page):
                     self.assertEqual(box.input_value(), "한글 초안")  # synthetic paste has no native insertion
                     self.assertEqual(page.locator(".tray li").count(), 2)
                     self.assertEqual(len(uploads), 2)  # one request per pasted file
+                    self.until(2, lambda: page.locator(".tray img").count())
+                    self.until(2, lambda: page.locator(".tray img").first.evaluate("e => e.naturalWidth"))
                     self.assertEqual([f["name"] for f in self.c.show(chats["elm"])["staged"]], ["same.png", "same.png"])
                     page.locator(".tray button").first.click()
                     self.until(1, lambda: page.locator(".tray button").count())
@@ -53,7 +55,9 @@ class PastedImages(Page):
                     page.get_by_text("파일과 함께 보낼 말을 적어 주세요.").wait_for()
                     box.fill(f"전송 {engine} {width}")
                     page.get_by_role("button", name="보내기").click()
-                    page.locator(".message", has_text=f"전송 {engine} {width}").locator(".files li").wait_for()
+                    sent = page.locator(".message", has_text=f"전송 {engine} {width}")
+                    sent.locator(".files li").wait_for()
+                    self.until(2, lambda: sent.locator("img").evaluate("e => e.naturalWidth"))
                     self.assertEqual(errors, [])
                     page.context.close()
 

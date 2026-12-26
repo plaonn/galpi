@@ -308,17 +308,50 @@ a.fate:hover { text-decoration: underline; }
 .composer { width: 100%; max-width: 820px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; padding: 12px 24px; }
 .composer textarea { flex: 1; min-width: 0; min-height: 44px; }
 .composer .attach { flex: none; border-color: var(--line2); font-size: 24px; font-weight: 400; }
-.tray { display: grid; gap: 4px; width: 100%; max-width: 820px; max-height: 30dvh; overflow-y: auto; margin: 0 auto; padding: 8px 24px 0; font-size: 14px; }
-.tray ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; } .tray li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 36px; padding-left: 12px; border: 1px solid var(--line); border-radius: 10px; }
-.tray li .file-name { flex: 1; min-width: 40%; } .tray li button { width: 44px; min-height: 36px; border: 0; background: none; font-size: 20px; } .tray li > .dim:last-child { padding-right: 12px; }
-.file-name { min-width: 0; overflow-wrap: anywhere; }
-.files { display: grid; gap: 6px; max-width: 100%; margin: 0; padding: 0; list-style: none; } .from-me .files { justify-items: end; }
-.files li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 14px; }
-.files a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; } .files .readers, .files .delete { font-size: 12.5px; }
-.files .delete { color: var(--bad); } .files .gone { border-style: dashed; background: none; }
-.thumb { display: block; flex: 1 0 100%; padding: 0; border: 0; background: none; } .still { display: block; width: 200px; max-width: 100%; height: 150px; } .thumb img { display: block; width: 200px; max-width: 100%; height: 150px; border-radius: 8px; background: var(--soft); object-fit: contain; }
+.tray { display: grid; gap: 6px; width: 100%; max-width: 820px; max-height: 36dvh; overflow-y: auto; margin: 0 auto; padding: 8px 24px 0; font-size: 14px; }
+.tray ul { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.file-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; max-width: 100%; margin: 0; padding: 0; list-style: none; } .from-me .files { justify-content: flex-end; }
+.file-card { display: flex; flex-direction: column; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 13.5px; overflow: hidden; }
+.file-card:hover { border-color: var(--line2); }
+.file-card.is-image { flex: 0 0 152px; width: 152px; }
+.file-card.is-file { flex: 0 1 228px; width: min(228px, 100%); }
+.file-card.tray-card.is-image { flex: 0 0 140px; width: 140px; }
+.file-card.tray-card.is-file { flex: 0 1 220px; width: min(220px, 100%); }
+.file-card.gone { flex: 0 1 auto; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px; border-style: dashed; background: none; }
+.file-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 6px 8px 10px; }
+.file-foot { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 4px 6px 10px; border-top: 1px solid var(--line); }
+.file-meta { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.file-card a.file-name { color: var(--text); font-weight: 600; text-decoration: none; } .file-card a.file-name:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.tray-card .file-name { font-weight: 600; }
+.file-sub { font-size: 12px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-icon { display: grid; place-items: center; align-content: center; gap: 1px; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--soft); color: var(--dim); }
+.file-icon .file-ext { font-size: 9px; font-weight: 700; line-height: 1; letter-spacing: .02em; }
+.file-icon.kind-image { background: #e6f4f1; color: #0f766e; }
+.file-icon.kind-pdf { background: #fdecea; color: #b42318; }
+.file-icon.kind-doc { background: var(--accent-soft); color: #1e40af; }
+.file-icon.kind-code { background: #efeafc; color: #5b21b6; }
+.file-icon.kind-archive { background: #fef3c7; color: #92400e; }
+.file-icon.kind-other { background: #efeae0; color: var(--dim); }
+.file-thumb { display: block; width: 100%; padding: 0; border: 0; background: var(--soft); text-align: center; }
+.file-thumb:focus-visible { outline-offset: -2px; }
+.still { display: grid; place-items: center; width: 100%; height: 104px; background: var(--soft); overflow: hidden; }
+.tray-media { position: relative; }
+.tray-still { height: 84px; }
+.still img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumb-fallback { display: grid; place-items: center; gap: 4px; color: var(--dim); font-size: 12px; font-weight: 600; }
+.file-more, .tray-remove { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
+.file-more:hover, .tray-remove:hover { background: var(--soft); color: var(--text); }
+.tray-media .tray-remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 99px; background: rgb(28 27 24 / .68); color: #fff; font-size: 16px; }
+.tray-media .tray-remove:hover { background: rgb(28 27 24 / .88); color: #fff; }
+.file-warn { padding: 6px 10px; border-top: 1px solid var(--mine-line); background: var(--mine-bg); font-size: 12px; line-height: 1.4; }
+.file-menu h2 { overflow-wrap: anywhere; }
+.file-menu-items { display: grid; gap: 8px; }
+.file-menu-items > :is(button, a) { display: grid; gap: 2px; min-height: 54px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); color: inherit; text-align: left; text-decoration: none; }
+.file-menu-items > :is(button, a):hover { background: var(--soft); }
+.file-menu-items > .danger { border-color: var(--bad-line); } .file-menu-items > .danger b { color: var(--bad); }
 dialog.picture { width: min(900px, calc(100vw - 24px)); } dialog.picture h2 { overflow-wrap: anywhere; } dialog.picture img { display: block; max-width: 100%; max-height: 65dvh; margin: auto; object-fit: contain; }
-@media (pointer: coarse) { .files a, .files .readers, .files .link { min-height: 40px; line-height: 40px; } .files .delete { min-width: 40px; } }
+@media (pointer: coarse) { .file-more, .tray-remove { width: 40px; height: 40px; } .tray-media .tray-remove { width: 34px; height: 34px; } .file-card.gone .link { min-height: 40px; line-height: 40px; } }
 .foot-note { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 14px; border-top: 1px solid var(--line); background: var(--surface); color: var(--dim); }
 
 /* consent to a report instead of a review: nothing the user has to do, so not in the colour of what waits for them */
@@ -401,6 +434,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .branches { --gut: 40px; --mid: 18px; } .branch-row:not(.root) > .arrow { height: 44px; margin-top: calc(var(--mid) - 22px); } .branches .branches.deep { --in: 6px; } .branches .branches.deepest { --in: 5px; } .root .acts > .arrow { width: 44px; } .root .acts > .link { min-height: 44px; } .who-more { width: 44px; } .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root:has(.acts > .arrow) { --buttons: 184px; } .branch-row.root.gone { --buttons: 44px; } .keep { min-height: 44px; } .noted summary { padding-block: 9px; }
   .start { width: calc(100% - 28px); margin-top: 14px; } .strip, .tag, .steps > summary, .steps-list { padding-inline: 14px; }
   .messages { padding: 14px; } .message { max-width: 88%; }
+  .file-card.is-image { flex-basis: 144px; width: 144px; } .file-card.is-file { flex: 1 1 200px; width: auto; } .file-card.tray-card.is-image { flex-basis: 132px; width: 132px; }
   .composer, .return, .unsent section, .tray { padding-inline: 14px; } .decide .link { min-height: 44px; } .return { padding-block: 11px; }
   .history li { grid-template-columns: 1fr; gap: 0; }
   textarea, input:not([type]), .field textarea, .field input { font-size: 16px; }

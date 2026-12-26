@@ -49,6 +49,9 @@ class World:
         self.shown = self.chats.give("elm", "보여 준 일")["task"]
         self.call("done", task=self.shown, turn=1, outcome="completed", summary="s")
         self.taken = self.chats.give("elm", "검수를 거둔 일. 결과는 내가 검수할게")["task"]
+        src = self.chats.show("H-1")["messages"][-1]
+        self.call("record_review_term", task=self.taken, turn=1, term="hold", source_message=src["id"],
+                  quote=src["text"], quote_start=0, quote_end=len(src["text"]))
         self.call("done", task=self.taken, turn=1, outcome="completed", summary="s", evidence=["e"])
         self.call("withdraw_request", ref=self.taken, why="w", turn=2, next_action="a", next_check=self.at(3))
         self.command = "앞으로 이 갈래는 체크리스트 상시 검토 맡아 줘"

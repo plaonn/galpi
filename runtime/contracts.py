@@ -119,6 +119,13 @@ def archive_event(db, chat):
     return db.execute("SELECT * FROM events WHERE ref=? AND action='갈래 보관' ORDER BY id DESC LIMIT 1", (f"H-{chat}",)).fetchone()
 
 
+# Only structural obligations can affect a report. Legacy hints about new
+# wording do not participate, even indirectly via a typed delivery proof.
+BLOCKING_WARNING = """(m.loose AND (m.id<=(SELECT through_message FROM review_epoch) OR
+    EXISTS(SELECT 1 FROM events WHERE ref='message-'||m.id AND action='메시지 계약') OR
+    EXISTS(SELECT 1 FROM loose_log WHERE message=m.id AND how='again')))"""
+
+
 class Contracts:
     def _plan(self, db, now, me, ident, asked, plan, report_only):
         t = self.s._task(db, ident)
@@ -141,7 +148,7 @@ class Contracts:
                     and any(db.execute("SELECT 1 FROM reply_edges WHERE message=? AND parent=? AND owner=?",
                                        (plan.warning, m["id"], me)).fetchone() for m in asked))
         if report_only:
-            self._plan_report(db, now, me, ident, asked, typed=True)
+            self._plan_report(db, now, me, ident, asked)
         self.s._log(db, now, me, f"T-{ident}", "업무 범위", 1, plan=plan.model_dump(),
                     sources=sorted(m["id"] for m in asked), chat=t["chat"], worker=me, **({"origin": origin} if origin else {}))
 
@@ -199,13 +206,14 @@ class Contracts:
                 break
             term = json.loads(row["data"])
             actor = row["actor"]
-            if (type(term.get("v")) is not int or term["v"] != 1 or row["turn"] != t["turn"]
+            if (type(term.get("v")) is not int or term["v"] not in (1, 2) or row["turn"] != t["turn"]
                     or term.get("scope") not in ("task", "result") or term.get("source_actor") != USER):
                 return None
-            if actor == USER and term.get("origin") == "user_button" and term.get("term") in ("hold", "release"):
+            if term["v"] == 1 and actor == USER and term.get("origin") == "user_button" and term.get("term") in ("hold", "release"):
                 continue
             if not (actor == t["worker"] and term.get("origin") == "assistant_interpreted"
-                    and term.get("term") in ("hold", "release", "aside") and term.get("source_message")):
+                    and (term.get("term") in ("hold", "release", "aside") or term["v"] == 2 and term.get("term") == "no_effect")
+                    and (term.get("source_message") or term["v"] == 2 and term.get("source_event"))):
                 return None
         if (row and row["actor"] == t["worker"]
                 and row["turn"] == t["turn"] and row["action"] == "기록"):
@@ -346,7 +354,7 @@ class Contracts:
                                "AND q.status='open' AND q.gone_at IS NULL AND q.ref IS NULL", homes).fetchone(),
                 "대화에 미답 질문이 있습니다.")
         require(not any(self._loose_ended(db, me, home) for home in homes), "답 없이 끝난 질문이 있습니다. 새로 묻거나 거두세요.")
-        require(not db.execute(f"SELECT 1 FROM messages WHERE chat IN ({marks}) AND loose", homes).fetchone(),
+        require(not db.execute(f"SELECT 1 FROM messages m WHERE chat IN ({marks}) AND {BLOCKING_WARNING}", homes).fetchone(),
                 "정리되지 않은 약속이 있습니다.")
         if grant:
             prior = self._since_review(db, t)[0]
@@ -358,7 +366,7 @@ class Contracts:
                 require(not plan and prior and r.consent == grant["id"] and r.prior_event == prior["event"],
                         "동의한 결과의 계약과 다릅니다.")
         else:
-            # Later words were answered (`_pending`) and none of them asks to judge the result (`_wants_review`).
+            # The reporting transaction checks pending inputs and independent review terms.
             require(not r.consent and not r.prior_event and (not plan or plan["plan"]["review"] != "required" or self._review_released(db, t, summary, evidence, r)),
                     "검수가 필요합니다. 사용자 동의를 대신할 수 없습니다.")
         require(not db.execute("SELECT 1 FROM tasks WHERE parent=? AND (result IS NULL OR result NOT IN ('accepted','completed','cancelled'))", (t["id"],)).fetchone(),
@@ -416,6 +424,6 @@ class Contracts:
                 and rec["revision"] == proof.revision and rec["seen"] == self._heard(db, m["chat"]))
         require(db.execute("SELECT 1 FROM contacts WHERE id=? AND actor=? AND kind='notice' AND status='sent' AND text=? AND ref IS NULL",
                            (later["contact"], me, later["text"])).fetchone())
-        require(not db.execute("SELECT 1 FROM messages WHERE chat=? AND (id>? OR (loose AND id<>?) OR (sender=? AND handled_at IS NULL))",
+        require(not db.execute(f"SELECT 1 FROM messages m WHERE chat=? AND (id>? OR ({BLOCKING_WARNING} AND id<>?) OR (sender=? AND handled_at IS NULL))",
                                (later["chat"], later["id"], m["id"], USER)).fetchone())
         require(not db.execute("SELECT 1 FROM tasks WHERE chat IN (?,?) AND state='open'", (m["chat"], later["chat"])).fetchone())

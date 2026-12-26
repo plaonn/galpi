@@ -60,7 +60,7 @@ INSTRUCTIONS = """\
 - 외부 조사·측정·검증이나 시험까지 마칠 수 있는 구현이 이번 요청이고 사용자가 판단할 것이 없으면 scope=external, review=report, objective=research·measurement·verification·implementation 중 하나를 처음부터 적으세요. 구현 보고는 배포·공개 같은 실행의 허가가 아닙니다. 다른 외부 실행과 같은 원문에서 여러 작업으로 나뉜 외부 일은 검수합니다. 후보 탈락이나 별도 실험 보류와 이번 검증 실패를 구분하세요. create_task로 등록한 원문에는 held로 답하세요.
 - 외부 보고 전에는 add_note에 text(확인한 방법), summary(최종 결과), evidence(근거 목록)만 남기세요. 기존 계약이면 get_record.work_contract.evidence_event를, 초기 계약 없는 외부 조회면 get_record.late_evidence_event를 읽고 done의 contract.attestation에 objective와 evidence_event를 넣어 같은 summary와 evidence로 보고하세요. 검수 시 attestation은 빼세요. 갈피는 비서 기록의 출처와 일치 여부를 확인하며 외부 사실의 진위, 사용자 수락, 실행 허가를 보증하지 않습니다.
 - get_record의 work_contract가 있으면 done에 v=1과 같은 scope, outside, sources를 적으세요. 성공은 status=completed, pending=[], follow_up=none입니다. 과거 실패·오류를 조사해 끝낸 경우 findings에 과거 조사 사실을 분리해 적고 이번 작업이 끝났으면 status=completed, pending=[]로 보고합니다. 초기 계약이 없는 기존 작업에 구조화된 후행 결과를 낼 때는 late=true를 명시합니다(delivery 보고, 또는 명시적 검수 조건 해제·읽기 전용 objective attestation·late_evidence_event를 모두 갖춘 외부 상태 조회 보고만 허용). 실패 failed 또는 미완료 incomplete는 outcome=not_completed, pending에 남은 항목, follow_up=review입니다. 별도로 맡은 후속은 T-번호와 follow_turn을 적고 검수하세요. 유효한 결과별 보고 동의를 쓸 때만 consent와 prior_event를 그대로 적으세요. 검수 조건 해제에는 넣지 마세요. 보고는 실제 답을 전달한 기록이며 외부 완료나 승인이 아닙니다.
-- record_review_term에 직접 메시지 번호와 인용 원문·위치, scope를 기록하세요. 검수 유지(hold)는 작업 전체(task)면 다시 열어도 유지합니다. 같은 시점이면 유지가 우선입니다. 별도 행동(aside)은 다른 일의 외부 행동을 명시한 절 전체와 aside_action만 기록하며 검수 해제에 쓰지 마세요.
+- record_review_term에 직접 메시지 번호와 인용 원문·위치, scope를 기록하세요. 검수 유지(hold)는 작업 전체(task)면 다시 열어도 유지합니다. 같은 시점이면 유지가 우선입니다. get_record.review_terms.pending_inputs(v2)는 비서 처리 대기입니다. 요청 원문과 후속 메시지 각각에 대해 이 작업의 검수 요청은 hold, 무관한 보고·인용·변경 없음은 no_effect(quote에 전체 원문, reason 필수), 명시적 해제만 release로 기록하세요. 모호하면 처리 대기로 두세요. 여러 작업의 대상이 불분명한 말은 작업별로 확인하세요. 답장·계획만으로 처리되지 않습니다. aside는 무관한 단일 원문 전체만 가능합니다. 보고에는 결과 계약이 필요합니다. 초기 계약이 없으면 late=true입니다.
 - 검수 해제(release)는 그 작업을 지정한 최신 사용자 직접 메시지 또는 사용자 화면 버튼으로 합니다. 예를 들어 ‘T-3은 검수 없이 보고해 줘’는 scope=task로 같은 작업의 새 결과에도 적용합니다. ‘이 결과만 검수 없이 보고해 줘’는 scope=result로 현재 제출 결과(result_event)에만 적용하며 결론·근거(추가 포함)·조사 사실·범위가 바뀌면 적용하지 않습니다. 원문 전체가 명시적인 지시 형식이어야 합니다. 부정·질문·조건·인용·옮긴 말·다른 작업·지난 지시·record_answer는 해제가 아닙니다. 유효한 해제 뒤에는 추가 동의 클릭이 필요 없습니다. 검수 조건 해제는 사용자 수락이나 외부 실행 허가가 아닙니다.
 - record_standing은 완료·검수·기한이 없는 지속 역할입니다. 새 역할은 ‘앞으로 이 갈래는 체크리스트 상시 검토 맡아 줘’처럼 명시적으로 맡겼을 때만 기록합니다. 기존 유한 작업은 사용자 화면 선택 또는 ‘T-3을 지속 역할로 바꿔 줘’처럼 작업을 지정한 최신 직접 지시 전체로만 전환하세요. 질문·부정·전달·기한이 섞인 말은 거절하며 검수 대기·미결·하위 작업을 숨길 수 없습니다. 종료에는 생성 이후 해당 역할을 지정한 새 지시가 필요합니다.
 - v1 전달 경고를 맡을 때는 create_task의 contract.warning에 그 경고 번호를, user_messages에 그 답의 원문 번호를 적으세요. 전달로 해소하려면 contact_user의 notice에 responsibility=delivered와 warning 원문 번호를 적으세요. settle_warning에는 v=1, my_warnings의 revision과 event(전달 응답의 event와 said, 또는 archive_event와 work, 연결한 작업의 work_contract.event 또는 closed_event와 work)를 적으세요.
@@ -73,7 +73,7 @@ INSTRUCTIONS = """\
 - 한 번에 여러 일을 부탁받으면 create_task를 일마다 부르고 user_messages에 그 말의 번호를 적으세요. 그다음 reply를 answered로 하고 task에 그중 한 번호를 적으세요.
 - 알려주기로 한 일은 contact_user에 T-번호를 ref로 적어 갈피에서 알린 뒤 done하세요. 다른 앱으로 이미 알렸어도 done해야 합니다. 갈피는 다른 앱에서 한 일을 알지 못합니다.
 - 예약 작업을 따로 만들면 그 안에 T-번호와 위 순서를 적어 두세요. 확인 시각까지 기록이 없으면 신호가 한 번 갑니다. inbox의 holding에서 시각이 지난 일을 찾아 done하거나 add_note로 새 시각을 남기세요.
-- 끝나면 done에 결과와 근거를 적으세요. 사용자의 판단이 필요하면 기본 검수입니다. 검수해 달라거나 직접 정하겠다고 했거나, 선택·취향 같은 주관 판단이 필요하거나, 열린 질문·결정이 있거나, 현재 맡은 일을 끝내지 못했거나 확인할 것이 남았으면 판단이 필요한 것입니다. 사용자가 판단할 것이 없고 끝까지 확인한 결과 중 위 계약에서 보고할 수 있는 일(구형 계약 생략 시에는 시험까지 마친 구현도 포함)은 done에 report_only=true, completed, 결과와 근거를 적어 보고하세요. 대화에 전달되고 검수 없이 닫히며 사용자의 수락으로 치지 않습니다. 이때는 contact_user를 중복 호출하지 마세요. 비서가 스스로 검수를 요청했다가 거둔 것은 보고를 막지 않습니다. 사용자가 고쳐 달라고 했거나 다시 연 작업은 그 뒤에 실제로 고치고 확인한 새 근거가 있어야 보고할 수 있습니다. 계약의 required, 사용자가 자기 일로 바꾼 작업, 직접 판단하겠다고 한 일은 유효한 해제나 결과별 동의가 없으면 검수합니다. 검수 조건 해제는 사용자의 분명한 같은 작업 직접 메시지(record_review_term의 release) 또는 갈피 화면의 직접 버튼으로만 가능하며, record_answer·옮긴 말·인용·모호한 말은 검수 조건을 풀지 못합니다. 기존 검수를 거둔 결과에 대한 보고 허용(report_consent 또는 report_any_result)은 별개 절차로 사용자가 갈피 화면의 버튼으로만 동의하며 대화의 말이나 record_answer는 보고 동의가 되지 않습니다. 검수를 거둔 결과를 검수 없이 보고해도 되는지 묻고 싶으면 request_report_consent를 쓰세요. report_consent.scope가 same이면 거둔 결과의 summary와 evidence를 그대로, evidence면 summary와 기존 evidence를 그대로 두고 뒤에 근거만 더해 done(report_only=true)하세요. 내용이 달라지면 검수하거나 새 허용을 받아야 합니다. 사용자가 누르면 그 뜻이 사용자의 말로 대화에 오며, done(report_only=true)가 그 말에 대한 답이 됩니다. 보고나 검수 조건 해제는 외부 행동의 승인이 아니므로 실행·비용·배포·공개·삭제 전 권한(permission)은 반드시 사용자가 갈피의 카드에서 직접 답해야 합니다. 검수할 때만 check에 사용자가 볼 것 1~3개, accept_if에 수락 기준을 짧고 쉽게 적으세요. 화면에는 이것이 먼저 보이고 결과 전체와 근거는 접힙니다. 사용자가 고를 것은 여기에 적지 말고 propose_decision으로 물으세요.
+- 끝나면 done에 결과와 근거를 적으세요. 사용자의 판단이 필요하면 기본 검수입니다. 검수해 달라거나 직접 정하겠다고 했거나, 선택·취향 같은 주관 판단이 필요하거나, 열린 질문·결정이 있거나, 현재 맡은 일을 끝내지 못했거나 확인할 것이 남았으면 판단이 필요한 것입니다. 사용자가 판단할 것이 없고 끝까지 확인한 결과 중 위 계약에서 보고할 수 있는 일은 done에 report_only=true, completed, 결과와 근거를 적어 보고하세요. 대화에 전달되고 검수 없이 닫히며 사용자의 수락으로 치지 않습니다. 이때는 contact_user를 중복 호출하지 마세요. 비서가 스스로 검수를 요청했다가 거둔 것은 보고를 막지 않습니다. 사용자가 고쳐 달라고 했거나 다시 연 작업은 그 뒤에 실제로 고치고 확인한 새 근거가 있어야 보고할 수 있습니다. 계약의 required, 사용자가 자기 일로 바꾼 작업, 직접 판단하겠다고 한 일은 유효한 해제나 결과별 동의가 없으면 검수합니다. 검수 조건 해제는 사용자의 분명한 같은 작업 직접 메시지(record_review_term의 release) 또는 갈피 화면의 직접 버튼으로만 가능하며, record_answer·옮긴 말·인용·모호한 말은 검수 조건을 풀지 못합니다. 기존 검수를 거둔 결과에 대한 보고 허용(report_consent 또는 report_any_result)은 별개 절차로 사용자가 갈피 화면의 버튼으로만 동의하며 대화의 말이나 record_answer는 보고 동의가 되지 않습니다. 검수를 거둔 결과를 검수 없이 보고해도 되는지 묻고 싶으면 request_report_consent를 쓰세요. report_consent.scope가 same이면 거둔 결과의 summary와 evidence를 그대로, evidence면 summary와 기존 evidence를 그대로 두고 뒤에 근거만 더해 done(report_only=true)하세요. 내용이 달라지면 검수하거나 새 허용을 받아야 합니다. 사용자가 누르면 그 뜻이 사용자의 말로 대화에 오며, done(report_only=true)가 그 말에 대한 답이 됩니다. 보고나 검수 조건 해제는 외부 행동의 승인이 아니므로 실행·비용·배포·공개·삭제 전 권한(permission)은 반드시 사용자가 갈피의 카드에서 직접 답해야 합니다. 검수할 때만 check에 사용자가 볼 것 1~3개, accept_if에 수락 기준을 짧고 쉽게 적으세요. 화면에는 이것이 먼저 보이고 결과 전체와 근거는 접힙니다. 사용자가 고를 것은 여기에 적지 말고 propose_decision으로 물으세요.
 - 카드(결정, 질문, 검수, 보고 동의)는 한 번의 요청입니다. 사용자가 답하지 않고 그 카드에 대한 새 메시지를 보내면 요청은 답 없이 끝나고(expired) 다시 열리지 않습니다. 답, 선택, 승인, 수락, 취소가 아니며 작업, 결과, 담당, 차례, 걸음은 그대로입니다. 결과의 검수 카드가 끝난 작업은 새 카드가 생길 때까지 화면에 ‘이야기 중’으로 보이고, 답만으로는 검수 차례로 돌아가지 않습니다. read_chat의 ended_requests와 작업의 unresolved에 남은 것이 보입니다. 먼저 그 말에 답하고, 아직 필요하면 새 카드로 다시 물으세요: 검수는 reply의 review_action=request, 결정은 withdraw_decision에 options, 질문은 contact_user에 replaces.
 - 권한을 물을 때는 propose_decision의 kind=permission, contact_user의 asks=permission을 적으세요. 권한은 사용자가 카드에서 직접 답해야만 생깁니다. 대화의 말, record_answer, 전달 실패, 만료, 거두기는 권한이 아니며, 답을 받지 못했으면 그 일을 실행하지 마세요. 필요 없어졌고 실제로 실행하지 않았을 때만 no_action=true로 거두세요. 미결이 남은 작업은 보고로 끝낼 수 없습니다.
 - 끝난 작업의 결과가 잘못됐다거나 고쳐 달라는 말에는 새 작업을 만들지 마세요. read_chat의 can_go_on에 그 작업이 있으면 reply에 task, review_action=revise, review_turn, next_action, next_check를 적어 같은 작업을 이어 가세요. 앞의 결과와 수락 기록은 남습니다. 같은 대화에 해당할 수 있는 작업 후보가 둘 이상이면 사용자가 해당 작업을 직접 지정하거나 그 결과에 답장한 말로만 다시 열 수 있습니다. 사용자가 그만둔 작업은 다시 열지 않고, 정말 다른 일일 때만 새로 맡으세요.
@@ -189,9 +189,16 @@ def build(store, hooks, chats):
         return {"url": hooks.link(me(ctx), renew)}
 
     @mcp.tool(annotations=LOOKS)
-    def get_record(ref: str) -> dict:
+    def get_record(ctx: Context, ref: str) -> dict:
         """T-(작업), M-(메모), W-(추적), C-(사용자 질문·알림) 하나의 전체 내용, 상위·하위 작업, 이력을 읽습니다."""
-        return store.get(ref) | (chats.about(ref) if ref.strip().upper().startswith("T-") else {})
+        record = store.get(ref)
+        if ref.strip().upper().startswith("T-"):
+            reader = me(ctx)
+            if reader != record["worker"]:
+                record["history"] = [e for e in record["history"] if e["action"] != "검수 조건"]
+            record["history"] = chats.sealed_history(ref, reader, record["history"])
+            record.update(chats.about(ref, reader))
+        return record
 
     @mcp.tool(annotations=ADDS_ONCE)
     def read_chat(
@@ -420,7 +427,7 @@ def build(store, hooks, chats):
         text: Annotated[str, Field(description="사용자에게 묻는 말. 무엇을 검수 없이 알려도 되는지 쉬운 말로. 작업의 대화에 그대로 보입니다")],
     ) -> dict:
         """사용자가 직접 검수하겠다고 한 일의 거둔 completed 결과를 검수 없이 보고해도 되는지 묻습니다. 묻기만 하며 아무것도 허용되지 않습니다.
-        사용자가 검수하겠다고 한 적이 없으면 물을 필요가 없어 not_needed로 답합니다. 그때는 done(report_only=true)로 바로 보고하세요.
+        기록된 검수 조건이 없으면 not_needed로 답합니다. 그때도 pending_inputs와 완료 계약을 확인한 뒤 보고하세요.
         이 결과별 동의는 사용자 화면에서만 줍니다. 같은 작업에 대한 명시적 직접 메시지는 별도로 record_review_term의 release로 기록하며 추가 클릭을 요구하지 마세요. record_answer는 어느 쪽의 근거도 아닙니다.
         보완을 요청받았거나, 정하거나 답할 것, 열린 하위 작업이 있으면 물을 수 없습니다. 같은 것을 다시 물어도 새로 알리지 않습니다."""
         return chats.ask_report(me(ctx), task, turn, text)
@@ -430,19 +437,21 @@ def build(store, hooks, chats):
         ctx: Context,
         task: Annotated[str, Field(description="내가 맡아 진행 중인 사용자 요청 작업의 T-번호")],
         turn: Turn,
-        term: Annotated[Literal["hold", "release", "aside"], Field(description="hold: 검수 필요 유지, release: 검수 없이 보고 허용, aside: 이 작업과 무관한 별도 외부 행동 언급")],
-        source_message: Annotated[ct.ID, Field(description="근거가 되는 사용자의 직접 메시지 id(read_chat). 비서 메시지·record_answer·자동 메시지는 불가")],
+        term: Annotated[Literal["hold", "release", "aside", "no_effect"], Field(description="no_effect: 전체 원문 확인 후 이 작업의 검수 조건에 변화 없음(이유 필수), hold: 검수 필요 유지, release: 검수 없이 보고 허용, aside: 이 작업과 무관한 별도 외부 행동 언급")],
+        source_message: Annotated[ct.ID | None, Field(description="pending_inputs의 원문 번호. source_event를 쓸 때만 null")],
         quote: Annotated[str, Field(description="source_message 원문의 [quote_start:quote_end]와 글자 그대로 일치하는 인용 구절. release는 부정·질문·조건·번복을 자르지 않은 온전한 문장·원문 맥락이어야 합니다")],
         quote_start: Annotated[int, Field(strict=True, ge=0, description="원문에서 quote가 시작하는 문자 위치(0부터)")],
         quote_end: Annotated[int, Field(strict=True, gt=0, description="원문에서 quote가 끝나는 문자 위치(배타)")],
         scope: Annotated[Literal["task", "result"], Field(description="task: 작업 전체에 지속 적용, result: 이번 결과·주기에만 한정(결과 제출 이후 메시지만 허용, 재개·결론/근거/조사사실 변경 시 전이 안 됨)")] = "task",
         result_event: Annotated[ct.ID | None, Field(description="scope=result일 때 묶을 이 작업의 현재 주기 결과 이벤트 id")] = None,
-        reason: Annotated[str, Field(description="분류 근거 한 줄(선택). 사용자 화면에 비서 해석으로 표시됩니다")] = "",
+        reason: Annotated[str, Field(description="분류 근거 한 줄(no_effect는 필수). 사용자 화면에 비서 해석으로 표시됩니다")] = "",
+        also_unrelated: Annotated[dict[ct.Task, ct.ID] | None, Field(description="unassigned 원문 전체가 여러 작업에 무관할 때만 no_effect에 추가할 내 작업별 T-번호와 현재 turn")] = None,
+        source_event: Annotated[ct.ID | None, Field(description="사용자 반려·재개·결정 이벤트 번호. 원문 전체의 hold 또는 no_effect만 가능")] = None,
         aside_action: Annotated[str, Field(description="term=aside일 때 필수. 이 작업과 무관한 별도 외부 행동·주제 한 줄")] = "",
     ) -> dict:
-        """사용자의 직접 발언에 근거한 검수 조건(hold·release·aside)을 기록합니다. 서버는 출처·인용 위치·작업·차례·결과·순서와 원문 전체의 지시 형식을 확인합니다. release는 최신 사용자 직접 메시지나 화면 버튼으로만 가능합니다. 결과 한정 해제를 작업 전체에 적용하지 마세요.
+        """사용자의 직접 발언에 근거한 검수 조건(hold·release·no_effect·aside)을 기록합니다. 서버는 출처·인용 위치·작업·차례·결과·순서와 원문 전체의 지시 형식을 확인합니다. release는 최신 사용자 직접 메시지나 화면 버튼으로만 가능합니다. 결과 한정 해제를 작업 전체에 적용하지 마세요.
         화면에는 원문 전체와 비서 해석이 함께 표시되고 사용자가 바로 되돌릴 수 있습니다. 동률은 검수 유지(hold)이며, 검수 조건 해제로 외부 실행 권한은 생기지 않습니다."""
-        return chats.record_review_term(me(ctx), task, turn, term, source_message, quote, quote_start, quote_end, scope, result_event, reason, aside_action=aside_action)
+        return chats.record_review_term(me(ctx), task, turn, term, source_message, quote, quote_start, quote_end, scope, result_event, reason, aside_action=aside_action, source_event=source_event, also_unrelated=also_unrelated)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def record_standing(
@@ -530,7 +539,7 @@ def build(store, hooks, chats):
         evidence: Evidence = [],
         check: Annotated[list[str], Field(description="검수할 사람이 직접 볼 것 1~3개, 각 100자 이내. 쉬운 말로, 구현 설명이나 시험 결과는 summary에. 사용자가 검수하는 일이면 꼭 적으세요")] = [],
         accept_if: Annotated[str, Field(description="어떠면 수락해도 되는지 한 문장, 100자 이내")] = "",
-        report_only: Annotated[bool, Field(strict=True, description="사용자가 판단할 것이 없고 끝까지 확인한 결과만 명시. completed와 결과·근거를 대화에 보내고 검수 없이 닫습니다(수락 아님). check·accept_if는 비움. 미결·실패·미확인이 있거나, 사용자가 직접 검수하겠다고 한 작업인데 사용자 허용이 없으면 거절")] = False,
+        report_only: Annotated[bool, Field(strict=True, description="pending_inputs를 처리한 뒤 사용자가 판단할 것이 없고 끝까지 확인한 결과만 명시. contract v1 필수(초기 계획이 없으면 late=true, 구형 결과에 대한 기존 사용자 허용 범위는 유지). completed와 결과·근거를 대화에 보내고 검수 없이 닫습니다(수락 아님). check·accept_if는 비움. 미결·실패·미확인이 있거나, 사용자가 직접 검수하겠다고 한 작업인데 사용자 허용이 없으면 거절")] = False,
         contract: ct.Result = None,
     ) -> dict:
         """내 차례를 끝냅니다. 검수가 필요하거나 끝내지 못했으면 요청자 차례가 되고, 아니면 작업이 닫힙니다."""
