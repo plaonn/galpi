@@ -185,6 +185,7 @@ CREATE TABLE IF NOT EXISTS messages(
  at INTEGER NOT NULL, task INTEGER REFERENCES tasks(id), contact INTEGER REFERENCES contacts(id),
  handled_at INTEGER, how TEXT CHECK(how IN ('answered','taken','noted')), loose INTEGER NOT NULL DEFAULT 0, about TEXT);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat, id);
+CREATE INDEX IF NOT EXISTS messages_contact ON messages(chat, contact, sender) WHERE contact IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_taken ON messages(task) WHERE how='taken';
 CREATE TABLE IF NOT EXISTS reply_edges(
  message INTEGER NOT NULL REFERENCES messages(id), parent INTEGER NOT NULL REFERENCES messages(id),
@@ -1137,13 +1138,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             rest = self._resting(db, c["id"], {m["id"] for m in waiting})
             if me == c["who"] and not before:
                 out |= self._ended_here(db, me, c["id"]) | self._can_go_on(db, me, c["id"], waiting)
-                if recent:
-                    missing = db.execute("SELECT COUNT(*) n, SUM(sender=?) users, MIN(at) first FROM messages WHERE chat=? AND id<? AND NOT (sender=? AND handled_at IS NULL)",
-                                         (USER, c["id"], recent[-1]["id"], USER)).fetchone()
-                    if missing['n']:
-                        out['earlier'] = {'messages': missing['n'], 'from_user': missing['users'], 'first_at': stamp(missing['first']),
-                                          'settled': look_back.counts(db, c['id']),
-                                          'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 것이 없었던 것은 아닙니다.'}
+                if recent and (missing := look_back.omitted(db, c["id"], recent[-1]["id"])):
+                    out['earlier'] = missing | {'settled': look_back.counts(db, c['id']),
+                                                'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 것이 없었던 것은 아닙니다.'}
             return out | ({"tasks": tasks} if tasks else {}) | ({"talked_about": rest | {"next": TALKED}} if rest else {}) | ({"asked_back": ASKED_BACK} if any(m["about"] for m in waiting) else {}) | {"waiting": [view(m) for m in waiting], "recent": [view(m) for m in reversed(recent)]}
 
         return self._run(work)

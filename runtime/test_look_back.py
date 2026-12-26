@@ -479,6 +479,7 @@ class Load(Seen):
         task = self.take()['id']
         for i in range(21):
             self.chosen(task, f'형식 {i}')
+        self.c.read(chat, me='elm')  # received, so that no item needs a second try for the talk before it
         calls = {'count': lambda f: self.peek(lambda db: counts(db, ident)), 'line': lambda f: self.peek(lambda db: summary(db, ident)),
                  'page': lambda f: self.look(chat, 'elm')}
         small = {name: self.statements(lambda: call(None)) for name, call in calls.items()}
@@ -486,6 +487,7 @@ class Load(Seen):
         self.assertEqual({name: self.statements(lambda: call(None)) for name, call in calls.items()}, small)
         for i in range(60):
             self.chosen(task, f'더 {i}')
+        self.c.read(chat, me='elm')
         self.assertEqual({name: self.statements(lambda: call(None)) for name, call in calls.items()}, small)
         self.assertEqual(self.look(chat, 'elm')['total'], 81)
         self.assertLess(small['count'], 8)
@@ -513,6 +515,96 @@ class Load(Seen):
         small = steps()
         self.filler(chat, 5000, '합성 긴 말 ' * 200)
         self.assertLess(steps(), small * 3 + 20)
+
+    def vm_steps(self, call):
+        count, connect = [0], self.s._connect
+
+        def watched():
+            db = connect()
+            db.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 10)
+            return db
+        with mock.patch.object(self.s, '_connect', watched):
+            call()
+        return count[0]
+
+    def test_no_part_of_a_lookup_grows_with_the_length_of_the_conversation(self):
+        from look_back import counts, summary
+        chat = self.home['elm']
+        ident = int(chat.split('-')[1])
+        for i in range(19):  # finished with no boundary written: their talk is found by time
+            task = self.take(f'옛 일 {i}')['id']
+            self.c.act(task, self.s.get(task)['turn'], 'stop')
+            self.now += 60
+        asked = self.take('물어볼 일')['id']
+        question = self.c.contact('elm', 'question', '시간', '언제?', asked)['contact']
+        self.c.answer(question, '여섯 시')
+        self.c.read(chat, me='elm')
+        self.now += 60
+        with closing(self.s._connect()) as db:
+            old = db.execute('SELECT MAX(id) FROM messages').fetchone()[0]
+
+        calls = {'list': lambda: self.look(chat, 'elm'), 'count': lambda: self.peek(lambda db: counts(db, ident)),
+                 'line': lambda: self.peek(lambda db: summary(db, ident))}
+
+        def measured(length):
+            have = self.peek(lambda db: db.execute('SELECT COUNT(*) FROM messages WHERE chat=?', (ident,)).fetchone()[0])
+            self.filler(chat, length - have)
+            return {name: self.vm_steps(call) for name, call in calls.items()}
+        short, long = measured(1500), measured(20000)
+        for name in calls:  # the latest 2,000 words are counted at most: 1,500 of them in the short one
+            self.assertLess(long[name], short[name] * 1.4 + 100, (name, short[name], long[name]))
+        found = self.look(chat, 'elm')
+        self.assertEqual(found['total'], 20)
+        for item in found['items']:  # each still leads to the talk of its time, which is before all that followed
+            if item['kind'] == 'ended_task':
+                self.assertLessEqual(item['near'], old)
+
+    def test_what_a_read_leaves_out_is_counted_only_so_far_back(self):
+        chat = self.home['elm']
+        ident = int(chat.split('-')[1])
+        self.filler(chat, 2500)
+        left = self.c.read(chat, me='elm')['earlier']
+        self.assertEqual((left['messages'], left['from_user'], left['at_least']), (2000, 0, True))
+        from look_back import omitted
+        steps = self.vm_steps(lambda: self.peek(lambda db: omitted(db, ident, 1 << 60)))
+        self.filler(chat, 17500)
+        self.assertLess(self.vm_steps(lambda: self.peek(lambda db: omitted(db, ident, 1 << 60))), steps * 1.2 + 10)
+
+    def test_the_talk_of_a_time_is_never_elsewhere_nor_what_was_not_received(self):
+        from look_back import _near
+        chat = int(self.home['elm'].split('-')[1])
+        other = int(self.home['lark'].split('-')[1])
+        times = [50, 10, 90, 30, 30, 70, 20, 80, 60, 40] * 6  # old records, not in the order of their numbers
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN')
+            for i, at in enumerate(times):
+                for where in (chat, other):
+                    db.execute('INSERT INTO messages(chat,sender,text,at,handled_at) VALUES(?,?,?,?,?)',
+                               (where, 'user' if i % 3 else 'elm', '합성', at, at))
+            db.execute('COMMIT')
+            mine = {r['id']: r['sender'] for r in db.execute('SELECT id,sender FROM messages WHERE chat=?', (chat,))}
+            for upto in (None, 0, min(mine) + 9, max(mine)):
+                for at in (0, 10, 30, 55, 90, 1000):
+                    near = _near(db, chat, upto, None, at)
+                    if near is not None:
+                        self.assertIn(near, mine)
+                        self.assertTrue(upto is None or mine[near] != 'user' or near <= upto, (upto, at, near))
+
+    def test_within_one_second_and_behind_many_unread_words_the_talk_is_still_found(self):
+        from look_back import _near
+        chat = int(self.home['elm'].split('-')[1])
+
+        def said(sender, at):
+            with closing(self.s._connect()) as db:
+                return db.execute('INSERT INTO messages(chat,sender,text,at,handled_at) VALUES(?,?,?,?,?)', (chat, sender, '합성', at, at)).lastrowid
+        first, second, third = said('elm', 100), said('elm', 100), said('elm', 101)
+        self.assertEqual(self.peek(lambda db: _near(db, chat, None, None, 100)), second)
+        self.assertEqual(self.peek(lambda db: _near(db, chat, None, None, 99)), first)  # nothing by then: the first after it
+        self.filler(self.home['elm'], 3000, sender='user')
+        self.now += 60
+        before = self.vm_steps(lambda: self.peek(lambda db: _near(db, chat, third, None, self.now)))
+        self.assertEqual(self.peek(lambda db: _near(db, chat, third, None, self.now)), third)
+        self.assertLess(before, 300)  # the halving and a few rows, not the 3,000 words
 
     def test_a_long_reply_chain_is_counted_up_to_a_bound_and_read_once(self):
         chat, parent = self.home['elm'], None

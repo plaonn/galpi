@@ -460,9 +460,12 @@ class Served(unittest.TestCase):
         with self.client() as client:
             got = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                               headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"})
-        names = [t["name"] for t in got.json()["result"]["tools"]]
+        tools = {t["name"]: t for t in got.json()["result"]["tools"]}
+        names = list(tools)
         self.assertIn("inbox", names)
-        self.assertEqual([n for n in names if any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))], [])
+        # `look_back` reads a conversation's history: "look" as in looking, not the looks. That one name and no other, and it only reads.
+        self.assertEqual([n for n in names if n != "look_back" and any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))], [])
+        self.assertTrue(tools["look_back"]["annotations"]["readOnlyHint"])
 
 
 class ServedConnection(unittest.TestCase):

@@ -18,11 +18,12 @@ from store import USER, Refused, norm, number, stamp
 
 TEXT_LIMIT = 300  # of a value in a list
 PAGE = 20  # items at once
-WORDS_LIMIT = 2000  # messages one search reads at most, and of the latest ones counted as said after an item
+WORDS_LIMIT = 2000  # messages one search reads at most, and of the latest ones counted: said after an item, or left out of a read
 CHARS_LIMIT = 600000  # characters one search reads at most; a message is far shorter (`store.clean`), so it is read whole
 MATCHES = 10
 PART = 2000  # characters of one message at once
 NEIGHBORS = 3
+SKIP = 8  # words not yet received that are stepped over one by one; past that the last received one is taken
 SYSTEM = "system"  # as in chat.py: the program itself
 KINDS = {"D": "decisions", "C": "answers", "T": "ended_tasks"}  # in the order the screen picks its one line
 
@@ -98,6 +99,19 @@ def counts(db, chat):
     return _counted(_found(db, chat))
 
 
+def omitted(db, chat, before):
+    """What a read of the latest messages leaves out before `before`: how much, how much of it the user's and since when the conversation
+    goes, or None. Only so far back is counted, and then `at_least` says so."""
+    rows = db.execute("SELECT sender FROM messages WHERE chat=? AND id<? AND NOT (sender=? AND handled_at IS NULL) ORDER BY id DESC LIMIT ?",
+                      (chat, before, USER, WORDS_LIMIT + 1)).fetchall()
+    if not rows:
+        return None
+    more, rows = len(rows) > WORDS_LIMIT, rows[:WORDS_LIMIT]
+    first = db.execute("SELECT at FROM messages WHERE chat=? ORDER BY id LIMIT 1", (chat,)).fetchone()
+    return {"messages": len(rows), "from_user": sum(r["sender"] == USER for r in rows), "first_at": stamp(first["at"])} | (
+        {"at_least": True} if more else {})
+
+
 def summary(db, chat):
     """For the user's screen: the counts, a mark that changes when what is listed does, and the one item its line names."""
     keys = _found(db, chat)
@@ -155,14 +169,37 @@ def _later_words(db, chat):
     return after
 
 
+def _last_by(db, chat, at):
+    """The id of the last message of this conversation said by `at`, or one before its first. Found by halving the index, so a few rows are
+    read however long the conversation is. Where old records are not in the order of their times it lands elsewhere in this conversation."""
+    first = db.execute("SELECT id FROM messages WHERE chat=? ORDER BY id LIMIT 1", (chat,)).fetchone()
+    if not first:
+        return None
+    low, high = first[0] - 1, db.execute("SELECT id FROM messages WHERE chat=? ORDER BY id DESC LIMIT 1", (chat,)).fetchone()[0]
+    while low < high:
+        middle = (low + high + 1) // 2
+        row = db.execute("SELECT id,at FROM messages WHERE chat=? AND id>=? ORDER BY id LIMIT 1", (chat, middle)).fetchone()
+        if row["id"] <= high and row["at"] <= at:
+            low = row["id"]
+        else:
+            high = middle - 1
+    return low
+
+
 def _near(db, chat, upto, boundary, at):
     """The message of this conversation where something was chosen or written, to read the talk around it. Not a message that says it.
     upto: the assistant's read mark, past which nothing of the user's is pointed at; None for the user."""
-    seen = "(?3 IS NULL OR sender<>'user' OR id<=?3)"
-    column, value = ("id", boundary) if boundary is not None else ("at", at)
-    row = (db.execute(f"SELECT id FROM messages WHERE chat=?1 AND {column}<=?2 AND {seen} ORDER BY id DESC LIMIT 1", (chat, value, upto)).fetchone()
-           or db.execute(f"SELECT id FROM messages WHERE chat=?1 AND {column}>?2 AND {seen} ORDER BY id LIMIT 1", (chat, value, upto)).fetchone())
-    return row and row["id"]
+    place = boundary if boundary is not None else _last_by(db, chat, at)
+    if place is None:
+        return None
+
+    def received(query, *values):
+        return next((m["id"] for m in db.execute(query, values) if upto is None or m["sender"] != USER or m["id"] <= upto), None)
+    back = "SELECT id,sender FROM messages WHERE chat=? AND id<=? ORDER BY id DESC LIMIT ?"
+    found = received(back, chat, place, SKIP)
+    if found is None and upto is not None:  # nothing but words not yet received right there
+        found = received(back, chat, min(place, upto), 1)
+    return found or received("SELECT id,sender FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT ?", chat, place, SKIP)
 
 
 def _handed(db, chat, tasks):
@@ -208,8 +245,8 @@ def _decisions(db, ids):
 def _answers(db, chat, ids):
     """id -> (what it says, the user's own message of the answer or None, the question in this conversation)."""
     rows = db.execute("SELECT id,about,answer,answered_at FROM contacts WHERE id IN (SELECT value FROM json_each(?))", (_list(ids),)).fetchall()
-    words = db.execute("SELECT id,contact,sender,task,at FROM messages WHERE chat=? AND contact IN (SELECT value FROM json_each(?)) ORDER BY id",
-                       (chat, _list(ids))).fetchall()
+    words = sorted(db.execute("SELECT id,contact,sender,task,at FROM messages WHERE chat=? AND contact IN (SELECT value FROM json_each(?))",
+                              (chat, _list(ids))).fetchall(), key=lambda m: m["id"])  # sorted here, so that the index of the contacts is taken
     refs = _list(f"C-{i}" for i in ids)
     answerer = {r["ref"]: r["actor"] for r in db.execute(
         "SELECT ref,actor FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='답' ORDER BY id", (refs,))}
