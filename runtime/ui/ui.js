@@ -2999,6 +2999,7 @@ async function ask(force, heard = false) {
     if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
+    mayStop.abort(); // one of the two questions failed: the other is of no use alone and would go on beside the next ones
     if (route().key !== r.key) return;
     document.body.classList.add("offline");
     if (state && (shown === r.key || onScreen === r.key)) return;

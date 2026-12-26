@@ -709,6 +709,21 @@ class Screen(test_ui.Page):
         held[1].continue_()
         self.until(False, lambda: page.evaluate("document.body.classList.contains('offline')"))
 
+    def test_when_one_half_of_an_answer_fails_the_other_is_not_left_running(self):
+        page, held, _ = self.timed(hears=False)
+        details, gone = [], []
+        page.on("requestfailed", lambda r: gone.append(r.url) if "/api/chats/" in r.url else None)
+        page.route("**/api/chats/*", details.append)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        self.asked(page, details, 1)
+        held[0].fulfill(status=503, headers={"Retry-After": "5"}, json={"message": "밀려 있습니다."})
+        self.until(1, lambda: (page.wait_for_timeout(20), len(gone))[1])
+        self.until(0, lambda: page.evaluate("asking"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+        page.clock.run_for(6000)
+        self.asked(page, details, 2)
+
     def test_news_waits_for_the_rest_and_is_not_lost(self):
         page, held, _ = self.timed()
         self.until(True, lambda: (page.clock.run_for(500), page.evaluate("hearing"))[1])
