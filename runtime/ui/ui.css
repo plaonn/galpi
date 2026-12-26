@@ -298,7 +298,9 @@ a.fate:hover { text-decoration: underline; }
 .steps > summary::after { content: ""; order: 1; width: 7px; height: 7px; margin: 0 3px 3px auto; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(45deg); } .steps[open] > summary::after { margin-bottom: -2px; transform: rotate(225deg); }
 .steps-count { color: var(--dim); } .steps-now { order: 2; flex-basis: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .steps-now .label { color: var(--dim); font-weight: 600; } .steps[open] .steps-now { display: none; }
 .steps-list { display: grid; gap: 8px; max-height: min(40dvh, 360px); padding: 2px 24px 12px; overflow-y: auto; overscroll-behavior: contain; } .steps-list > * { min-width: 0; } .steps-list:focus-visible { outline-offset: -2px; }
-.steps ol { display: grid; gap: 10px; padding-left: 1.6em; list-style: decimal; } .step-text { white-space: pre-wrap; } .steps li > p { margin-top: 2px; } .steps .fold ul { display: grid; gap: 8px; padding: 0 4px; }
+.progress-steps > li { min-width: 0; overflow-wrap: anywhere; }
+.progress-steps .task { margin-top: 6px; }
+.progress-steps { display: grid; gap: 10px; padding-left: 1.6em; list-style: decimal; } .step-text { white-space: pre-wrap; } .steps li > p { margin-top: 2px; } .steps .fold ul { display: grid; gap: 8px; padding: 0 4px; }
 #drop { position: absolute; top: 100%; right: 0; left: 0; z-index: 1; max-height: min(68dvh, 640px); overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--line2); border-radius: 0 0 16px 16px; background: var(--soft); box-shadow: 0 14px 28px rgb(28 27 24 / .2); } #drop .tasks { overflow: visible; }
 .veil { position: absolute; top: 100%; right: 0; left: 0; height: 100dvh; background: rgb(28 27 24 / .28); } main:has(#drop) { overflow: hidden; }
 .open-it::after { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 3px 3px 8px; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); } [aria-expanded="true"] .open-it::after { margin-bottom: -2px; transform: rotate(225deg); } [aria-controls="panel"] .open-it::after { margin-bottom: 1px; transform: rotate(-45deg); }

@@ -194,14 +194,16 @@ class Ended(Page):
                 m = self.c.read(branch)["waiting"][-1]["id"]
                 tasks.append(self.c.reply("elm", branch, [m], "네", "taking", title, "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"])
                 self.c.done("elm", tasks[-1], 1, "completed", "요약", ["근거"])
-            self.c.change_steps("elm", branch, 0, "계획", [{"do": "add", "text": f"걸음 {t}", "task": t} for t in tasks])
+
             self.age()
             self.c.say(branch, "왜?", tasks[0])
             page = room()
             page.goto(self.url + f"#chat/{branch}")
-            page.locator("#steps > summary").click()
-            self.assertEqual(page.locator("#steps li .badge").all_inner_texts(), ["이야기 중", "검수 대기"])
-            self.assertEqual(page.locator("#steps .steps-count").inner_text(), "내 확인 대기 1 · 이야기 중 1")
+            if page.viewport_size["width"] < 500:
+                page.locator("#strip").click()
+            page.locator(".progress-steps .task").first.wait_for()
+            self.assertCountEqual(page.locator(".progress-steps .task .badge").all_inner_texts(), ["이야기 중", "검수 대기"])
+            self.assertEqual(page.locator(".steps-count").inner_text(), "내 확인 대기 1 · 이야기 중 1")
             page.close()
 
     def test_a_request_for_consent_that_ended_is_told(self):
