@@ -277,8 +277,9 @@ function clearSent(key, box, raw) {
 }
 
 /** A text box with its button. `work` gets the text; the draft is dropped only once it was saved. */
-function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told, quick }) { // told: the id of what is said about sending
+function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told, quick, pasteFiles }) { // told: the id of what is said about sending
   const box = textBox(key, placeholder, rows, to);
+  if (pasteFiles) box.addEventListener("paste", (e) => pasteImages(e, pasteFiles));
   if (told) box.setAttribute("aria-describedby", told);
   const go = h("button", { class: "btn primary", type: "submit" }, label);
   const form = h("form", { class: css, onsubmit: (e) => {
@@ -308,6 +309,21 @@ const MOST_BYTES = 20 * 1024 * 1024, MOST_FILES = 5; // the server holds to thes
 const uploads = new Map(); // conversation -> the files on their way to it, each { file }
 const bytes = (n) => (n < 1024 ? `${n}B` : n < 1024 * 1024 ? `${Math.round(n / 1024)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`);
 let picker = null; // outside main, so that a redraw while the file chooser is open does not lose what is chosen
+/** Use only the files in this paste event; leave the browser's text paste untouched. */
+function pasteImages(e, id) {
+  const box = e.currentTarget, data = e.clipboardData;
+  if (!data || document.activeElement !== box || box.readOnly || box.disabled || route().key !== `chat/${id}` || current?.chat?.id !== id) return;
+  const items = [...(data.items || [])].filter((item) => item.kind === "file" && item.type.toLowerCase().startsWith("image/"));
+  const files = (items.length ? items.map((item) => item.getAsFile()).filter(Boolean) : [...(data.files || [])].filter((file) => file.type.toLowerCase().startsWith("image/")));
+  if (!files.length) return;
+  if (sending.has(`say/${id}`)) { toast("보내기를 마친 뒤에 첨부해 주세요."); return; }
+  const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+  const named = files.map((file, i) => file.name ? file : new File([file], `붙여넣은 이미지 ${i + 1}.${ext[file.type.toLowerCase()] || "bin"}`, { type: file.type, lastModified: file.lastModified }));
+  // Let the native text paste finish before drawing the upload tray.
+  setTimeout(() => {
+    if (box.isConnected && document.activeElement === box && !box.readOnly && !box.disabled && route().key === `chat/${id}` && current?.chat?.id === id && !sending.has(`say/${id}`)) addFiles(id, named);
+  }, 0);
+}
 function pickFiles(id) {
   picker?.remove();
   picker = h("input", { type: "file", id: "picker", multiple: true, hidden: true, onchange: (e) => { const files = [...e.target.files]; e.target.remove(); addFiles(id, files); } });
@@ -1966,7 +1982,7 @@ function chatScreen(data, route) {
         selected && h("div", { class: "tag replying", role: "status" }, replyLink(c.id, selected),
           h("button", { type: "button", "aria-label": "답장 취소", onclick: () => selectReply(c.id, null) }, "×")),
         endsTag(aimed), tray(c, staged, coming),
-        writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, after: ({ out, it }) => saved(c.id, out, it, true),
+        writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, pasteFiles: c.id, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
   const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
