@@ -47,7 +47,10 @@ class Early(test_ui.Page):
 
     def test_c1_what_was_read_before_is_there_at_once_and_nothing_can_be_pressed(self):
         self.take("맡긴 일", judged=True)
+        self.c.say("H-1", "볼 곳 https://example.invalid/a 와 [이름](https://example.invalid/b)\n```\nprint(1)\n```", cards=[])
         page = self.open()
+        self.assertGreater(page.locator("#main .bubble a").count(), 0)
+        self.assertGreater(page.locator("#main .bubble button").count(), 0)
         self.seen.clear()
         self.go(page, self.branch)
         page.locator("h1", has_text="딴 갈래").wait_for()
@@ -60,7 +63,9 @@ class Early(test_ui.Page):
         self.assertLess(took, 1000)
         print(f"\n  opened again -> on the screen {took:.0f} ms (target 100 ms)")
         self.assertIn("처음에 한 말", self.early(page).inner_text())
-        self.assertEqual(self.early(page).locator("button, textarea, input, form, img, summary").count(), 0)
+        self.assertEqual(self.early(page).locator("a, button, textarea, input, form, img, summary").count(), 0)
+        self.assertIn("print(1)", self.early(page).inner_text())
+        self.assertIn("이름", self.early(page).inner_text())
         self.assertEqual(page.locator("#main button, #main textarea, #main form").count(), 0)
         self.assertEqual(page.locator("#panel").is_visible(), False)
         self.assertIn("확인하고 있어요", page.locator("#main [role=status]").inner_text())

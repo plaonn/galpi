@@ -2994,6 +2994,10 @@ function earlyScreen(r, data) {
     items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
       written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
   }
+  for (const li of items) { // a link or a button to copy, which the words themselves can hold
+    for (const b of li.querySelectorAll("button")) b.remove();
+    for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+  }
   return [head(nameOf(c), h("p", { role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요."), r.from ? taskHash(r.from) : cameFrom, avatar(c.who)),
     h("div", { class: "scroll early", "data-early-of": r.key }, h("ol", { class: "messages" }, items))];
 }
