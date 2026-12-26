@@ -1140,7 +1140,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 out |= self._ended_here(db, me, c["id"]) | self._can_go_on(db, me, c["id"], waiting)
                 if recent and (missing := look_back.omitted(db, c["id"], recent[-1]["id"])):
                     out['earlier'] = missing | {'settled': look_back.counts(db, c['id']),
-                                                'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 것이 없었던 것은 아닙니다.'}
+                                                'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 적이 없거나 안 바뀌었다는 뜻은 아닙니다.'}
             return out | ({"tasks": tasks} if tasks else {}) | ({"talked_about": rest | {"next": TALKED}} if rest else {}) | ({"asked_back": ASKED_BACK} if any(m["about"] for m in waiting) else {}) | {"waiting": [view(m) for m in waiting], "recent": [view(m) for m in reversed(recent)]}
 
         return self._run(work)

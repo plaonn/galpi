@@ -26,6 +26,7 @@ class Earlier(ChatCase):
         result = self.c.read(chat, me="elm")
         self.assertGreater(result["earlier"]["messages"], 0)
         self.assertGreater(result["earlier"]["from_user"], 0)
+        self.assertIn("없거나 안 바뀌었다는 뜻은 아닙니다", result["earlier"]["next"])
         self.assertNotIn("earlier", self.c.read(chat, before=result["recent"][0]["id"], me="elm"))
 
 
@@ -417,6 +418,53 @@ class Access(Seen):
             self.assertIsNone(item['message'])
             around = self.look(chat, who, message=item['near'])
             self.assertEqual(around['message']['id'], item['near'])
+
+
+class Told(Seen):
+    """What an answer says about itself, so that finding nothing is not taken for there being nothing."""
+
+    def said(self, answer):
+        text = answer['notice'] + answer.get('note', '')
+        for verdict in ('합의', '유효', '현재', '취소됨', '번복됨'):
+            self.assertNotIn(verdict, text)
+        self.assertLessEqual(len(text), 96)  # no longer than the one notice there was before
+        self.assertIn('지금의 허락이 아닌', answer['notice'])
+        self.assertEqual('뒤' in answer['notice'], 'note' not in answer)  # what concerns later words is said once
+        return answer.get('note')
+
+    def test_a_search_says_what_finding_and_not_finding_mean_and_whether_more_is_left(self):
+        chat = self.home['elm']
+        self.c.say(chat, '합성 감자 문장', cards=[])
+        self.c.read(chat, me='elm')
+        for who in ('elm', None):
+            none = self.said(self.look(chat, who, query='고구마'))
+            for part in ('이 낱말이 없을 뿐', '안 바뀌었다는 근거가 아닙니다', '다른 낱말로', '확인 못 했다고'):
+                self.assertIn(part, none)
+            self.assertNotIn('앞부분', none)
+            found = self.said(self.look(chat, who, query='감자'))
+            self.assertIn('다른 낱말로 바꿨을 수', found)
+            self.assertNotIn('앞부분', found)
+        self.filler(chat, 2100)
+        for query, part in (('고구마', '이 낱말이 없을 뿐'), ('감자', '이 낱말이 없을 뿐'), ('보통말', '다른 낱말로 바꿨을 수')):
+            answer = self.look(chat, 'elm', query=query)
+            self.assertIn('cursor', answer)
+            note = self.said(answer)
+            self.assertIn(part, note)
+            self.assertIn('앞부분이 남았습니다', note)
+
+    def test_a_list_warns_only_when_the_user_has_spoken_since(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.chosen(task, '형식')
+        self.c.read(chat, me='elm')
+        quiet = self.look(chat, 'elm')
+        self.assertIsNone(self.said(quiet))
+        self.assertEqual(quiet['items'][0]['user_words_since'], {'count': 0, 'at_least': False})
+        self.c.say(chat, '합성 뒷말', cards=[])
+        self.assertIn('이 목록만으로 지금도 그렇다고 못 합니다', self.said(self.look(chat, 'elm')))
+        self.c.read(chat, me='elm')
+        around = self.look(chat, 'elm', message=self.look(chat, 'elm')['items'][0]['near'])
+        self.assertIsNone(self.said(around))
 
 
 class Above(Seen):
