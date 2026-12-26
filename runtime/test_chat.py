@@ -3219,6 +3219,24 @@ class Kept(ChatCase):
         self.c.answer("C-1", "파랑")
         self.assertEqual(self.s.get("C-1")["status"], "answered")
 
+    def test_an_answered_question_is_completed_and_an_open_or_taken_back_one_is_not(self):
+        self.c.contact("elm", "question", "색", "무슨 색?")
+        self.c.contact("elm", "question", "크기", "무슨 크기?")
+        self.c.contact("elm", "question", "맛", "무슨 맛?")
+        self.c.answer("C-1", "파랑")
+        self.assertTrue(self.c.withdraw_request("elm", "C-3", "이미 필요 없음")["withdrawn"])
+        shown = self.c.show(self.home["elm"])
+        self.assertEqual([(q["id"], q["status"], q["answer"]) for q in shown["completed_questions"]], [("C-1", "answered", "파랑")])
+        self.assertEqual([q["id"] for q in shown["questions"]], ["C-2"])
+        self.assertEqual([q["id"] for q in shown["withdrawn_questions"]], ["C-3"])
+
+    def test_a_question_that_was_not_delivered_is_not_a_completed_card_with_an_answer(self):
+        self.c.contact("elm", "question", "색", "무슨 색?")
+        self.s.record_answer("elm", "C-1", not_delivered=True)
+        shown = self.c.show(self.home["elm"])
+        self.assertEqual(shown["completed_questions"], [])
+        self.assertIsNone(self.s.get("C-1")["answer"])
+
     def test_a_question_of_ended_work_is_over_and_a_later_one_is_not(self):
         t = self.take()["id"]
         self.c.contact("elm", "question", "색", "무슨 색?", ref=t)

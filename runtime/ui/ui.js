@@ -672,6 +672,12 @@ const questionCard = (q, t, to) => h("div", { class: "decide", id: `ask-${q.id}`
 /** One the assistant took back, or that ended without an answer: a line, with the question as it was asked and why behind it. */
 const goneQuestion = (q, t) => pastCard(`gone/${q.id}`, [h("b", {}, q.about), h("span", {}, q.status === "expired" ? "답 없이 끝남" : "비서가 거둠")], "gone", ofTask(t), prose(q.text),
   q.status === "expired" ? h("p", { class: "dim" }, "새 메시지를 보내서 답 없이 끝났어요. 아직 필요하면 비서가 새 카드로 다시 물어요.") : labelled("비서가 질문을 거뒀어요: ", q.why));
+/** A question the user already answered: collapsed to its first line and the chosen answer; no buttons, nothing to answer again. */
+const answeredQuestion = (q, t) => {
+  const title = String(q.text || "").split("\n").find((l) => l.trim()) || "질문";
+  return pastCard(`done/${q.id}`, [h("b", {}, title), h("span", {}, q.answer ? `답: ${q.answer}` : "답함")], "answered", ofTask(t), prose(q.text, "asks"),
+    q.answer ? labelled("답: ", q.answer) : h("p", { class: "dim" }, "답한 내용이 기록되지 않았어요."));
+};
 function questionBox(q, to) {
   const key = `answer/${q.id}`;
   return h("div", { class: "question" }, q.asking && h("p", { class: "dim" }, "되물은 말에 답을 기다리고 있어요. 지금 답해도 돼요."),
@@ -1712,6 +1718,7 @@ function replyLink(here, m, compact = false) {
 
 function bubbles(data, target) {
   const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
+  const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
   const cards = (list) => (list.length ? [h("li", { class: "asked" }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
     list.map((d) => h("div", { id: `ask-${d.id}`, tabIndex: -1 }, decisionBox(d, tasks[d.task])))))] : []);
@@ -1747,6 +1754,13 @@ function bubbles(data, target) {
     const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
     if (gone) {
       items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      continue;
+    }
+    const answered = !mine && m.contact && answeredBy.get(m.contact);
+    if (answered) {
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
+        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+        h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const adjacent = !mine && m.previews?.length === 1 && m.previews[0].id === messages[i - 1]?.id;
