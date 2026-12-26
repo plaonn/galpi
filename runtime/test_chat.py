@@ -24,6 +24,20 @@ class ChatCase(Case):
         chat, m = self.say(text, who)
         return self.c.reply(who, chat, [m], "정리해서 알려드릴게요.", "taking", "보고서 정리", "표 세 개를 채움", self.at((self.now - self.at(0).timestamp()) / HOUR + hours))["task"]
 
+    def classify(self, task, term="no_effect", *, message=None):
+        """Explicit synthetic assistant processing, separate from answering."""
+        view = self.c.about(task)["review_terms"]
+        for item in view["pending_inputs"]:
+            if message is not None and item.get("source_message") != message:
+                continue
+            text = item["text"]
+            self.c.record_review_term("elm", task, self.s.get(task)["turn"], term, item.get("source_message"),
+                                      text, 0, len(text), source_event=item.get("source_event"), reason="합성 원문 대조")
+
+    def late(self, task):
+        return dict(v=1, scope="delivery", outside="none", late=True, status="completed", pending=[], follow_up="none",
+                    sources=[x["id"] for x in self.c.about(task)["asked"]])
+
     def kinds(self, group):
         return [i["kind"] for i in self.c.state()[group]]
 
@@ -3751,7 +3765,9 @@ class Talking(ChatCase):
             self.assertEqual((self.rests(t), self.c.task(t)["review_talk"], turns()), (True, [m], 0))
             differs = [x for x in self.rows() if x not in before and "sqlite_sequence" not in x]
             # The words, the task named with them, which card they ended, and that it is over. Not a letter of the task.
-            self.assertEqual(sorted(x.split('"')[1] for x in differs), sorted(["events", "events", "messages", "review_rests"] + ["own_tasks"] * task_named), differs)
+            targets = 1 if task_named else 2  # the open neighbour is a candidate only for unassigned words
+            self.assertCountEqual([x.split('"')[1] for x in differs], ["events", "events", "messages", "review_rests"]
+                                  + ["review_inputs"] * targets + ["own_tasks"] * task_named)
             more = self.words("그리고 이것도", t)
             self.answer(m, task="")
             self.assertTrue(self.rests(t))  # one of them still waits
@@ -3760,6 +3776,10 @@ class Talking(ChatCase):
             self.again(t)
             self.assertFalse(self.rests(t))
             after = self.c.task(t)
+            prior = record["review_terms"].pop("pending_inputs")
+            added = after["review_terms"].pop("pending_inputs")
+            self.assertEqual(added[:-2], prior)
+            self.assertEqual([x["source_message"] for x in added[-2:]], [m, more])
             apart = {"now", "review_card", "history", "moved_at"}
             self.assertEqual({k: v for k, v in after.items() if k not in apart}, {k: v for k, v in record.items() if k not in apart})
             self.assertNotEqual(after["review_card"], record["review_card"])

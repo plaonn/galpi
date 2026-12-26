@@ -76,6 +76,7 @@ class Boundaries(CardCase):
         self.clear()
         with self.assertRaises(Refused):
             ct.ObjectiveReport.report(self, t, ct.attested(m, old))
+        self.classify(t)
         ct.ObjectiveReport.report(self, t, ct.attested(m, ct.ObjectiveReport.observe(self, t)))
 
     def revise(self, t, m):
@@ -140,7 +141,7 @@ class Boundaries(CardCase):
                         answer()
 
     def test_m2_decline(self):
-        t = self.handed(ask="내가 검수할게")
+        t = self.handed(ask="내가 검수할게", hold=True)
         self.c.withdraw_request("elm", t, "보고", 2, "확인", self.at(200))
         self.c.ask_report("elm", t, 3, "보고?")
         basis = self.c.task(t)["report_consent"]["basis"]
@@ -177,7 +178,9 @@ class Narrowed(CardCase):
                     "자료 정리해 줘. 완료는 내 승인 후에 해 줘", "자료 정리해 줘. 내가 승인하기 전에는 이 작업을 끝내지 마"):
             with self.subTest(ask):
                 h, m, t = self.typed(ask)
-                self.refused("직접 검수하거나", self.told, t, m)
+                self.refused("비서 처리", self.told, t, m)
+                self.classify(t, "hold")
+                self.refused("허용 없이는", self.told, t, m)
                 self.assertEqual(self.s.get(t)["state"], "open")
                 self.told(t, m, report_only=False)  # shown to the user instead, and theirs to accept
                 self.c.act(t, 2, "accept", card=self.cards(h)["review"])
@@ -188,11 +191,13 @@ class Narrowed(CardCase):
                     "자료 정리해 줘. 승인 없이 끝내도 돼", "승인 전에 완료해도 돼", "승인 후 완료된 건을 정리해 줘", "자료 정리해 줘"):
             with self.subTest(ask):
                 _, m, t = self.typed(ask)
+                self.classify(t)
                 self.told(t, m)
                 self.assertEqual(self.s.get(t)["result"], "completed")
 
     def test_h4_the_users_button_lifts_it_and_words_do_not(self):
         h, m, t = self.typed("자료 정리해 줘. 내 승인 후에 완료로 해 줘")
+        self.classify(t, "hold")
         self.told(t, m, report_only=False)
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.refused("허용 없이는", self.told, t, m, turn=3)
@@ -209,6 +214,7 @@ class Narrowed(CardCase):
         _, other = self.say("표도 만들어 줘. 내가 검수할게", chat=h)
         self.c.register("elm", [other], "표", "표", "표", "elm", next_check=self.at(200), contract=ct.PLAN | {"review": "required"})
         self.c.reply("elm", h, [other], "네", "answered", contract=ct.NONE)
+        self.classify(t)
         self.told(t, m)
         self.assertEqual(self.s.get(t)["result"], "completed")
 
@@ -217,7 +223,7 @@ class Narrowed(CardCase):
             with self.subTest(deep):
                 h = self.c.open("elm", f"갈래 {deep}")["id"]
                 a = self.work("가", h)
-                self.c.done("elm", a, 1, "completed", "결과", ["근거"], report_only=True)
+                self.tell(a, summary="결과", evidence=["근거"])
                 b = self.work("나", h)
                 self.c.done("elm", b, 1, "completed", "결과", ["근거"])
                 self.now += 60
@@ -249,7 +255,7 @@ class Narrowed(CardCase):
             with self.subTest(how):
                 h = self.c.open("elm", how)["id"]
                 a = self.work("가", h)
-                self.c.done("elm", a, 1, "completed", "결과", ["근거"], report_only=True)
+                self.tell(a, summary="결과", evidence=["근거"])
                 told = self.c.show(h)["messages"][-1]["id"]
                 if how == "an answer about it":
                     self.now += 60
@@ -279,7 +285,7 @@ class Narrowed(CardCase):
         self.assertEqual((self.events(d, "실행 안 함"), self.facts(below), self.c.task(below)["decisions"][0]["choice"]), (["실행 안 함"], before, None))
         with self.assertRaises(Refused):
             self.c.decide(d, "yes")
-        self.tell(t)
+        self.refused("하위 작업", self.tell, t)  # the failed child still blocks completion
 
     def decision(self, t, kind=None):
         return self.c.propose("elm", t, "게시", ["yes", "no"], "", "범위", kind)["decision"]["id"]

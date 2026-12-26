@@ -369,21 +369,24 @@ class Report(Placing):
         task = register()["task"]["id"]
         self.unchanged("미답", self.c.done, "elm", task, 1, "completed", "오늘 환율을 확인함", ["근거"], report_only=True)  # as without a destination
         self.answer(word, task)
-        self.c.done("elm", task, 1, "completed", "오늘 환율을 확인함", ["근거"], report_only=True)
+        self.classify(task)
+        self.c.done("elm", task, 1, "completed", "오늘 환율을 확인함", ["근거"], report_only=True, contract=self.late(task))
         self.assertEqual([m["text"] for m in self.c.show(branch)["messages"]], ["오늘 환율을 확인함"])
         self.assertNotIn("오늘 환율을 확인함", str(self.c.show(self.above)["messages"]))
 
     def test_the_same_with_taking(self):
         word, branch, _ = self.take()
         task = self.c.reply("elm", self.above, [word], "네", "taking", "환율 찾기", "끝", self.at(5), report_only=True, destination=branch)["task"]["id"]
-        self.c.done("elm", task, 1, "completed", "오늘 환율을 확인함", ["근거"], report_only=True)
+        self.classify(task)
+        self.c.done("elm", task, 1, "completed", "오늘 환율을 확인함", ["근거"], report_only=True, contract=self.late(task))
         self.assertEqual(len(self.c.show(branch)["messages"]), 1)
 
     def test_wanting_to_judge_it_said_in_the_branch_before_the_work_was_made_still_counts(self):
         _, branch, register = self.take()
         word = self.ask(branch, "결과는 내가 확인할게")
         self.c.reply("elm", branch, [word], "네", "noted")
-        self.unchanged("직접 검수하거나", register)
+        task = register()["task"]["id"]
+        self.assertIn(word, [x["source_message"] for x in self.c.about(task)["review_terms"]["pending_inputs"]])
 
     def test_what_is_said_where_it_was_asked_for_still_holds_the_report_back(self):
         word, _, register = self.take()
@@ -394,7 +397,7 @@ class Report(Placing):
         self.c.reply("elm", self.above, [later], "들었어요.", "noted")
         judged = self.ask(self.above, "결과는 내가 확인할게")
         self.c.reply("elm", self.above, [judged], "들었어요.", "noted")
-        self.unchanged("직접 검수하거나", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
+        self.unchanged("비서 처리", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
 
     def test_unanswered_words_in_the_branch_hold_the_report_back(self):
         word, branch, register = self.take()
@@ -408,6 +411,7 @@ class Report(Placing):
         self.c.reply("elm", self.above, [self.word], "네", "answered", task=task)
         judged = self.ask(self.above, "결과는 내가 검수할게")
         self.c.reply("elm", self.above, [judged], "네", "noted")
+        self.classify(task, "hold", message=judged)
         self.c.done("elm", task, 1, "completed", "표를 채움", ["근거"])
         self.c.withdraw_request("elm", task, "다시 살핌", 2, "살피기", self.at(6))
         self.assertTrue(self.c.ask_report("elm", task, 3, "검수 없이 알려도 될까요?")["requested"])
