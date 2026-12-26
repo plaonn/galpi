@@ -805,6 +805,15 @@ class Store:
         said = db.execute("SELECT actor FROM events WHERE ref=? AND action='답' ORDER BY id DESC LIMIT 1", (f"C-{c['id']}",)).fetchone()
         return said["actor"] if said and c["status"] == "answered" else None
 
+    def _effect(self, db, c):
+        """What the user's button said to a permission question: "grant" or "deny". None for words, and for what an assistant passed on."""
+        said = db.execute("SELECT actor,data FROM events WHERE ref=? AND action='답' ORDER BY id DESC LIMIT 1", (f"C-{c['id']}",)).fetchone()
+        return json.loads(said["data"]).get("effect") if said and said["actor"] == USER and c["status"] == "answered" else None
+
+    def _permission(self, db, ref):
+        """Was this question asked as one for a permission? Said on its card, or inherited from the one before it."""
+        return bool(db.execute("SELECT 1 FROM events WHERE ref=? AND action=? AND json_extract(data,'$.kind')='permission'", (ref, CARD)).fetchone())
+
     def _ended_card(self, db, ref):
         """Is this asking over because the user talked on, and did nobody take it back since?"""
         last = db.execute("SELECT action FROM events WHERE ref=? AND action IN (?,?) ORDER BY id DESC LIMIT 1", (ref, EXPIRED, TOOK)).fetchone()
@@ -814,6 +823,7 @@ class Store:
         by, gone = self._answerer(db, c), c["status"] == "open" and c["gone_at"]
         return {"id": f"C-{c['id']}", "kind": c["kind"], "about": c["about"], "text": c["text"], "by": c["actor"],
                 "at": stamp(c["at"]), "status": ("expired" if self._ended_card(db, f"C-{c['id']}") else "withdrawn") if gone else c["status"], "answer": c["answer"], "ref": c["ref"]} | ({"answered_by": by} if by else {}) | (
+            {"effect": self._effect(db, c)} | ({"permission": True} if self._permission(db, f"C-{c['id']}") else {}) if c["kind"] == "question" else {}) | (
             {"why": c["gone_why"], "withdrawn_at": stamp(c["gone_at"])} if gone else {})
 
     def contact_user(self, me, kind, about, text, ref="", repeat_reason="", then=None):
@@ -871,7 +881,7 @@ class Store:
             answered = c["status"] == "answered"
             if c["status"] == "open" and c["gone_at"]:
                 raise Refused("이미 끝났거나 비서가 거둔 질문이라 답이나 전달 실패를 남기지 않았습니다. 아직 답이 필요하면 새로 물으세요.")
-            if not not_delivered and db.execute("SELECT 1 FROM events WHERE ref=? AND action=? AND json_extract(data,'$.kind')='permission'", (f"C-{c['id']}", CARD)).fetchone():
+            if not not_delivered and self._permission(db, f"C-{c['id']}"):
                 raise Refused("권한을 묻는 질문의 답은 사용자가 갈피의 카드에서 직접 합니다. 들은 말을 대신 적을 수 없습니다.")
             if answered and not not_delivered and c["answer"] == answer:
                 return self._contact(db, c)

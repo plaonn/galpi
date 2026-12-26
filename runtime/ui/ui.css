@@ -146,6 +146,8 @@ blockquote small { display: block; color: var(--dim); }
 .option { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 8px 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); text-align: left; }
 .option:hover { border-color: var(--accent); }
 .option small { flex: none; color: var(--accent); font-weight: 600; }
+.option > span { margin-right: auto; }
+.option .effect { padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; } .option .effect.grant { color: var(--ok); } .option .effect.deny { color: var(--bad); }
 .calm { margin: auto; padding: 48px 20px; color: var(--dim); text-align: center; }
 .calm .btn { margin-top: 12px; }
 .row, .row > summary { display: flex; align-items: center; gap: 12px; }

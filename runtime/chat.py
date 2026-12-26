@@ -51,7 +51,7 @@ import re
 
 import contracts as ct
 import review as rv
-from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
+from cards import AGAIN, EFFECTS, KINDS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
 from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
 from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
@@ -163,6 +163,9 @@ SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing 
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
 ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
 DECIDED = "‘{}’은(는) 이렇게 정했어: {}"
+ANSWERED, ANSWERS = "‘{}’에는 이렇게 답했어: {}", {"grant": "허용", "deny": "허용하지 않음"}  # for the two buttons of a permission question
+USE_BUTTONS = "권한을 묻는 {}에는 버튼으로만 답합니다. 아직 {}하지 않았습니다. 적은 말은 ‘직접 쓰기 · 물어보기’로 보내 주세요."
+STALE_SCREEN = "화면이 바뀌어 아직 정하지 않았습니다. 새로고침해 각 선택이 허용인지 확인하고 다시 골라 주세요."
 PLAIN = "요청한 내용을 마치고 결과를 보여줌"  # when nobody said what finished means
 WARNINGS = 10  # of its own warnings an assistant gets at once
 RECENT = 10  # already handled messages an assistant gets along with the waiting ones
@@ -743,7 +746,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         return out
 
     def _link(self, db, m):
-        """What a message of the program says was moved here, or began here: which branch, and if it still starts from it. undone: that was taken back."""
+        """What a message of the program says was moved here, or began here: which branch, and if it still starts from it. undone: that was taken back.
+        For what a button of a permission question wrote, its effect."""
+        if m["sender"] == USER and m["contact"] and (said := self._button_answer(db, m)):
+            return {"effect": said["effect"]}
         born = db.execute("SELECT c.* FROM begun b JOIN chats c ON c.id=b.chat WHERE b.message=?", (m["id"],)).fetchone() if m["sender"] == SYSTEM else None
         if born:
             now = self._anchor(db, born)
@@ -800,13 +806,22 @@ class Chats(Cards, Files, Steps, ct.Contracts):
 
     def _decisions(self, db, task=None, one=None):
         """All of a task, in the order they were asked, or just one. The same for every screen and assistant."""
-        return [self._decision(d) | self._came_after(db, f"D-{d['id']}") for d in db.execute(
+        return [self._granting(db, self._decision(d) | self._came_after(db, f"D-{d['id']}")) for d in db.execute(
             f"SELECT d.*,(SELECT action FROM events WHERE ref='D-'||d.id AND action IN ('{EXPIRED}','{TOOK}') ORDER BY id DESC LIMIT 1) last,CASE WHEN {DECISION_END} IS NULL THEN t.state ELSE 'closed' END state,(SELECT id FROM decisions WHERE replaces=d.id) heir,(SELECT group_concat(id) FROM messages WHERE about='D-'||d.id AND handled_at IS NULL) asking"
             " FROM decisions d JOIN (SELECT id,state,'T-'||id ref FROM tasks) t ON t.id=d.task WHERE " + ("d.id=?" if one else "d.task=?") + " ORDER BY d.id", (one or task,))]
 
+    def _granting(self, db, d):
+        """permission: asked as one. effects: what each option does, None where the card does not say. effect: of the choice made, None until then and
+        for a card without effects, which permits nothing by what it says."""
+        return d | {"permission": self._kind(db, d["id"]) == "permission", "effects": self._effects(db, d["id"]),
+                    "effect": self._decided_effect(db, d["id"], d["options"], d["choice"])}
+
     def _short(self, d):
         """For an assistant reading along: what is over needs no options and reasons. get_record has them."""
-        return d if d["status"] in WAITS else {k: d[k] for k in ("id", "title", "status", "choice", "why", "replaced_by") if d.get(k) is not None}
+        if d["status"] in WAITS:
+            return d
+        return {k: d[k] for k in ("id", "title", "status", "choice", "why", "replaced_by") if d.get(k) is not None} | (
+            {"effect": d["effect"]} if d["permission"] else {})
 
     def _over(self, db, q):
         """A question asked for work that has ended since needs no answer any more, nor does one that was taken back. One asked after the end does."""
@@ -815,7 +830,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         return ended_after(db, q["ref"], q["at"], f"C-{q['id']}")
 
     def _written(self, db, m):
-        """What the program wrote for the user after a button: "stopped", "decided", or None for the user's own words."""
+        """What the program wrote for the user after a button: "stopped", "decided", "answered", or None for the user's own words."""
+        if m["sender"] == USER and m["contact"] and self._button_answer(db, m):
+            return "answered"
         t = self.s._task(db, m["task"]) if m["task"] and m["sender"] == USER and not m["about"] and not m["contact"] else None
         if not t:
             return None
@@ -829,6 +846,12 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return "consent"
         return "decided" if any(m["text"] == DECIDED.format(d["title"], d["choice"]) for d in db.execute(
             "SELECT * FROM decisions WHERE task=? AND decided_at=?", (t["id"], m["at"]))) else None
+
+    def _button_answer(self, db, m):
+        """The answer a button of a permission question gave, if this message is what the program wrote for it."""
+        e = db.execute("SELECT data FROM events WHERE ref=? AND actor=? AND action='답' AND json_extract(data,'$.message')=?",
+                       (f"C-{m['contact']}", USER, m["id"])).fetchone()
+        return e and json.loads(e["data"])
 
     def _talk(self, db, t):
         """Decision still waiting -> what the user said since it was asked: (about it and not answered yet, maybe about it, was anything answered).
@@ -946,12 +969,17 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _settled(self, db, m):
         """What the program wrote for the user, that something was decided or stopped, needs no words back once the work went on or ended."""
         kind = self._written(db, m)
-        if kind != "decided":
+        if kind not in ("decided", "answered"):
             return kind == "stopped"
-        t = self.s._task(db, m["task"])
+        if kind == "decided":
+            t = self.s._task(db, m["task"])
+            since, args = "action='결정' AND at=?3", (m["at"],)
+        else:  # the work the question was about, wherever the question was shown
+            t = self.s._task(db, number(db.execute("SELECT ref FROM contacts WHERE id=?", (m["contact"],)).fetchone()["ref"], "T"))
+            since, args = "action='사용자의 답' AND json_extract(data,'$.message')=?3", (m["id"],)
         return t["state"] == "closed" or bool(db.execute(
-            "SELECT 1 FROM events WHERE ref=?1 AND actor=?2 AND action IN ('기록','끝냄') AND id>(SELECT MAX(id) FROM events WHERE ref=?1 AND action='결정' AND at=?3)",
-            (f"T-{t['id']}", t["worker"], m["at"])).fetchone())
+            f"SELECT 1 FROM events WHERE ref=?1 AND actor=?2 AND action IN ('기록','끝냄') AND id>(SELECT MAX(id) FROM events WHERE ref=?1 AND {since})",
+            (f"T-{t['id']}", t["worker"], *args)).fetchone())
 
     def _asked(self, db, task):
         """The user's own words behind a task. None for what an assistant gave itself: nothing is guessed."""
@@ -3111,18 +3139,25 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         rows = db.execute("SELECT v.*,(SELECT id FROM moves WHERE undoes=v.id) taken FROM moves v WHERE chat=? ORDER BY id", (chat,)).fetchall()
         return [{"at": stamp(r["at"]), "from": f"H-{r['was']}", "to": f"H-{r['parent']}", "undone": bool(r["taken"]), "back": r["undoes"] is not None} | ({"by": r["actor"]} if r["actor"] != USER else {}) for r in rows]
 
-    def _wording(self, title, options, advice, reason, new=True):
+    def _wording(self, title, options, advice, reason, new=True, effects=None):
         title, reason = clean("정할 것", title, new, 200), clean("이유", reason, new, 2000)
-        options = list(dict.fromkeys(clean("선택지", o, limit=200) for o in options))
+        written = [clean("선택지", o, limit=200) for o in options]
+        options = list(dict.fromkeys(written))
         advice = clean("추천", advice, False, 200)
         if not 2 <= len(options) <= 5 or (advice and advice not in options):
             raise Refused("선택지는 서로 다른 2~5개이고, 추천은 그중 하나여야 합니다.")
-        return title, options, advice, reason
+        effects = list(effects or ())
+        if effects and not (len(written) == len(options) == len(effects) and all(e in EFFECTS for e in effects) and set(effects) == set(EFFECTS)):
+            raise Refused("effects는 서로 다른 options와 같은 순서, 같은 개수로 grant 또는 deny를 적고, 둘 다 하나 이상 있어야 합니다.")
+        return title, options, advice, reason, effects or None
 
-    def propose(self, me, task, title, options, advice, reason, kind=None):
-        """kind: choice, or permission for something to be done. Left out it is taken for a permission: what was asked is not done unless the user said so."""
-        title, options, advice, reason = self._wording(title, options, advice, reason)
+    def propose(self, me, task, title, options, advice, reason, kind=None, effects=None, stated=False):
+        """kind: choice, or permission for something to be done. Left out it is taken for a permission: what was asked is not done unless the user said so.
+        effects: for a permission, grant or deny for each option. stated: asked through the assistant's tool, which has to say the kind and the effects."""
+        title, options, advice, reason, effects = self._wording(title, options, advice, reason, effects=effects)
         self._known(kind, KINDS)
+        if stated and not kind:
+            raise Refused(NO_KIND)
 
         def work(db, now):
             t = self.s._row(db, "tasks", task, "T")
@@ -3130,12 +3165,12 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 raise Refused("열려 있고 내가 맡은 작업에만 결정을 물을 수 있습니다.")
             same = next((d for d in self._decisions(db, t["id"]) if d["title"] == title and d["status"] in WAITS), None)
             if same:
-                return {"created": False, "decision": same, "reason": "같은 결정을 이미 기다리고 있습니다." if same["options"] == options else
-                        f"같은 제목의 {same['id']}이(가) 다른 선택지로 기다리고 있어 바꾸지 않았습니다. 선택지를 바꾸려면 withdraw_decision에 {same['id']}과 새 선택지를 적으세요. " + NO_TOOL}
+                return {"created": False, "decision": same, "reason": "같은 결정을 이미 기다리고 있습니다." if (same["options"], same["effects"]) == (options, effects) else
+                        f"같은 제목의 {same['id']}이(가) 다른 선택지나 effects로 기다리고 있어 바꾸지 않았습니다. 바꾸려면 withdraw_decision에 {same['id']}과 새 선택지를 적으세요. " + NO_TOOL}
             old = next((d for d in reversed(self._decisions(db, t["id"])) if d["title"] == title and d["status"] in ("expired", "withdrawn")), None)
             if old and old["status"] == "expired":
                 self._read_all(db, me, t["chat"])
-            return {"created": True, "decision": self._propose(db, now, t, me, title, options, advice, reason, old and number(old["id"], "D"), kind, old.get("why", "") if old else "")}
+            return {"created": True, "decision": self._propose(db, now, t, me, title, options, advice, reason, old and number(old["id"], "D"), kind, old.get("why", "") if old else "", effects, stated)}
 
         return self._run(work)
 
@@ -3143,33 +3178,34 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         if kind is not None and kind not in kinds:
             raise Refused(f"종류는 {', '.join(kinds)} 중 하나입니다.")
 
-    def _propose(self, db, now, t, me, title, options, advice, reason, replaces=None, kind=None, why=""):
+    def _propose(self, db, now, t, me, title, options, advice, reason, replaces=None, kind=None, why="", effects=None, stated=False):
         ident = db.execute("INSERT INTO decisions(task,actor,title,options,advice,reason,at,replaces) VALUES(?,?,?,?,?,?,?,?)",
                            (t["id"], me, title, json.dumps(options, ensure_ascii=False), advice, reason, now, replaces)).lastrowid
         old = f"D-{replaces}" if replaces else None
-        self._after(db, now, me, f"D-{ident}", old, kind, why)
+        self._after(db, now, me, f"D-{ident}", old, kind, why, effects, stated)
         self.s._log(db, now, me, f"T-{t['id']}", "기록", t["turn"], text=f"사용자에게 정해 달라고 함: {title}")
         self._place(db, t)  # where the user sees it and answers
         return self._decisions(db, one=ident)[0]
 
-    def withdraw(self, me, ref, why, title="", options=(), advice="", reason="", kind=None, no_action=False):
+    def withdraw(self, me, ref, why, title="", options=(), advice="", reason="", kind=None, no_action=False, effects=None, stated=False):
         """Take back a decision nobody made, or put another in its place. The old one stays, with why and what came after it.
         One that ended because the user talked on is taken back or asked anew the same way. no_action: what it asked about was not done."""
         why = clean("거두는 이유", why, limit=1000)
         self._known(kind, KINDS)
         if options and no_action:
             raise Refused("no_action은 다시 묻지 않고 거둘 때만 적습니다.")
-        if not options and (title or advice or reason):
+        if not options and (title or advice or reason or effects):
             raise Refused("새 결정으로 바꾸려면 options에 새 선택지를 적어 주세요. 거두기만 하려면 decision과 why만 적으세요.")
-        title, options, advice, reason = self._wording(title, options, advice, reason, new=False) if options else ("", [], "", "")
+        title, options, advice, reason, effects = self._wording(title, options, advice, reason, False, effects) if options else ("", [], "", "", None)
 
         def work(db, now):
             old = self._decisions(db, one=self.s._row(db, "decisions", ref, "D")["id"])[0]
             t = self.s._row(db, "tasks", old["task"], "T")
-            if no_action and me == t["worker"] and old["status"] not in WAITS and (t["state"] == "closed" or old["status"] == "ended") and any(x["id"] == old["id"] for x in self._unresolved(db, t)):
+            made = old["status"] == "made"  # a refusal, or a choice that is no grant: the user's choice stays as it is
+            if no_action and me == t["worker"] and old["status"] not in WAITS and (made or t["state"] == "closed" or old["status"] == "ended") and any(x["id"] == old["id"] for x in self._unresolved(db, t)):
                 self._not_done(db, now, me, old["id"], why)  # its card and the work are over, and stay so: only that it was not done is still to be said
                 return {"withdrawn": False, "reason": "이미 끝난 요청입니다. 실행하지 않았다고 남겼습니다.", "decision": old}
-            if no_action and me == t["worker"] and t["state"] == "closed" and self._event(db, old["id"], NOT_DONE):
+            if no_action and me == t["worker"] and (made or t["state"] == "closed") and self._event(db, old["id"], NOT_DONE):
                 return {"withdrawn": False, "reason": "이미 실행하지 않았다고 남겼습니다.", "decision": old}
             if t["state"] != "open" or me not in (t["holder"], t["worker"]):
                 raise Refused("열려 있고 내가 맡은 작업의 결정만 거둘 수 있습니다.")
@@ -3179,14 +3215,16 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             if old["status"] == "withdrawn" and not options:
                 noted = no_action and self._not_done(db, now, me, old["id"], why)
                 return {"withdrawn": False, "reason": "이미 거둔 결정입니다." + (" 실행하지 않았다고 남겼습니다." if noted else ""), "decision": old} | self._still(db, t, old["id"])
-            if old["status"] in ("withdrawn", "replaced") and (not options or heir and (heir["title"], heir["options"]) == (name, options)):
+            if old["status"] in ("withdrawn", "replaced") and (not options or heir and (heir["title"], heir["options"], heir["effects"]) == (name, options, effects)):
                 return {"withdrawn": False, "reason": "이미 거둔 결정입니다.", "decision": old} | ({"new": heir} if heir else {})
             again = old["status"] == "expired"
             if old["status"] not in WAITS and not again:
                 raise Refused(f"사용자가 이미 정했습니다: {old['choice']}" if old["status"] == "made" else "이미 거둔 결정입니다. 새로 물을 것은 propose_decision을 쓰세요.")
             if again and options:
                 self._read_all(db, me, t["chat"])
-            if options and not again and (name, options, advice, because) == (old["title"], old["options"], old["advice"], old["reason"]):
+            if stated and options and not (kind or self._kind(db, old["id"])):
+                raise Refused(NO_KIND)
+            if options and not again and (name, options, advice, because, effects) == (old["title"], old["options"], old["advice"], old["reason"], old["effects"]):
                 raise Refused("달라진 것이 없습니다. 사용자가 되물은 말에 reply로 답하면 결정이 다시 열립니다.")
             if options and any(d["title"] == name and d["status"] in WAITS and d["id"] != old["id"] for d in self._decisions(db, t["id"])):
                 raise Refused("같은 제목의 다른 결정이 이미 기다리고 있습니다.")
@@ -3196,7 +3234,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             self.s._log(db, now, me, f"T-{t['id']}", "기록", t["turn"], text=f"정해 달라고 한 것을 {'새 카드로 다시 물음' if again and options else '거둠'}: {old['title']} ({why})")
             if no_action:
                 self._not_done(db, now, me, old["id"], why)
-            new = self._propose(db, now, t, me, name, options, advice, because, ident, kind, why) if options else None
+            new = self._propose(db, now, t, me, name, options, advice, because, ident, kind, why, effects, stated) if options else None
             return {"withdrawn": True, "decision": self._decisions(db, one=ident)[0]} | ({"new": new} if new else self._still(db, t, old["id"]))
 
         return self._run(work)
@@ -3236,6 +3274,12 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             still = lambda: self._still(db, t, ref) if t else {}
             view = lambda: self.s._contact(db, self.s._row(db, "contacts", ref, "C"))
             expired = self.s._ended_card(db, ref)
+            if no_action and t and q["status"] == "answered" and self.s._answerer(db, q) == USER:  # the user's answer stays as it is
+                if any(x["id"] == ref for x in self._unresolved(db, t)):
+                    self._not_done(db, now, me, ref, why)
+                    return {"withdrawn": False, "reason": "사용자의 답은 그대로 두고 실행하지 않았다고 남겼습니다.", "question": view()}
+                if self._event(db, ref, NOT_DONE):
+                    return {"withdrawn": False, "reason": "이미 실행하지 않았다고 남겼습니다.", "question": view()}
             if q["status"] == "open" and q["gone_at"] and not expired or q["status"] != "open" and no_action and self.s._answerer(db, q) != USER:
                 noted = no_action and self._not_done(db, now, me, ref, why)
                 return {"withdrawn": False, "reason": ("이미 거둔 질문입니다." if q["status"] == "open" else "사용자가 카드에서 답하지 않은 질문입니다.") + (" 실행하지 않았다고 남겼습니다." if noted else ""), "question": view()} | still()
@@ -3791,28 +3835,41 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return {"chat": f"H-{c['id']}"} | ({"ended": ended} if ended else {})
         return self._run(work)
 
-    def answer(self, ref, text):
+    def answer(self, ref, text="", effect=None):
         """The answer closes the question and goes to the assistant as a message, which has to be handled like any other.
-        What an assistant passed on or noted while the user was writing does not stand before the user's own answer."""
-        text = clean("답", text, limit=4000)
+        What an assistant passed on or noted while the user was writing does not stand before the user's own answer.
+        effect: which button of a permission question was pressed, the only answer such a question takes; words never stand for it."""
+        text = clean("답", text, False, 4000)
 
         def work(db, now):
             q = self.s._row(db, "contacts", ref, "C")
+            permission = q["kind"] == "question" and self._kind(db, f"C-{q['id']}") == "permission"
+            if permission and effect and not text and effect == self.s._effect(db, q):  # the same tap twice, or on two screens: answered once, told once
+                asked = db.execute("SELECT chat FROM messages WHERE contact=? AND sender<>?", (q["id"], USER)).fetchone()
+                return {"chat": f"H-{asked['chat'] if asked else self._base(db, q['actor'])['id']}"}
             if q["kind"] != "question" or self.s._answerer(db, q) == USER:
                 raise Refused("이미 답한 질문입니다.")
             if q["status"] == "open" and q["gone_at"]:
                 raise Refused(TOO_LATE.format("답") if self.s._ended_card(db, f"C-{q['id']}") else "그 사이 비서가 거둔 질문입니다. 답은 보내지 않았습니다.")
             if self._over(db, q):
                 raise Refused("이미 끝난 일의 질문이라 답하지 않아도 됩니다.")
+            if permission and (effect not in EFFECTS or text):
+                raise Refused(USE_BUTTONS.format("질문", "답"))
+            if not permission and effect is not None:
+                raise Refused("권한을 묻는 질문이 아니라 허용 여부는 받지 않습니다.")
+            words = ANSWERS[effect] if permission else clean("답", text, limit=4000)
             asked = db.execute("SELECT * FROM messages WHERE contact=? AND sender<>?", (q["id"], USER)).fetchone()
             c = db.execute("SELECT * FROM chats WHERE id=?", (asked["chat"],)).fetchone() if asked else self._base(db, q["actor"])
-            db.execute("UPDATE contacts SET status='answered',answer=?,answered_at=? WHERE id=?", (text, now, q["id"]))
-            self.s._log(db, now, USER, f"C-{q['id']}", "답", text=text, corrects=q["answer"])
-            if q["ref"]:
-                self.s._log(db, now, USER, q["ref"], "사용자의 답", contact=f"C-{q['id']}", text=text, corrects=q["answer"])
+            db.execute("UPDATE contacts SET status='answered',answer=?,answered_at=? WHERE id=?", (words, now, q["id"]))
             self._reopen(db, c["id"])
-            sent = self._post(db, now, self._chat(db, f"H-{c['id']}"), USER, text, asked["task"] if asked else None, q["id"])
-            rv.route(db, sent, c["id"], asked["task"] if asked else None, named=_mentioned_task_ids(text))
+            sent = self._post(db, now, self._chat(db, f"H-{c['id']}"), USER, ANSWERED.format(q["about"], words) if permission else words,
+                              asked["task"] if asked else None, q["id"])
+            button = {"effect": effect, "message": sent} if permission else {}
+            self.s._log(db, now, USER, f"C-{q['id']}", "답", text=words, corrects=q["answer"], **button)
+            if q["ref"]:
+                self.s._log(db, now, USER, q["ref"], "사용자의 답", contact=f"C-{q['id']}", text=words, corrects=q["answer"], **button)
+            if not permission:  # what a button wrote is no word of the user for review
+                rv.route(db, sent, c["id"], asked["task"] if asked else None, named=_mentioned_task_ids(words))
             return {"chat": f"H-{c['id']}"}
         return self._run(work)
 
@@ -3848,8 +3905,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         if said:
             raise Refused(said)
 
-    def decide(self, ref, choice, seen=None, despite=()):
-        """seen: the last message on the screen it was chosen on (`upto`). despite: the unanswered words the user chooses anyway in spite of."""
+    def decide(self, ref, choice, seen=None, despite=(), shown=...):
+        """seen: the last message on the screen it was chosen on (`upto`). despite: the unanswered words the user chooses anyway in spite of.
+        shown: the effect the screen showed beside the button, given by the web page. A permission takes one of its options and nothing written."""
         choice = clean("결정", choice, limit=1000)
         seen, despite = None if seen is None else int(seen), {int(i) for i in despite}
 
@@ -3858,6 +3916,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             if d["status"] == "made" and d["choice"] == choice:
                 return {}  # the same tap twice, or on two screens: made once, told once
             self._undecided(d)
+            if d["permission"] and choice not in d["options"]:
+                raise Refused(USE_BUTTONS.format("결정", "정"))
+            if shown is not ... and d["effects"] and shown != d["effects"][d["options"].index(choice)]:
+                raise Refused(STALE_SCREEN)  # a page from before shows no effect, and what is not seen is not pressed
             if d["status"] == "asking":
                 raise Refused("물어본 말에 비서가 아직 답하지 않았습니다. 답이 오면 다시 고를 수 있습니다.")
             t = self.s._row(db, "tasks", d["task"], "T")
