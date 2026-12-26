@@ -40,7 +40,7 @@ class Fixture:
         return core.Approval(p['gate_base_sha'], p['gate_target_sha'], pr, p['gate'],
                              p['authority'], p.get('valid') is True)
 
-    def prepare(self, target, build, timeout_seconds):
+    def prepare(self, target, build, prs, timeout_seconds):
         self.calls.append('prepare')
         if self.value.get('timeout_at') == 'prepare': raise TimeoutError()
         return self.value.get('prepare_ok') is True

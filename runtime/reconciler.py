@@ -16,7 +16,9 @@ from uuid import uuid4
 import version_info
 
 SHA = re.compile(r'[0-9a-f]{40}\Z')
-PROTECTED = re.compile(r'(?:runtime/(?:oauth|grants|admin|store|backup[^/]*|recovery[^/]*)\.py|runtime/requirements-linux\.lock|\.github/.*)\Z')
+# Includes the deployer's own code, the records it trusts and what CI runs: none of these may deploy itself.
+PROTECTED = re.compile(r'(?:runtime/(?:oauth|grants|admin|store|journal|version_info|pull_backups|backup[^/]*|recovery[^/]*|reconciler[^/]*)\.py'
+                       r'|runtime/requirements[^/]*|(?:\.github|scripts)/.*)\Z')
 RISK_PATH = re.compile(r'(?:^|[/_.-])(?:auth|oauth|schema|migration|migrations|backup|recovery|deploy|deployment)(?:[/_.-]|$)', re.I)
 
 
@@ -84,7 +86,7 @@ class Deployer(Protocol):
     # Implements the independently reviewed local deployment procedure, never shell text.
     # Timeout or loss of acknowledgement means unknown effects and must raise.
     # activate=False certifies that no switch occurred; otherwise it must raise.
-    def prepare(self, target: str, build: str, timeout_seconds: int) -> bool: ...
+    def prepare(self, target: str, build: str, prs: list[int], timeout_seconds: int) -> bool: ...
     def activate(self, target: str, build: str, timeout_seconds: int) -> bool: ...
     def verify(self, target: str, build: str, timeout_seconds: int) -> bool: ...
     def rollback(self, previous: Running, failed_build: str, timeout_seconds: int) -> bool: ...
@@ -220,7 +222,7 @@ def reconcile(root: Path, github: GitHubReader, approvals: ApprovalReader,
         finish('deploying', target=target, build=build, started_at=start)
         switched = False
         try:
-            if deployer.prepare(target, build, 600) is not True:
+            if deployer.prepare(target, build, prs, 600) is not True:
                 raise KnownFailure('prepare_failed')
             # Invalidate stale observations immediately before switching.
             if (github.main_sha(10) != target or service.maintenance(10) is not False
