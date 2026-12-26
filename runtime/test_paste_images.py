@@ -32,8 +32,9 @@ class PastedImages(Page):
         for engine, browser in self.engines():
             for width in (390, 1200):
                 with self.subTest(engine=engine, width=width):
-                    errors = []
+                    errors, uploads = [], []
                     page = self.at(browser, width, f"#chat/{chats['elm']}", errors)
+                    page.on("request", lambda r: uploads.append(r.url) if "/api/upload/" in r.url else None)
                     box = page.locator(".composer textarea")
                     box.fill("한글 초안")
                     self.assertTrue(self.paste(box, [], "ordinary text"))
@@ -43,6 +44,7 @@ class PastedImages(Page):
                     page.locator(".tray button").nth(1).wait_for()
                     self.assertEqual(box.input_value(), "한글 초안")  # synthetic paste has no native insertion
                     self.assertEqual(page.locator(".tray li").count(), 2)
+                    self.assertEqual(len(uploads), 2)  # one request per pasted file
                     self.assertEqual([f["name"] for f in self.c.show(chats["elm"])["staged"]], ["same.png", "same.png"])
                     page.locator(".tray button").first.click()
                     self.until(1, lambda: page.locator(".tray button").count())
@@ -101,3 +103,71 @@ class PastedImages(Page):
                 page.locator(".composer textarea").wait_for()
                 self.assertEqual(self.c.show(chats["lark"]).get("staged", []), [])
                 page.context.close()
+
+    def test_archived_branch_and_route_change_do_not_upload(self):
+        self.c.registered = lambda who: "synthetic " + who
+        root = next(c["id"] for c in self.c.state()["chats"] if c["who"] == "elm")
+        branch = self.below(root, "보관할 갈래")
+        self.c.change("user", branch, archived=True, anyway=True)
+        data = base64.b64encode(png(2, 2)).decode()
+        image = {"name": "image.png", "type": "image/png", "data": data}
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                with self.subTest(engine=engine, width=width):
+                    errors, uploads = [], []
+                    page = self.at(browser, width, f"#chat/{branch}", errors)
+                    page.get_by_text("보관한 갈래예요.").wait_for()
+                    page.on("request", lambda r: uploads.append(r.url) if "/api/upload/" in r.url else None)
+                    self.assertEqual(page.locator(".composer textarea").count(), 0)
+                    self.assertTrue(self.paste(page.locator("body"), [image], "text"))
+                    page.wait_for_timeout(100)
+                    self.assertEqual(uploads, [])
+                    self.assertEqual(self.c.show(branch).get("staged", []), [])
+
+                    page.evaluate(f"location.hash = '#chat/{root}'")
+                    box = page.locator(".composer textarea")
+                    box.fill("갈래 이동 전 초안")
+                    box.evaluate("""(box, arg) => {
+                      const bytes = Uint8Array.from(atob(arg.data), c => c.charCodeAt(0));
+                      const d = new DataTransfer(); d.items.add(new File([bytes], 'image.png', {type:'image/png'}));
+                      box.dispatchEvent(new ClipboardEvent('paste', {clipboardData:d, bubbles:true, cancelable:true}));
+                      location.hash = '#chat/' + arg.branch;
+                    }""", {"data": data, "branch": branch})
+                    page.get_by_text("보관한 갈래예요.").wait_for()
+                    page.wait_for_timeout(100)
+                    self.assertEqual(uploads, [])
+                    self.assertEqual(self.c.show(root).get("staged", []), [])
+                    self.assertEqual(self.c.show(branch).get("staged", []), [])
+                    page.evaluate(f"location.hash = '#chat/{root}'")
+                    self.assertEqual(page.locator(".composer textarea").input_value(), "갈래 이동 전 초안")
+                    self.assertEqual(errors, [])
+                    page.context.close()
+
+    def test_paste_during_send_keeps_draft_and_does_not_upload(self):
+        self.c.registered = lambda who: "synthetic " + who
+        chat = next(c["id"] for c in self.c.state()["chats"] if c["who"] == "elm")
+        image = {"name": "image.png", "type": "image/png", "data": base64.b64encode(png(2, 2)).decode()}
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                with self.subTest(engine=engine, width=width):
+                    errors, held, uploads = [], [], []
+                    page = self.at(browser, width, f"#chat/{chat}", errors)
+                    page.route("**/api/say/**", held.append)
+                    page.on("request", lambda r: uploads.append(r.url) if "/api/upload/" in r.url else None)
+                    box = page.locator(".composer textarea")
+                    box.fill("전송 중 초안")
+                    page.get_by_role("button", name="보내기").click()
+                    page.wait_for_timeout(100)
+                    self.assertEqual(len(held), 1)
+                    box.focus()
+                    self.assertTrue(self.paste(box, [image], "text"))
+                    page.get_by_text("보내기를 마친 뒤에 첨부해 주세요.").wait_for()
+                    self.assertEqual(box.input_value(), "전송 중 초안")
+                    self.assertEqual(uploads, [])
+                    self.assertEqual(self.c.show(chat).get("staged", []), [])
+                    held[0].abort()
+                    page.get_by_text("연결하지 못했어요. 쓴 내용은 그대로 있어요.").wait_for()
+                    self.assertEqual(box.input_value(), "전송 중 초안")
+                    self.assertEqual(uploads, [])
+                    self.assertEqual(errors, [])
+                    page.context.close()
