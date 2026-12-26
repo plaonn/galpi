@@ -79,6 +79,10 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
+## Where a branch hangs
+
+`read_chat` without `before` tells the branch's assistant `above`: the branches it hangs under now, nearest first. It is followed on each reading and never stored, so it changes with a move and back again. It stops at the base conversation and at another assistant's conversation, and marks archived ones. All that is added to the reading stays within 8,000 characters as written out in JSON; the farthest are left out and counted in `above_omitted`. A branch right below the base conversation, the screens and readings with `before` are as before.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

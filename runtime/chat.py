@@ -484,6 +484,25 @@ ONCE = re.compile(r"[0-9a-f]{32}")  # the random name a page gives one sending: 
 SAID = "SELECT s.ended,m.* FROM said s JOIN messages m ON m.id=s.message WHERE s.once=?"
 
 
+def written(value):
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def within(above, extra=None):
+    """What is added to a reading: `above` and what comes with it (`extra`), never more than WHOLE letters. Cut from the far end, saying how many."""
+    extra = extra or {}
+    whole = extra | ({"above": above} if above else {})
+    if written(whole) <= WHOLE:
+        return whole
+    room, kept = WHOLE - written(extra | {"above": [], "above_omitted": len(above)}), 0
+    for one in above:
+        room -= written(one) + 2  # and the comma before the next
+        if room < 0:
+            break
+        kept += 1
+    return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
+
+
 class Chats(Cards, Files, Steps, ct.Contracts):
     def __init__(self, store, registered=None, journal=None, journal_key=None, checkpoint=None):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
@@ -552,6 +571,23 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _nameless(self, c):
         """Only called something for now. The title is looked at too: the version before this one names a branch without marking it."""
         return c["auto"] == 2 and (c["title"] == NEW or c["title"].endswith(UNNAMED) or not means(c["title"]))
+
+    def _hung_under(self, db, c):
+        """The branches a branch hangs under as it is now, nearest first, followed afresh each time and never stored. Only its own assistant's: it ends
+        at the base conversation or at another assistant's, which is not stepped over. One put away is passed on and marked."""
+        seen, up = {c["id"]}, c["parent"]
+        while up and up not in seen:
+            seen.add(up)
+            p = db.execute("SELECT * FROM chats WHERE id=?", (up,)).fetchone()
+            if not p or p["base"] or p["who"] != c["who"]:
+                return
+            yield p
+            up = p["parent"]
+
+    def _context_above(self, db, c):
+        """`above` for the assistant reading its branch, within WHOLE letters as written out: the farthest go first and are counted."""
+        above = [{"chat": f"H-{p['id']}", "title": p["title"]} | ({"archived": True} if p["archived_at"] else {}) for p in self._hung_under(db, c)]
+        return within(above)
 
     def _to_name(self, db, c, talked=False):
         """What to ask of its assistant: a real name, once they have talked and the name is still only words the program took. Never of one somebody chose.
@@ -1068,6 +1104,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             up = c["parent"] and (not start or start["id"] == self._birth(db, c["id"])) and self._chat(db, f"H-{c['parent']}")
             if up and not up["base"] and up["who"] == c["who"]:  # it started from no message, so this is all there is to say where it belongs
                 out["below"] = {"chat": f"H-{up['id']}", "title": up["title"]}
+            if me == c["who"] and not before:
+                out |= self._context_above(db, c)
             waiting = db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL ORDER BY id", (c["id"], USER)).fetchall()
             if waiting and me == c["who"]:
                 db.execute("INSERT INTO reads VALUES(?,?,?,?) ON CONFLICT(chat,who) DO UPDATE SET upto=excluded.upto,at=excluded.at WHERE excluded.upto>upto",
@@ -3728,8 +3766,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _project_of(self, db, c):
         """The project a conversation belongs to: the one it was started from, wherever it was moved since, or else that of the nearest one above it now. One off the
         list counts as none, and nothing further up is taken instead. Never one of another assistant."""
-        x = c
-        while x and x["who"] == c["who"]:
+        x, seen = c, set()
+        while x and x["who"] == c["who"] and x["id"] not in seen:  # no move makes a circle, and one in the file must not hang a reading
+            seen.add(x["id"])
             p = db.execute("SELECT p.* FROM begun b JOIN projects p ON p.id=b.project WHERE b.chat=?", (x["id"],)).fetchone()
             if p:
                 return p if p["who"] == c["who"] and not p["gone_at"] else None
