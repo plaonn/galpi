@@ -382,6 +382,30 @@ class Live(unittest.TestCase):
         self.assertEqual(client.post(f"/api/flag/{warning}", headers={"Origin": self.url}, json={}).status_code, 200)
         self.assertTrue(self.call("elm", ("settle_warning", args))[0].isError)
 
+    def test_record_history_keeps_the_old_conversation_from_a_successor(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        h = self.ok("elm", "open_chat", title="담당 교체")["id"]
+        def said(text):
+            self.assertEqual(send("say/" + h, text=text).status_code, 200)
+            return self.ok("elm", "read_chat", chat=h)["waiting"][-1]["id"]
+        t = self.ok("elm", "reply", chat=h, messages=[said("표 만들어 줘")], result="taking", text="네", title="표",
+                    done_when="표", next_check="2099-01-01T09:00:00Z")["task"]["id"]
+        for term, words in (("hold", "CANARY-HOLD 결과는 내가 검수할게"), ("no_effect", "CANARY-PRIVATE 병원에 다녀올게")):
+            m = said(words)
+            self.ok("elm", "reply", chat=h, messages=[m], result="answered", text="네")
+            self.ok("elm", "record_review_term", task=t, turn=1, term=term, source_message=m, quote=words,
+                    quote_start=0, quote_end=len(words), reason="CANARY-WHY 원문 대조")
+        kept = [e for e in self.ok("elm", "get_record", ref=t)["history"] if e["action"] == "검수 조건"]
+        self.assertEqual(send("tasks/" + t, turn=1, action="move", to="lark").status_code, 200)
+        for who in ("lark", "elm"):
+            record = self.ok(who, "get_record", ref=t)
+            self.assertNotIn("CANARY", json.dumps([record["history"], record["review_terms"]], ensure_ascii=False), who)
+        seen = [e for e in self.ok("lark", "get_record", ref=t)["history"] if e["action"] == "검수 조건"]
+        self.assertEqual([(e["term"], e["source_message"], e["source_hash"]) for e in seen],
+                         [(e["term"], e["source_message"], e["source_hash"]) for e in kept])
+        self.assertIn("CANARY-HOLD", client.get("/api/tasks/" + t).text)
+
     def test_report_review_and_web_authority(self):
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})

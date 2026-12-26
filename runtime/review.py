@@ -53,29 +53,50 @@ def initialize(db, now):
 
 
 def route(db, message, chat, task=None, parent=None, command=None, named=()):
+    task = task or (not parent and _asked_about(db, message)) or None
     if task:
         db.execute("INSERT INTO review_inputs VALUES(?,?,'direct')", (task, message))
         _also_named(db, message, chat, named)
         return
-    if parent:
-        # A direct reply to an identifiable task belongs there. A shared
-        # request keeps every candidate, even if reply(task=...) picks one.
-        targets = {r[0] for r in db.execute(
-            "SELECT task FROM asked WHERE message=?1 UNION SELECT task FROM messages WHERE id=?1 AND task IS NOT NULL",
-            (parent,))}
-        if targets:
-            db.executemany("INSERT INTO review_inputs VALUES(?,?,'reply')", [(i, message) for i in targets])
-            _also_named(db, message, chat, named)
-            return
-    if command and db.execute("""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id
-                                 WHERE t.id=? AND t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
-                              (command, USER, chat)).fetchone():
+    # A direct reply to an identifiable task belongs there. A shared
+    # request keeps every candidate, even if reply(task=...) picks one.
+    targets = parent and {r[0] for r in db.execute(
+        "SELECT task FROM asked WHERE message=?1 UNION SELECT task FROM messages WHERE id=?1 AND task IS NOT NULL",
+        (parent,))}
+    if targets:
+        db.executemany("INSERT INTO review_inputs VALUES(?,?,'reply')", [(i, message) for i in targets])
+        _also_named(db, message, chat, named)
+    elif command and db.execute("""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id
+                                   WHERE t.id=? AND t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
+                                (command, USER, chat)).fetchone():
         db.execute("INSERT INTO review_inputs VALUES(?,?,'command')", (command, message))
-        return
-    db.execute("""INSERT INTO review_inputs SELECT t.id,?,'unassigned'
-                  FROM tasks t LEFT JOIN placed p ON p.task=t.id
-                  WHERE t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
-               (message, USER, chat))
+    else:
+        db.execute("""INSERT INTO review_inputs SELECT t.id,?,'unassigned'
+                      FROM tasks t LEFT JOIN placed p ON p.task=t.id
+                      WHERE t.state='open' AND t.requester=? AND ? IN (t.chat,p.source,p.chat)""",
+                   (message, USER, chat))
+    if parent and not command:
+        # The parent may be the answer to a request shared by several tasks: ask those too. One step along
+        # the reply edges, which never leave a chat.
+        db.execute("""INSERT OR IGNORE INTO review_inputs
+                      SELECT t.id,:message,'unassigned' FROM reply_edges up
+                      JOIN (SELECT task,message FROM asked
+                            UNION SELECT task,message FROM review_inputs WHERE route='request') i ON i.message=up.parent
+                      JOIN tasks t ON t.id=i.task AND t.state='open' AND t.requester=:user
+                      WHERE up.message=:parent""", dict(message=message, parent=parent, user=USER))
+
+
+def _asked_about(db, message):
+    """A question recorded without a message of its own (Store.contact_user alone) still names its task. That link
+    is taken only for the question of the assistant who holds the task."""
+    row = db.execute(
+        """SELECT t.id FROM messages m JOIN contacts q ON q.id=COALESCE(m.contact,
+             CASE WHEN m.about LIKE 'C-%' THEN CAST(substr(m.about,3) AS INTEGER) END)
+           JOIN tasks t ON q.ref='T-'||t.id
+           WHERE m.id=? AND t.state='open' AND t.requester=? AND t.worker=q.actor
+           AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.contact=q.id AND s.sender<>?)""",
+        (message, USER, USER)).fetchone()
+    return row and row[0]
 
 
 def _also_named(db, message, chat, named):
@@ -97,6 +118,15 @@ def attach(db, task, messages):
                   AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id)
                   AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route IN ('reply','command'))""",
                (task, USER, min(messages)))
+    # Words said before this task was registered, in reply to its request or to the answer linked to that:
+    # they were routed to the tasks there were, and `route` could not yet ask this one.
+    db.executemany("""INSERT OR IGNORE INTO review_inputs
+                      SELECT :task,m.id,'unassigned' FROM reply_edges up JOIN messages m ON m.id=up.message
+                      WHERE (up.parent=:request OR up.parent IN (SELECT message FROM reply_edges WHERE parent=:request))
+                      AND m.sender=:user AND m.id>:first AND m.task IS NULL
+                      AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id)
+                      AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route='command')""",
+                   [dict(task=task, request=i, user=USER, first=min(messages)) for i in messages])
 
 
 def snapshots(db, task):

@@ -195,6 +195,7 @@ def build(store, hooks, chats):
             reader = me(ctx)
             if reader != record["worker"]:
                 record["history"] = [e for e in record["history"] if e["action"] != "검수 조건"]
+            record["history"] = chats.sealed_history(ref, reader, record["history"])
             record.update(chats.about(ref, reader))
         return record
 

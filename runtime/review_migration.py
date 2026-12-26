@@ -182,8 +182,9 @@ def eligible(db):
                                  action=? AND (actor=? OR json_extract(data,'$.term') IN ('hold','release'))))
                              ORDER BY s.id""", (REVIEW_TERM, USER)):
         e = json.loads(row["evidence"])
-        if e["kind"] != "message":
-            continue
+        plan = ct.plan_for(db, row["task"])
+        if e["kind"] != "message" or plan and plan["plan"]["review"] == "required":
+            continue  # planned review holds by itself; retiring its words would change nothing
         mid = e["id"]
         m = db.execute("""SELECT * FROM messages WHERE id=? AND sender=? AND contact IS NULL AND about IS NULL
                           AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.task=messages.task AND d.decided_at=messages.at)

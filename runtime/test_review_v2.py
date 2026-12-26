@@ -282,6 +282,111 @@ class Boundary(CardCase):
         self.assertTrue({chat.Chats._external_report, chat.Chats._observation, chat.Chats._instruction_target,
                          chat.Chats._unresolved, review.snapshots, review.sources}.issubset(seen))
 
+    def shared(self, about=""):
+        """One request made into two tasks; returns them and the assistant's linked answer."""
+        m, _ = self.words(f"표와 보고서 둘 다 해 줘{about}", cards=[])
+        self.c.read(self.h, me="elm")
+        a = self.c.reply("elm", self.h, [m], "네", "taking", "표" + about, "끝", self.at(200))["task"]["id"]
+        answer = self.c.show(self.h)["messages"][-1]["id"]
+        return m, a, answer
+
+    def second(self, m, about=""):
+        return self.c.register("elm", [m], "보고서" + about, "보고서", "끝", "elm", next_check=self.at(200))["task"]["id"]
+
+    def test_a_reply_to_the_answer_of_a_shared_request_asks_all_its_tasks(self):
+        m, a, answer = self.shared()
+        b = self.second(m)
+        other = self.work("딴 일")
+        for t in (a, b, other):
+            self.classify(t)
+        text = "둘 다 내가 검수할게"
+        said, _ = self.words(text, reply_to=answer, cards=[])
+        self.answer(said)
+        self.assertFalse(self.terms(other)["pending_inputs"])
+        for t in (a, b):
+            self.refused("비서 처리 대기", self.report, t)
+            self.record(t, said, text, "hold")
+            self.refused("허용 없이는", self.report, t)
+
+    def test_words_said_before_the_second_task_is_registered_still_ask_it(self):
+        for n, direct in enumerate((False, True)):
+            m, a, answer = self.shared(f" {n}")
+            self.classify(a)
+            text = f"둘 다 내가 검수할게 {n}"
+            said, _ = self.words(text, reply_to=m if direct else answer, cards=[])
+            self.answer(said)
+            b = self.second(m, f" {n}")
+            self.classify(b, message=m)
+            self.refused("비서 처리 대기", self.report, b)
+            self.record(b, said, text, "hold")
+            self.refused("허용 없이는", self.report, b)
+
+    def test_a_target_the_user_named_is_not_widened_along_the_reply(self):
+        m, a, answer = self.shared()
+        b = self.second(m)
+        for t in (a, b):
+            self.classify(t)
+        for more in (dict(text=f"{a}은 검수 없이 보고해 줘", reply_to=answer), dict(text="이건 내가 볼게", task=a, reply_to=answer)):
+            said, _ = self.words(cards=[], **more)
+            self.answer(said)
+            self.assertFalse(self.terms(b)["pending_inputs"])
+        later = self.work("나중 일")
+        self.classify(later)
+        said, _ = self.words("검수 필요", reply_to=answer, cards=[])
+        self.answer(said)
+        self.assertFalse(self.terms(later)["pending_inputs"])
+
+    def moved(self, t):
+        self.c.act(t, self.s.get(t)["turn"], "move", to="lark")
+        self.s.ack("lark", t, self.s.get(t)["turn"], self.at(200), "이어 갑니다")
+        return self.c.say_on_task(t, "이어서 부탁해", cards=[])["chat"]
+
+    def test_a_successor_gets_no_words_of_the_old_conversation_from_review_terms(self):
+        t = self.work()
+        held = "CANARY-HOLD 결과는 내가 검수할게"
+        m, _ = self.words(held, cards=[])
+        self.answer(m)
+        self.c.record_review_term("elm", t, 1, "hold", m, held, 0, len(held), reason="CANARY-WHY 원문 대조")
+        private = "CANARY-PRIVATE 병원에 다녀올게"
+        n, _ = self.words(private, cards=[])
+        self.answer(n)
+        self.c.record_review_term("elm", t, 1, "no_effect", n, private, 0, len(private), reason="CANARY-SKIP 무관")
+        before = self.terms(t)
+        new = self.moved(t)
+        turn = self.s.get(t)["turn"]
+        waiting = self.c.read(new, me="lark")["waiting"][-1]
+        views = [self.c.about(t, "lark"), self.c.about(t, "elm"), self.c.read(new, me="lark"),
+                 self.c.record_review_term("lark", t, turn, "no_effect", waiting["id"], waiting["text"], 0,
+                                           len(waiting["text"]), reason="새 말 대조")]
+        with self.assertRaises(Refused) as no:
+            self.c.done("lark", t, turn, "completed", "정리 완료", ["검증표"], report_only=True, contract=self.late(t))
+        self.assertNotIn("CANARY", json.dumps(views, ensure_ascii=False) + str(no.exception))
+        self.assertIn("허용 없이는", str(no.exception))
+        # What holds, where it came from and its digest stay; the user still reads the words.
+        seen = views[0]["review_terms"]
+        self.assertEqual((seen["state"], seen["event"]), ("held", before["event"]))
+        self.assertEqual(seen["source"], {k: before["source"][k] for k in ("chat", "message", "source_hash")})
+        self.assertEqual(self.terms(t)["source"]["full_text"], held)
+        self.assertIn("CANARY-PRIVATE", json.dumps(self.terms(t), ensure_ascii=False))
+
+    def test_a_question_recorded_without_a_message_still_leads_to_its_task(self):
+        side = self.c.start("elm", "설계 갈래", title="설계")["id"]
+        self.answer(self.c.read(side)["waiting"][-1]["id"], chat=side)
+        for verb in (self.c.answer, self.c.ask):
+            t = self.work("설계 " + verb.__name__, chat=side)
+            self.classify(t)
+            for who, asked in (("lark", False), ("elm", True)):
+                q = self.s.contact_user(who, "question", f"시각 {who} {verb.__name__}", "언제 볼까요?", t)["contact"]
+                text = f"{who}에게: 내가 검수할게"
+                chat = verb(q, text)["chat"]
+                self.assertEqual(bool(self.terms(t)["pending_inputs"]), asked)
+            m = self.c.read(chat)["waiting"][-1]["id"]
+            self.answer(m, chat=chat)
+            if verb == self.c.answer:  # asked back, the question itself still waits
+                self.refused("비서 처리 대기", self.report, t)
+                self.record(t, m, text, "hold")
+                self.refused("허용 없이는", self.report, t)
+
 
 class Snapshot(CardCase):
     def before_cutover(self):
@@ -299,6 +404,44 @@ class Snapshot(CardCase):
         h = self.c.open("elm", "별도 승인 " + once)["id"]
         self.c.say(h, migration.approval_command(manifest), once=once * 32, cards=[])
         return self.c.read(h)["waiting"][-1]["id"]
+
+    def test_work_planned_for_review_is_never_offered_for_cleanup(self):
+        h, mid = self.say("표 만들어 줘")
+        t = self.c.reply("elm", h, [mid], "네", "taking", "표", "답", self.at(1),
+                         contract=dict(v=1, responsibility="take", plan=ct.PLAN | {"review": "required"}))["task"]["id"]
+        word, _ = self.words("검수 필요", task=t)
+        self.answer(word)
+        self.before_cutover()
+        migration.Snapshot(self.s).freeze()
+        self.assertTrue(self.rows_for("review_snapshot"))
+        self.assertFalse(self.manifest())
+
+    def test_a_request_shared_before_the_cutover_is_still_asked_along_the_reply(self):
+        m, _ = self.words("표와 보고서 둘 다 해 줘", cards=[])
+        self.c.read(self.h, me="elm")
+        a = self.c.reply("elm", self.h, [m], "네", "taking", "표", "끝", self.at(200))["task"]["id"]
+        answer = self.c.show(self.h)["messages"][-1]["id"]
+        b = self.c.register("elm", [m], "보고서", "보고서", "끝", "elm", next_check=self.at(200))["task"]["id"]
+        self.before_cutover()
+        migration.Snapshot(self.s).freeze()
+        self.c = chat.Chats(self.s)
+        said, _ = self.words("둘 다 내가 검수할게", reply_to=answer, cards=[])
+        for t in (a, b):
+            self.assertIn(said, [x.get("source_message") for x in self.c.about(t)["review_terms"]["pending_inputs"]])
+
+    def test_a_frozen_hold_does_not_carry_its_words_to_a_successor(self):
+        t = self.work()
+        m, _ = self.words("CANARY 검수 필요", task=t)
+        self.answer(m)
+        self.before_cutover()
+        migration.Snapshot(self.s).freeze()
+        self.c = chat.Chats(self.s)
+        before = self.c.about(t)["review_terms"]
+        self.c.act(t, 1, "move", to="lark")
+        seen = self.c.about(t, "lark")["review_terms"]
+        self.assertNotIn("CANARY", json.dumps(seen, ensure_ascii=False))
+        self.assertEqual((seen["state"], seen["origin"], seen["alarm"], seen["source"]["source_hash"]),
+                         ("held", "legacy_snapshot", before["alarm"], before["source"]["source_hash"]))
 
     def test_snapshot_and_exact_partial_retirement_once(self):
         tasks = [self.work(str(i)) for i in range(5)]

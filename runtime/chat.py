@@ -57,6 +57,7 @@ from steps import SCHEMA as STEPS, Steps
 from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
 
 REVIEW_TERM = rv.TERM
+SEALED = "읽을 수 없는 다른 대화에서 남긴 조건입니다."  # in place of what an assistant may not read
 STANDING = "지속 역할"
 STANDING_END = "지속 역할 종료"
 TO_STANDING = "지속 역할 전환"
@@ -1090,7 +1091,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     if left:
                         item["unresolved"] = left
                     if held["requester"] == USER:
-                        rt = self._review_terms_view(db, held)
+                        rt = self._review_terms_view(db, held, me)
                         if rt["pending_inputs"]:
                             item["pending_review_inputs"] = len(rt["pending_inputs"])
                         if rt["state"] != "default_report" or rt["entries"]:
@@ -2098,6 +2099,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 if said and said["actor"] == USER:
                     notice = json.loads(said["data"]).get("message", 0)
             if wanted:
+                if self._unseen(db, t, terms["source"], me):
+                    wanted = SEALED
                 raise Refused(f"{wanted} 사용자의 허용 없이는 보고로 끝낼 수 없으니 기본 검수를 사용하세요. " + ASK_USER)
             self._new_evidence(db, t, summary, evidence)
         if self._pending(db, t, notice):
@@ -2324,7 +2327,37 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         current["_pos"] = current.pop("pos")
         return current | {"state": "released" if released else "held", "entries": entries}
 
-    def _review_terms_view(self, db, t):
+    def _unseen(self, db, t, source, reader):
+        """Is this source a message of a conversation that is not the reader's own as the one holding the task?"""
+        return bool(source and source.get("message")) and (reader != t["worker"] or not db.execute(
+            "SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat WHERE m.id=? AND c.who=?",
+            (source["message"], reader)).fetchone())
+
+    def _sealed(self, db, t, view, reader):
+        """What was said stays in the conversation it was said in. A successor keeps what holds, which message it
+        came from and its digest, but neither those words nor what an assistant wrote about them."""
+        for item in (view, *view["entries"]):
+            if self._unseen(db, t, item["source"], reader):
+                item["source"] = {k: item["source"][k] for k in ("chat", "message", "source_hash")}
+                item["reason"] = SEALED
+                if item.get("origin") != "legacy_snapshot":
+                    item["alarm"] = None  # a frozen hold's is its digest; an older record's may be a quote
+                if "aside_action" in item:
+                    item["aside_action"] = None
+        return view
+
+    def sealed_history(self, ref, reader, history):
+        """The task's history as an assistant reads it: review records keep their facts, not another's words."""
+        def work(db, now):
+            t = self.s._row(db, "tasks", ref, "T")
+            return [{k: v for k, v in e.items() if k not in ("source_text", "quote", "aside_action", "alarm")} | {"reason": SEALED}
+                    if e["action"] == REVIEW_TERM and self._unseen(db, t, {"message": e.get("source_message")}, reader) else e
+                    for e in history]
+
+        return self.s._look(work)
+
+    def _review_terms_view(self, db, t, reader=None):
+        """reader: the assistant who reads it. None: the user's own screen."""
         cache = {}
         ev = self._review_terms_eval(db, t, _read_cache=cache)
         out = {k: ev[k] for k in ("state", "scope", "origin", "by", "event", "reason", "source", "alarm", "result_event", "entries")}
@@ -2354,7 +2387,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                                                   ev["entries"][-1]["event"] if ev["entries"] else 0,
                                                   self._last_submitted_result(db, t)], sort_keys=True))
             out["seen"] = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE sender<>?", (SYSTEM,)).fetchone()[0]
-        return out
+        return out if reader is None else self._sealed(db, t, out, reader)
 
     def _review_released(self, db, t, summary=None, evidence=None, contract=None):
         return self._review_terms_eval(db, t, summary, evidence, contract)["state"] == "released"
@@ -2487,7 +2520,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     targets = {ref: turn, **(also_unrelated or {})}
                     receipt = rv.unrelated(self.s, db, now, me, src, targets, reason)
                     return receipt | dict(task=ref, term=term, scope=scope, targets=targets,
-                                          review_terms=self._review_terms_view(db, t))
+                                          review_terms=self._review_terms_view(db, t, me))
                 ct.require(also_unrelated is None)
             elif source_event:
                 ct.require(term == "hold" and scope == "task" and quote == text)
@@ -2527,14 +2560,14 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 if json.loads(prev["data"]) == data:
                     if term == "release" and self._review_terms_eval(db, t)["event"] != prev["id"]:
                         raise Refused("이미 다른 검수 조건이 적용되어 있습니다.")
-                    return {"already_recorded": True, "event": prev["id"], "task": ref, "term": term, "scope": scope, "review_terms": self._review_terms_view(db, t)}
+                    return {"already_recorded": True, "event": prev["id"], "task": ref, "term": term, "scope": scope, "review_terms": self._review_terms_view(db, t, me)}
             if term == "release":
                 cur = self._review_terms_eval(db, t)
                 if (source_message, 0, 0) <= cur.get("_pos", (0, 0, 0)):
                     raise Refused("같거나 더 최근의 검수 조건이 있습니다. 새 사용자 지시를 확인하세요.")
             self.s._log(db, now, me, ref, REVIEW_TERM, turn, **data)
             eid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-            return {"recorded": True, "event": eid, "task": ref, "term": term, "scope": scope, "review_terms": self._review_terms_view(db, t)}
+            return {"recorded": True, "event": eid, "task": ref, "term": term, "scope": scope, "review_terms": self._review_terms_view(db, t, me)}
 
         return self._run(work)
 
@@ -3249,7 +3282,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             if info and grant:
                 info.update(consent=grant["id"], prior_event=self._since_review(db, t)[0]["event"])
             left = self._unresolved(db, t) if t["state"] == "open" else []
-            rt = self._review_terms_view(db, t) if t["requester"] == USER and (t["state"] == "open" or db.execute("SELECT 1 FROM events WHERE ref=? AND action=?", (f"T-{t['id']}", REVIEW_TERM)).fetchone()) else None
+            rt = self._review_terms_view(db, t, reader) if t["requester"] == USER and (t["state"] == "open" or db.execute("SELECT 1 FROM events WHERE ref=? AND action=?", (f"T-{t['id']}", REVIEW_TERM)).fetchone()) else None
             if rt and reader is not None and reader != t["worker"]:
                 rt.pop("pending_inputs", None)
                 rt.pop("source", None)

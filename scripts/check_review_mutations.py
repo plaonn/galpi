@@ -36,6 +36,14 @@ PROBES = [
      TERMS + "AuditCase1To16.test_case02_result_only_release_postdates_review_after_and_blocks_fact_mutation"),
     ("snapshot", chat.Chats, "_review_terms_eval", 'holds.extend(rv.snapshots(db, t["id"]))', "pass", SNAPSHOT),
     ("manifest", migration, "apply_once", 'm["text"] == approval_command(manifest)', "True", SNAPSHOT),
+    ("shared reply", review, "route", "if parent and not command:", "if False and parent and not command:",
+     BOUNDARY + "test_a_reply_to_the_answer_of_a_shared_request_asks_all_its_tasks"),
+    ("question owner", review, "_asked_about", "AND t.worker=q.actor", "",
+     BOUNDARY + "test_a_question_recorded_without_a_message_still_leads_to_its_task"),
+    ("successor", chat.Chats, "_review_terms_view", "return out if reader is None else", "return out if True else",
+     BOUNDARY + "test_a_successor_gets_no_words_of_the_old_conversation_from_review_terms"),
+    ("planned cleanup", migration, "eligible", 'or plan and plan["plan"]["review"] == "required"', "",
+     "test_review_v2.Snapshot.test_work_planned_for_review_is_never_offered_for_cleanup"),
 ]
 
 
