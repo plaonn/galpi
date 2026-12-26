@@ -71,8 +71,8 @@ class Where(Placing):
         self.assertNotIn("tasks", read)
         self.assertEqual(read["waiting"][-1]["registered"], [{"task": task, "chat": self.there}])
         self.assertEqual([t["id"] for t in self.c.read(self.there, me="elm")["tasks"]], [task])
-        for other in (None, "lark"):
-            self.assertNotIn("registered", self.c.read(self.above, me=other)["waiting"][-1])
+        self.assertNotIn("registered", self.c.read(self.above)["waiting"][-1])
+        self.refused("내 대화가 아닙니다", self.c.read, self.above, me="lark")
         self.assertIn("갈래에 등록", self.actions(task))
         self.assertEqual([(p["task"], f"H-{p['chat']}", f"H-{p['source']}", p["message"]) for p in self.table("placed")], [(int(task[2:]), self.there, self.above, self.word)])
         self.assertEqual(len(self.table("chats")), 3 + 2)  # three base ones and the two made above: no branch is made for it

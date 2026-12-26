@@ -28,7 +28,7 @@ class Replies(ChatCase):
         self.assertEqual([x["id"] for x in out["started_from"]["ancestors"]], [b, a])
         self.assertNotIn("sibling", str(out))
         self.assertNotIn("descendant", str(out))
-        self.assertNotIn("ancestors", self.c.read(child, me="lark")["started_from"])
+        self.refused("내 대화가 아닙니다", self.c.read, child, me="lark")
         other = self.c.open("elm", "이동")["id"]
         self.c.move(child, other, "H-1", 0)
         moved = self.c.read(child, me="elm")
