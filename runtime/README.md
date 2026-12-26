@@ -54,7 +54,7 @@ Percentiles are the top of the histogram step they fall in. At most 120 `slow` a
 
 The first screen, a conversation and a task are read from a snapshot that never waits for a write and holds none up. A write that was answered before the request arrived is always in it; one that is still under way is not, and the screen asks again when it is told of it. What has to be settled first, such as a deadline that passed, is looked for in the same snapshot, and only then is a write made.
 
-One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
+One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list, but whoever has waited 2 seconds goes before all who came later. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
 
 The list is kept in memory as it was last made and given again to whoever may see it, while nothing was written since, the registered assistants are the same and no moment has passed at which the same records would be told differently. It is never older than 10 seconds, because what a program beside the server writes is not noticed otherwise. Signing in is looked at for every request. See `kept.py`.
 
