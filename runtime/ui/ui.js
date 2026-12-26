@@ -2998,10 +2998,11 @@ function earlyScreen(r, data) {
     h("div", { class: "scroll early", "data-early-of": r.key }, h("ol", { class: "messages" }, items))];
 }
 const earlyShown = (r) => main.querySelector(".scroll.early")?.dataset.earlyOf === r.key;
-/** Where the user has read to on it, if not at its end: [message, how far down]. */
+/** Where the user has read to on it, if not at its end: [message, how far down], or [] at its very top, where the real one may begin with something else. */
 function earlyPlace(r) {
   const box = earlyShown(r) && main.querySelector(".scroll.early");
   if (!box || box.scrollHeight - box.clientHeight - box.scrollTop < 60) return null;
+  if (box.scrollTop < 1) return [];
   const top = box.getBoundingClientRect().top, at = [...box.querySelectorAll("[data-early]")].find((el) => el.getBoundingClientRect().bottom > top);
   return at ? [at.dataset.early, at.getBoundingClientRect().top] : null;
 }
@@ -3295,7 +3296,8 @@ function draw(force = false) {
     if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
   }
   else if ((r.screen === "chats" || r.screen === "now") && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
-  const earlier = early && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
+  if (early && !early.length && !r.message) body.scrollTop = 0;
+  const earlier = early?.length && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
   if (earlier) body.scrollTop += earlier.getBoundingClientRect().top - early[1]; // goes on where the user was reading
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);

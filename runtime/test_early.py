@@ -41,6 +41,7 @@ class Early(test_ui.Page):
         page.locator("h1", has_text="딴 갈래").wait_for()
         self.composer(page).wait_for()
         before()
+        self.held.clear()
         self.holding = True
         self.go(page, "H-1")
 
@@ -140,6 +141,15 @@ class Early(test_ui.Page):
             r.continue_()
         self.composer(page).wait_for()
         self.assertAlmostEqual(page.evaluate("(id) => document.querySelector(`#main [data-message=\"${id}\"]`).getBoundingClientRect().top", at[0]), at[1], delta=2)
+
+        self.away_and_back(page)  # and at the very top it stays there
+        self.early(page).wait_for()
+        page.evaluate("document.querySelector('.scroll.early').scrollTop = 0")
+        self.holding = False
+        for r in self.held:
+            r.continue_()
+        self.composer(page).wait_for()
+        self.assertEqual(page.evaluate("document.querySelector('#main .scroll').scrollTop"), 0)
 
     def test_c3_a_phone_keeps_no_more_than_its_room_and_always_what_is_open(self):
         chats = [self.below("H-1", f"큰 갈래 {n}") for n in range(30)]
