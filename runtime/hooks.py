@@ -8,7 +8,8 @@ What to tell is derived from the tasks themselves, so the rules in store.py know
 """
 
 import base64
-from contextlib import closing
+from concurrent.futures import Future, wait
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -31,6 +32,8 @@ DAY = 86400
 LIFE, SHORTEST, KEEP = 365 * DAY, 3600, 30 * DAY  # the longest life with an end, and how long an expired one can still be resumed
 NEVER = 1 << 40  # granted only when asked for; such a subscription ends by unsubscribing, a 410 or a revoked assistant
 RETRY = (30, 120, 600, 1800, 3600, 7200)
+POST_LIMIT = 10  # seconds for a whole request, name lookup included
+STRAYS = 8  # given up on and still running, at most; only a name lookup stays long
 MOST = 20  # subscriptions per assistant
 TICK = 60
 WRAP = 1000  # the number starts over here; only a difference from the last one means anything
@@ -86,8 +89,47 @@ def target(url):
     return parts
 
 
+class Crowded(TimeoutError):
+    """Too many earlier requests are still held by their name lookups. Nothing was sent."""
+
+
+class Flight:
+    """One request under a single deadline. Whoever waits may give up, and the connection goes with that."""
+
+    def __init__(self, limit):
+        self.end, self.over, self.socket, self.lock = time.monotonic() + limit, False, None, threading.Lock()
+
+    def left(self):
+        left = self.end - time.monotonic()
+        if self.over or left <= 0:
+            raise TimeoutError()
+        return left
+
+    def hold(self, raw):
+        with self.lock:
+            self.left()
+            self.socket = raw.dup()  # TLS takes `raw` over; this handle still reaches the connection
+
+    def drop(self):
+        with self.lock:
+            self.over = True
+            if self.socket:
+                with suppress(OSError):
+                    self.socket.shutdown(socket.SHUT_RDWR)
+
+    def close(self):
+        with self.lock:
+            if self.socket:
+                self.socket.close()
+                self.socket = None
+
+
 class Pinned(http.client.HTTPSConnection):
     """Connects to the very address that was checked, so a name cannot point elsewhere afterwards."""
+
+    def __init__(self, host, flight, **more):
+        super().__init__(host, 443, **more)
+        self.flight = flight
 
     def connect(self):
         found = [a[4][0] for a in socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)]
@@ -95,21 +137,61 @@ class Pinned(http.client.HTTPSConnection):
             raise PermissionError("callback address is not public")
         for last, address in enumerate(found, 1):
             try:
-                raw = socket.create_connection((address, self.port), self.timeout)
+                share = self.flight.left() / (len(found) + 1 - last)  # a dead first address leaves time for the next
+                raw = socket.create_connection((address, self.port), share)  # and nothing starts once given up
                 break
             except OSError:
                 if last == len(found):
                     raise
+        self.sock = raw  # closed with the connection, whatever happens next
+        self.flight.hold(raw)
+        raw.settimeout(self.flight.left())  # the share was for connecting only
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def post(url, body, headers):
+def _https(url, body, headers, flight):
     """(status, first bytes of the answer). Never follows a redirect or uses a proxy."""
     parts = target(url)
-    with closing(Pinned(parts.hostname, 443, timeout=10, context=ssl.create_default_context())) as c:
+    with closing(Pinned(parts.hostname, flight, context=ssl.create_default_context())) as c:
         c.request("POST", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), body, headers)
-        answer = c.getresponse()
-        return answer.status, answer.read(4096)
+        with c.getresponse() as answer:
+            return answer.status, answer.read(4096) if headers.get("webhook-id", "").startswith("msg_verification_") else b""
+
+
+_strays, _strays_lock = set(), threading.Lock()
+
+
+def post(url, body, headers):
+    """`_https` within POST_LIMIT seconds.
+
+    A socket timeout only bounds each read, so the request runs on a daemon thread and the caller stops waiting at the deadline.
+    A name lookup cannot be interrupted: its thread is left behind, and sends nothing afterwards."""
+    target(url)
+    with _strays_lock:
+        _strays.difference_update([t for t in _strays if not t.is_alive()])
+        if len(_strays) >= STRAYS:
+            raise Crowded()
+    flight, answer = Flight(POST_LIMIT), Future()
+
+    def run():
+        try:
+            answer.set_result(_https(url, body, headers, flight))
+        except BaseException as e:  # handed to whoever waits
+            answer.set_exception(e)
+        finally:
+            flight.close()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        if not wait([answer], POST_LIMIT).done:
+            raise TimeoutError()
+        return answer.result()
+    finally:
+        if not answer.done():
+            flight.drop()
+            with _strays_lock:
+                _strays.add(thread)
 
 
 def signing_key(secret):
@@ -472,7 +554,7 @@ class Hooks:
             try:
                 keys = [signing_key(k) for k in [s["secret"]] + ([s["old_secret"]] if (s["old_until"] or 0) > now else [])]
                 status = self.post(s["url"], *signed(ident, message, keys, s["id"], now))[0]
-            except (ConnectionRefusedError, socket.gaierror):
+            except (ConnectionRefusedError, socket.gaierror, Crowded):
                 status = 0  # nobody was there to take it
             except Exception:
                 status = None  # it may have arrived: not sent twice
