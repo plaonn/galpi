@@ -23,6 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 import chat
+import latency
 import recovery
 
 EVENT = "inbox.changed"
@@ -274,7 +275,8 @@ class Hooks:
         now = self._now()
         members = self.store.members()
         with closing(self.store._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
+            with latency.stage("db_lock"):
+                db.execute("BEGIN IMMEDIATE")
             try:
                 found = db.execute("SELECT l.who, COALESCE(s.event,0) event FROM links l LEFT JOIN seen s ON s.who=l.who WHERE key=?", (key,)).fetchone()
                 if not found or found["who"] not in members:

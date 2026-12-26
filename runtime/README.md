@@ -16,11 +16,35 @@ Keep all data outside the checkout. Both `admin.py` and `server.py` require an e
 | `GALPI_LOGIN_COOKIE` | Login proxy cookie prefix. Defaults to `__Host-galpi_login`. The browser session cookie is separate. |
 | `GALPI_MOBILE_DIAG_UNTIL` | Optional UTC expiry for short-lived, redacted diagnostics. Disabled by default. |
 | `GALPI_LARK_ALIAS`, `GALPI_SPRUCE_ALIAS` | Optional existing palette labels for the neutral and green palettes in `brands.json`. |
+| `GALPI_LATENCY_DIR` | Optional folder for the local [latency record](#latency-record). Disabled by default. |
 | `GALPI_AGE_BIN`, `GALPI_BACKUP_HOST` | Optional path to age and explicit SSH alias for a pull. A remote pull also requires `--remote-dir`. |
 | `GALPI_VERSION_FILE`, `GALPI_VERSION_HISTORY_FILE` | Optional paths to launch-fixed version metadata JSON and append-only deployment history JSONL (`--version-file` / `--version-history-file` override). When omitted, the server starts normally and reports `status="unknown"` without reading `git` or `main`. |
 | `GALPI_BUILD_ID`, `GALPI_COMMIT_SHA`, `GALPI_PREVIOUS_SHA`, `GALPI_INCLUDED_PRS`, `GALPI_DEPLOY_STARTED_AT`, `GALPI_DEPLOY_SUCCEEDED_AT`, `GALPI_ROLLBACK`, `GALPI_OCI_VERSION`, `GALPI_OCI_REVISION`, `GALPI_OCI_DIGEST` | Optional explicit launch environment injection when `GALPI_VERSION_FILE` is not used. Public OCI metadata is independent and never fabricated. See [version and reconciler contract](../docs/version-and-reconciler.md). |
 
 The server and administrative commands must agree on these settings. Supply any existing client label, exact approved callback, login cookie prefix, port and integration name externally before attempting compatibility testing. Never infer them from a request. OAuth remains optional. Its private mode-0600 configuration contains the base origin, loopback login check, owner, assistant list and optional preissued entries. Test origins such as `https://chatgpt.example` are inert placeholders.
+
+## Latency record
+
+Set `GALPI_LATENCY_DIR` to an absolute path outside the data directory to see where slow requests spend their time. The parent folder must exist and the service user must be able to write there. Without the setting nothing is timed or written. With a path that cannot be used, the service starts and says that recording is off. Removing the setting and restarting turns it off. An older program ignores it.
+
+The folder holds `latency.jsonl` and up to three rotated files of at most 1 MB each, mode 0600. Nothing is sent anywhere. Times are UTC and durations are in milliseconds, measured on the monotonic clock.
+
+| `kind` | When | What it holds |
+| --- | --- | --- |
+| `slow` | A request took 1 second or more of its own time | `start`, `end`, `pid`, `route`, `method`, `status`, `outcome`, `active_ms`, `total_ms`, `wait_ms`, the steps below |
+| `loop_lag` | The event loop answered 1 second or more late | `end`, `lag_ms`, `inflight` |
+| `window` | Every 5 minutes with traffic, and at a clean stop | Per route: `count`, `slow`, `errors`, `p50_ms`, `p95_ms`, `max_ms`, and the largest wait, lock and execution times. Also the largest loop lag and how many lines were left out |
+
+`route` is one of a closed set: a screen call (`api_GET_chats`), an MCP tool (`mcp_tool_inbox`) or a fixed category such as `wait` or `login`. No path, query, header, cookie, user or assistant name, message, tool argument, error text or traceback is recorded.
+
+- `wait_ms` is the time `GET /api/wait` was asked to hold the request. It is left out of `active_ms`, the slow threshold and the percentiles.
+- `recv_ms` is time waiting for the request body, so a slow upload shows here. `to_response_ms` runs until the response starts and `send_ms` from there to its end.
+- `auth_ms` is finding who the token belongs to and may contain database steps. `queue_ms` is waiting for a thread (screen calls). `encode_ms` is making the response.
+- `db_open_ms`, `db_lock_ms` (waiting to write), `db_exec_ms`, `db_commit_ms` and `db_read_ms` are summed over a request's transactions in the record and sign-in stores. A read's lock wait is inside `db_read_ms`. `db_failed` names the step where SQLite raised.
+- MCP tools run on the event loop, so one that waits for a lock holds up every other request. Those wait before they can be timed. Look for a `loop_lag` line or a `loop_lag_ms` on a slow line.
+- A failed MCP tool call answers 200, so `errors` counts it only if SQLite raised.
+
+Percentiles are the top of the histogram step they fall in. At most 120 `slow` and `loop_lag` lines are written per window; all requests are still counted. A request still running when the process is killed leaves nothing. To compare with host metrics sampled every 30 seconds, round `start` and `end` down to 30 seconds. Time spent in the proxy or on the network is not measured.
 
 ## Upgrading an existing installation
 
