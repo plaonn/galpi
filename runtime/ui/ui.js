@@ -125,7 +125,7 @@ async function api(path, body, signal) {
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", headers: had ? { "If-None-Match": had.tag } : {} }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
     if (write) { underway -= 1; if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
@@ -1965,11 +1965,16 @@ function toCard(t, data) {
   shut();
   jump(id);
 }
-const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {}, h("h2", {}, `이 대화의 작업 ${own(data).busy.length}`), h("p", { class: "dim" }, "끝날 때까지 여기서 지켜봐요")), closer), taskList(data)];
+const grouped = (data) => !data.chat.base && data.own.length > 0 && data.steps?.steps.some((x) => x.owned_tasks?.length);
+const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
+  h("h2", {}, grouped(data) ? `걸음 ${data.steps.steps.length}` : `이 대화의 작업 ${own(data).busy.length}`),
+  h("p", { class: "dim steps-count" }, grouped(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), taskList(data)];
 function taskList(data) {
-  const { busy, done } = own(data), left = loose(data), past = done.map((t) => taskItem(t, data));
-  return h("div", { class: "tasks" },
-    left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text))),
+  const { busy, done } = own(data), left = loose(data);
+  const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
+  if (grouped(data)) return h("div", { class: "tasks by-step" }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data));
+  const past = done.map((t) => taskItem(t, data));
+  return h("div", { class: "tasks" }, questions,
     busy.map((t) => taskItem(t, data)), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
     done.length > 0 && (busy.length || left.length ? fold(`own-done/${data.chat.id}`, `완료한 작업 ${done.length}`, past) : past));
 }
@@ -1985,8 +1990,8 @@ function strip(data) {
   if (panelShown(data) || !(n + done.length)) return null;
   return h("div", { id: "under" },
     h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", "aria-expanded": String(down), "aria-controls": wide.matches ? "panel" : down ? "drop" : null, onclick: () => ($("drop") ? shut() : openPanel()) },
-      h("b", {}, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`), h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
-    down && [h("section", { id: "drop", "aria-label": "이 대화의 작업" }, taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
+      h("b", {}, grouped(data) && `걸음 ${data.steps.steps.length} · `, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`), h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
+    down && [h("section", { id: "drop", "aria-label": grouped(data) ? "걸음과 작업" : "이 대화의 작업" }, taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
 }
 /** Folds it up where it is. Nothing else is drawn again, so the conversation and the keyboard stay where they were. */
 function shut() {
@@ -2163,7 +2168,7 @@ function chatScreen(data, route) {
   return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? rowMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
-    stepsBox(data),
+    !grouped(data) && stepsBox(data),
     standingBox(data),
     h("div", { class: "scroll" },
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
@@ -2247,11 +2252,11 @@ function stillCards() {
 
 /* ---------- the steps of a branch: the assistant writes them, the user reads ---------- */
 
-const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료", "ok"], stopped: ["끝내지 못함", "bad"] };
+const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료", "ok"], dropped: ["포기", ""], stopped: ["끝내지 못함", "bad"] };
 /** A step on a task says what that task is now, in more words than its badge: not taken yet, late, or closed without getting done. */
 function stepState(x, t) {
   const now = x.task_now;
-  if (!now) return STEP[x.status];
+  if (!now || x.derived === false) return STEP[x.status];
   if (now.state !== "open") return now.result === "cancelled" ? ["그만둠", ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
   if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];
   if (needsMe(t) || talks(t)) return phase(t);
@@ -2260,25 +2265,36 @@ function stepState(x, t) {
   if (now.role === "reviewer" && t.view === "doing") return ["확인 대기", ""];
   return phase(t);
 }
-function stepItem(x, data) {
+function stepItem(x, data, rank) {
   const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat);
-  return h("li", {}, h("span", { class: `badge ${kind}` }, word), " ", h("span", { class: "step-text" }, x.text),
+  const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
+  return h("li", { value: x.sequence, "data-step": x.step },
+    h("span", { class: `badge ${kind}` }, word), " ", h("span", { class: "step-text" }, x.text),
     x.evidence && h("p", { class: "dim" }, x.evidence),
-    x.task && h("p", { class: "dim" }, link(`작업 ‘${x.task_now.title}’`, taskHash(x.task)), there && ` 지금은 ‘${nameOf(there)}’ 대화의 작업이에요`));
+    x.task && h("p", { class: "dim" }, link(`참조 ‘${x.task_now.title}’`, taskHash(x.task)), there && ` 지금은 ‘${nameOf(there)}’ 대화의 작업이에요`),
+    tasks.map((id) => taskItem(data.tasks[id], data)));
 }
-/** One line on top of the conversation. Folded until the user wants the list; nothing in it changes anything. */
+function stepCounts(data) {
+  const s = data.steps, { doing, remaining, done, dropped: left, awaits_user: awaits = 0 } = s.counts,
+    talked = s.steps.filter((x) => x.awaits && talks(data.tasks[x.automatic ? x.owned_tasks[0] : x.task])).length;
+  return [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
+}
+function stepList(data) {
+  const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
+  // Within a parallel group, keep tasks waiting for the user easy to find.
+  const priority = (x) => (x.owned_tasks || []).reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
+  const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || priority(a) - priority(b));
+  return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x) => stepItem(x, data, rank))),
+    h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 같은 번호는 함께 진행해요."),
+    s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))];
+}
 function stepsBox(data) {
   const s = data.steps;
   if (!s) return null;
-  const key = `steps/${data.chat.id}`, { doing, remaining, done, awaits_user: awaits = 0 } = s.counts, now = s.steps.find((x) => x.status === "doing"),
-    talked = s.steps.filter((x) => x.awaits && data.tasks[x.task] && talks(data.tasks[x.task])).length; // told as on the step itself: nothing waits for the user while the assistant is to go on
-  const counts = [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`].filter(Boolean).join(" · ");
+  const key = `steps/${data.chat.id}`, now = s.steps.find((x) => x.status === "doing");
   return h("details", { class: "steps", id: "steps", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
-    h("summary", {}, h("b", {}, "걸음"), h("span", { class: "steps-count" }, counts), now && h("span", { class: "steps-now" }, h("span", { class: "label" }, "지금"), " ", now.text)),
-    h("div", { class: "steps-list", role: "group", "aria-label": "걸음 목록", tabIndex: 0 },
-      s.steps.length > 0 && h("ol", {}, s.steps.map((x) => stepItem(x, data))),
-      h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 바꾸고 싶으면 대화로 말해 주세요."),
-      s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))));
+    h("summary", {}, h("b", {}, "걸음"), h("span", { class: "steps-count" }, stepCounts(data)), now && h("span", { class: "steps-now" }, h("span", { class: "label" }, "지금"), " ", now.text)),
+    h("div", { class: "steps-list", tabIndex: 0 }, stepList(data)));
 }
 
 /* ---------- one task ---------- */

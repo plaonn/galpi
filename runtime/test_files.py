@@ -127,6 +127,25 @@ class Kept(unittest.TestCase):
         self.assertEqual(self.listed("lark"), {"total": 0, "files": []})
         self.c.say(self.chat["elm"], "이건 그대로", files=[a["id"]])
 
+    def test_a_step_and_its_task_can_follow_without_transferring_a_file_grant(self):
+        from datetime import datetime, timezone
+        branch = self.c.open("elm", "갈래")["id"]
+        f = self.put(NAME, chat=branch)["id"]
+        self.c.say(branch, "첨부 확인", files=[f])
+        message = self.c.read(branch)["waiting"][0]["id"]
+        task = self.c.reply("elm", branch, [message], "네", "taking", "확인", "결과",
+                            datetime.fromtimestamp(self.now + 600, timezone.utc))["task"]["id"]
+        step = self.c.about(task)["home_step"]
+        self.s.reassign("elm", task, "lark", "교체", "진행")
+        self.assertEqual(self.c.steps("lark", branch)["steps"][0]["step"], step)
+        with self.assertRaises(Refused):
+            self.c.steps("elm", branch)
+        with self.assertRaisesRegex(Refused, files.NOT_YOURS):
+            self.readable("lark", f)
+        self.assertEqual(self.readable("elm", f)[1], "words")
+        self.c.share(f, "lark", True)
+        self.assertEqual(self.readable("lark", f)[1], "words")
+
     def test_a_changed_or_taken_away_assistant_gets_nothing_with_the_conversation(self):
         branch = self.c.open("elm", "갈래")["id"]
         a = self.put(NAME, chat=branch)

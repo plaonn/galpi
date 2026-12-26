@@ -636,10 +636,12 @@ class StepsWithIt(CardCase):
     def test_a_step_that_waits_for_the_user_is_not_next(self):
         h = self.c.open("elm", "순서")["id"]
         t = self.work("첫째", h)
-        self.c.change_steps("elm", h, 0, "계획", [dict(do="add", text="첫째", task=t), dict(do="add", text="둘째")])
+        out = self.c.change_steps("elm", h, self.c.steps("elm", h)["version"], "계획", [dict(do="add", text="첫째", task=t), dict(do="add", text="둘째")])
+        self.c.change_steps("elm", h, out["version"], "첫째에 묶음", [dict(do="own", task=t, step=out["steps"][1]["step"])])
         label = lambda: self.c.read(h, me="elm")["steps"]
         self.c.done("elm", t, 1, "completed", "결과", ["근거"])
-        self.assertEqual((label()["next_step"]["text"], label()["awaits_user"]), ("둘째", 1))
+        self.assertNotIn("next_step", label())  # a later sequence waits for review
+        self.assertEqual(label()["awaits_user"], 1)
         self.assertEqual(self.c.show(h)["steps"]["steps"][0]["awaits"], USER)
         self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
         self.assertNotIn("awaits_user", label())

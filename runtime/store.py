@@ -139,6 +139,7 @@ class Store:
     def __init__(self, path, members, clock=time.time):
         """members: callable returning the currently registered assistant names."""
         self.path, self.members, self.clock = str(path), members, clock
+        self.on_reassign = None  # Chats binds placement when conversation support is present
         self.changes = Changes()  # that something was committed: what a waiting screen is told
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -441,6 +442,8 @@ class Store:
             db.execute("UPDATE tasks SET worker=?,summary=? WHERE id=?", (to, summary, t["id"]))
             self._log(db, now, me, f"T-{t['id']}", "다시 맡김", t["turn"], **{"from": t["holder"]}, to=to, reason=reason, summary=summary)
             self._give(db, now, t, to, "worker", t["next_action"] if t["role"] == "worker" else "")
+            if self.on_reassign:
+                self.on_reassign(db, now)
             return self._brief(self._task(db, t["id"]), now)
 
         return self._run(work)
