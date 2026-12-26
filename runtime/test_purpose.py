@@ -246,6 +246,9 @@ class Grounds(Aiming):
                 self.unchanged(INCOMPLETE, self.c.change, "elm", self.branch, purpose=Purpose(text="모종", message=message, seen=seen))
         self.assertEqual(self.records(), [])
         self.assertEqual(self.aim("모종", message=self.first)["changed"], True)  # where it first started, though it hangs elsewhere now
+        for name, message in {"없는 번호": 10 ** 9, "비서의 말": answer}.items():  # nor does asking for what is already so let them by
+            with self.subTest(name):
+                self.unchanged(NOT_THE_USERS, self.aim, "모종", message=message, title="같이 바뀌면 안 되는 이름")
 
     def test_words_of_the_program_after_a_button_are_not_the_users(self):
         said = self.said(self.branch, "물 주기 표를 만들어 줘")
@@ -375,6 +378,15 @@ class Unseen(Aiming):
         made = self.aim("새 담당이 적음", message=later, chat=start, who="spruce")  # to them it was never written: seen 0
         self.assertEqual(made["by"], "spruce")
         self.assertNotIn(self.SECRET_WORDS, json.dumps(self.c.show(start), ensure_ascii=False))
+
+    def test_the_words_it_began_from_go_no_further_than_the_assistant_they_were_said_to(self):
+        said = self.said("H-1", "온실 얘기를 따로 하자")
+        start = self.c.open("elm", "온실", message=said)["id"]
+        asked = self.said(start, "견적을 알아봐 줘")
+        task = self.c.reply("elm", start, [asked], "알아볼게요.", "taking", "온실 견적", "견적을 보여 줌", self.at(2))["task"]["id"]
+        self.c.act(task, 1, "move", to="spruce")
+        self.assertEqual(self.c.show(start)["chat"]["who"], "spruce")
+        self.unchanged(NOT_THE_USERS, self.aim, "온실 짓기", message=said, chat=start, who="spruce")
 
 
 class Nothing(Aiming):

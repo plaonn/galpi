@@ -66,24 +66,24 @@ class Purposes:
         if c["base"]:
             raise Refused(NOT_BASE)
         had = self._purpose(db, c)
+        ground = None if actor == USER else self._users_words(db, c, message)  # whatever is asked, it rests on the user's words
         if text == (had["text"] if had else ""):
             return False
         if seen != (had["seen"] if had else 0):
             raise Refused(STALE_SCREEN if actor == USER else STALE)
-        if actor != USER:
-            self._users_words(db, c, message, had)
+        if ground and had and had["by"] == USER and not (ground["chat"] == c["id"] and ground["id"] > had["through"]):
+            raise Refused(USERS_OWN)
         self.s._log(db, now, actor, f"H-{c['id']}", ACTION, v=1, who=c["who"], text=text, message=message, through=message_boundary(db))
         return True
 
-    def _users_words(self, db, c, message, had):
-        """An assistant writes only on words the user said in the branch, or the ones it first started from; over the user's own, only on later ones in it."""
+    def _users_words(self, db, c, message):
+        """An assistant writes only on words the user said in the branch, or the ones it first started from. Over the user's own, only on later ones in it."""
         m = db.execute("SELECT * FROM messages WHERE id=?", (message,)).fetchone()
         first = self._origin(db, c)
         began = bool(m and first) and first["id"] == m["id"] and first["who"] == c["who"]
         if not m or m["sender"] != USER or self._written(db, m) or not (m["chat"] == c["id"] or began):
             raise Refused(NOT_THE_USERS)
-        if had and had["by"] == USER and not (m["chat"] == c["id"] and m["id"] > had["through"]):
-            raise Refused(USERS_OWN)
+        return m
 
     def set_purpose(self, ref, text, seen):
         """The user's screen. seen: the version it was written over."""
