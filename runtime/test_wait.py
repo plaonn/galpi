@@ -1,4 +1,6 @@
-"""A screen hears that something was written and then asks as it always has. Everything here is made up."""
+"""A screen hears that something was written and then asks as it always has. Everything here is made up.
+
+N1 to N13 in the names are the scenarios agreed for this; what has no number guards something beside them."""
 
 import asyncio
 from contextlib import closing
@@ -6,6 +8,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import random
 import signal
 import socket
 import subprocess
@@ -97,7 +100,7 @@ class Waiting(CardCase):
         with closing(self.s._connect()) as db:
             return [tuple(r) for r in db.execute("SELECT id, read FROM chats ORDER BY id")], [tuple(r) for r in db.execute("SELECT * FROM reads")]
 
-    def test_n1_a_question_is_held_until_something_is_written_and_tells_only_the_version(self):
+    def test_n9_a_question_is_held_until_something_is_written_and_tells_only_the_version(self):
         for name, write in (("directly, as the assistant's tools do", lambda: self.c.say(self.h, "하나")),
                             ("from a screen", lambda: self.post(f"/api/say/{self.h}", {"text": "둘"}))):
             with self.subTest(name):
@@ -115,7 +118,7 @@ class Waiting(CardCase):
         self.assertEqual(Question(self.url, current, self.cookie).read(self).json(), {"v": current})  # and after its time, unchanged
         self.assertEqual((self.state_of_records(), self.s.changes.version()), (marks, current))  # nothing is read or received by waiting
 
-    def test_n2_reading_writes_nothing_and_every_answer_of_records_carries_its_mark(self):
+    def test_reading_writes_nothing_and_every_answer_of_records_carries_its_mark(self):
         self.c.say(self.h, "해 줘")
         task = self.s.create_task("elm", "일", "목적", "끝", "elm", next_check=datetime.fromtimestamp(self.now + 3600, timezone.utc))["task"]["id"]
         self.c.state()
@@ -140,20 +143,25 @@ class Waiting(CardCase):
         self.assertNotIn("x-moved", again.headers)
         self.assertEqual(self.s.changes.version(), seen.headers["x-moved"].split(">")[1])
 
-    def test_n2_what_is_written_while_an_answer_is_made_is_asked_for_again_and_not_taken_for_seen(self):
+    def test_n8_what_is_committed_between_the_mark_and_the_answer_is_asked_for_again(self):
         made = self.c.state
+        for name in ("before the records are read", "after they are read"):
+            with self.subTest(name):
+                def overtaken():
+                    if name.startswith("before"):
+                        self.c.say(self.h, name)
+                        return made()
+                    out = made()
+                    self.c.say(self.h, name)
+                    return out
 
-        def overtaken():
-            out = made()
-            self.c.say(self.h, "읽는 사이에 온 말")
-            return out
+                with mock.patch.object(self.c, "state", overtaken):
+                    mark = self.get("/api/state").headers["x-mark"]
+                self.assertNotEqual(mark, self.s.changes.version())  # the mark is from before the write
+                self.assertNotEqual(Question(self.url, mark, self.cookie).read(self).json()["v"], mark)  # so it is told at once
+                self.assertEqual(self.c.show(self.h)["messages"][-1]["text"], name)
 
-        with mock.patch.object(self.c, "state", overtaken):
-            mark = self.get("/api/state").headers["x-mark"]
-        answer = Question(self.url, mark, self.cookie).read(self)  # at once
-        self.assertNotEqual(answer.json()["v"], mark)
-
-    def test_n3_no_session_no_news_and_the_session_is_checked_again_at_the_answer(self):
+    def test_n6_no_session_no_news_and_the_session_is_checked_again_at_the_answer(self):
         self.assertEqual(httpx.get(self.url + "/api/wait").status_code, 401)
         for name, end in (("it ran out while waiting", lambda: setattr(self, "ahead", 31 * 86400)),
                           ("the password was changed while waiting", lambda: write_private(self.password, hash_password("other made-up words")))):
@@ -165,7 +173,7 @@ class Waiting(CardCase):
                 answer = q.read(self)
                 self.assertEqual((answer.status_code, list(answer.json())), (401, ["message"]))
 
-    def test_n4_a_question_hung_up_on_is_let_go_and_only_so_many_wait(self):
+    def test_a_question_hung_up_on_is_let_go_and_only_so_many_wait(self):
         self.s.changes.limit = 2
         first = self.held(count=1)
         raw = socket.create_connection(("127.0.0.1", int(self.url.rsplit(":", 1)[1])))
@@ -183,7 +191,7 @@ class Waiting(CardCase):
         self.assertEqual({q.read(self).status_code for q in (first, second)}, {200})
         self.assertEqual(len(self.s.changes.waiting), 0)
 
-    def test_n5_no_write_falls_between_comparing_and_waiting_in_two_hundred(self):
+    def test_n12_no_write_falls_between_comparing_and_waiting_in_two_hundred(self):
         last, stop = f"{self.s.changes.start}.{self.s.changes.count + 200}", time.monotonic() + 20
 
         def follow(out):
@@ -209,7 +217,7 @@ class Waiting(CardCase):
         self.assertEqual(counts, sorted(counts))
         print(f"\n  200 writes followed by 8 askers in {time.monotonic() - began:.2f} s, {sum(map(len, seen)) - 8} answers", file=sys.stderr)
 
-    def test_n6_a_version_from_before_a_restart_is_answered_at_once(self):
+    def test_n5_a_version_from_before_a_restart_is_answered_at_once(self):
         self.c.say(self.h, "안녕")
         old = self.s.changes.version()
         self.s.changes = self.web.changes = Changes()
@@ -218,62 +226,76 @@ class Waiting(CardCase):
         self.assertEqual(answer.status_code, 200)
         self.assertNotEqual(answer.json()["v"].split(".")[0], old.split(".")[0])
 
-    def test_n7_once_stopping_nobody_is_kept_waiting(self):
+    def test_n5_once_stopping_nobody_is_kept_waiting(self):
         q = self.held()
         self.s.changes.close()
         self.assertEqual(q.read(self).status_code, 503)
         self.assertEqual(Question(self.url, self.s.changes.version(), self.cookie).read(self).status_code, 503)
 
 
+def installed(test):
+    """A data directory as the command line wants it, and a port to serve it on."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    data = Path(folder.name) / "data"
+    data.mkdir(mode=0o700)
+    write_private(data / "tokens", f"elm:{hashlib.sha256(TOKEN.encode()).hexdigest()}\n")
+    write_private(data / "web-password", hash_password(PASSWORD))
+    return data, free_port()
+
+
+def started(test, data, port):
+    """server.py as it is installed, once it answers."""
+    log = open(data.parent / "log", "a+")
+    test.addCleanup(log.close)
+    process = subprocess.Popen([sys.executable, HERE / "server.py", "--data", data, "serve", "--host-name", "127.0.0.1", "--port", str(port)],
+                               stdout=log, stderr=log)
+    test.addCleanup(process.wait)
+    test.addCleanup(process.kill)
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            httpx.get(f"http://127.0.0.1:{port}/login")
+            return process
+        except httpx.TransportError:
+            if process.poll() is not None or time.monotonic() > deadline:
+                log.seek(0)
+                test.fail(log.read())
+            time.sleep(0.05)
+
+
+async def as_elm(url, *calls):
+    """What the assistant does through its tools, one call after another."""
+    async with streamablehttp_client(url + "/mcp", headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+        async with ClientSession(r, w) as session:
+            await session.initialize()
+            return [await session.call_tool(name, given) for name, given in calls]
+
+
+def news(chat, text):
+    return "contact_user", {"about": text, "text": text, "chat": chat, "kind": "notice"}
+
+
 class Process(unittest.TestCase):
     """The server as it is installed: started by its command line, told to stop by a signal."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.data = Path(folder.name) / "data"
-        self.data.mkdir(mode=0o700)
-        write_private(self.data / "tokens", f"elm:{hashlib.sha256(TOKEN.encode()).hexdigest()}\n")
-        write_private(self.data / "web-password", hash_password(PASSWORD))
-        self.port = free_port()
+        data, self.port = installed(self)
         self.url = f"http://127.0.0.1:{self.port}"
-        log = open(Path(folder.name) / "log", "w+")
-        self.addCleanup(log.close)
-        self.process = subprocess.Popen([sys.executable, HERE / "server.py", "--data", self.data, "serve", "--host-name", "127.0.0.1", "--port", str(self.port)],
-                                        stdout=log, stderr=log)
-        self.addCleanup(self.process.wait)
-        self.addCleanup(self.process.kill)
-        deadline = time.monotonic() + 20
-        while True:
-            try:
-                login = httpx.post(self.url + "/login", data={"password": PASSWORD})
-                break
-            except httpx.TransportError:
-                if self.process.poll() is not None or time.monotonic() > deadline:
-                    log.seek(0)
-                    self.fail(log.read())
-                time.sleep(0.05)
+        self.process = started(self, data, self.port)
+        login = httpx.post(self.url + "/login", data={"password": PASSWORD})
         self.cookie = login.headers["set-cookie"].split(";")[0]
         everything = lambda: httpx.get(self.url + "/api/state", headers={"Cookie": self.cookie})
         everything()  # the first one makes the base conversations, after taking its mark
         state = everything()
         self.mark, self.chat = state.headers["x-mark"], state.json()["chats"][0]["id"]
 
-    def test_n1_what_an_assistant_writes_through_its_tools_wakes_the_screen(self):
+    def test_what_an_assistant_writes_through_its_tools_wakes_the_screen(self):
         q = Question(self.url, self.mark, self.cookie)
-
-        async def tell():
-            async with streamablehttp_client(self.url + "/mcp", headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
-                async with ClientSession(r, w) as session:
-                    await session.initialize()
-                    await session.call_tool("inbox", {})  # reading first: it writes nothing
-                    held = q.thread.is_alive()
-                    out = await session.call_tool("contact_user", {"about": "합성 소식", "text": "합성 소식입니다", "chat": self.chat, "kind": "notice"})
-                    return held, out
-
-        held, out = asyncio.run(tell())
+        asyncio.run(as_elm(self.url, ("inbox", {})))  # reading first: it writes nothing
+        self.assertTrue(q.thread.is_alive())
+        out, = asyncio.run(as_elm(self.url, news(self.chat, "합성 소식")))
         self.assertFalse(out.isError, out.content)
-        self.assertTrue(held)
         self.assertNotEqual(q.read(self).json()["v"], self.mark)
 
     def stop(self):
@@ -281,7 +303,7 @@ class Process(unittest.TestCase):
         self.process.send_signal(signal.SIGTERM)
         return began
 
-    def test_n7_told_to_stop_it_lets_waiting_screens_go_and_stops(self):
+    def test_n5_told_to_stop_it_lets_waiting_screens_go_and_stops(self):
         held = [Question(self.url, self.mark, self.cookie) for _ in range(3)]
         time.sleep(0.5)
         self.assertTrue(all(q.thread.is_alive() for q in held))
@@ -292,7 +314,7 @@ class Process(unittest.TestCase):
         self.assertLessEqual(took, 3)
         print(f"\n  SIGTERM with 3 waiting -> stopped in {took:.2f} s", file=sys.stderr)
 
-    def test_n7_an_upload_under_way_is_finished_before_it_stops(self):
+    def test_n5_an_upload_under_way_is_finished_before_it_stops(self):
         q = Question(self.url, self.mark, self.cookie)
         body = b"made up " * 1000
         with socket.create_connection(("127.0.0.1", self.port), timeout=20) as s:
@@ -316,6 +338,26 @@ class Process(unittest.TestCase):
 # the page is told it is hidden, or shown again, as a browser would tell it
 VISIBILITY = """let shownNow = "visible"; Object.defineProperty(Document.prototype, "visibilityState", { get: () => shownNow });
 window.look = (to) => { shownNow = to; document.dispatchEvent(new Event("visibilitychange")); };"""
+# when each message first stood on the screen, by the clock of the computer
+CAME = """() => { window.came = {}; new MutationObserver(() => { for (const b of document.querySelectorAll('.messages li.message .bubble'))
+  if (!(b.textContent in came)) came[b.textContent] = Date.now(); }).observe(document.querySelector('main'), { childList: true, subtree: true }); }"""
+
+
+def failing(tries, status):
+    def answer(route):
+        tries.append(time.monotonic())
+        route.fulfill(status=status, body="no")
+
+    return answer
+
+
+def tell_through(url, *calls):
+    """as_elm from a test that drives a browser, which keeps an event loop of its own running."""
+    out = []
+    thread = threading.Thread(target=lambda: out.extend(asyncio.run(as_elm(url, *calls))))
+    thread.start()
+    thread.join(30)
+    return out
 
 
 @unittest.skipUnless(test_ui.sync_playwright, "playwright is not installed")
@@ -324,9 +366,6 @@ class Screen(test_ui.Page):
         super().setUp()
         self.addCleanup(self.s.changes.close)
         self.c.state()
-        self.asked = []  # when the server was asked for everything
-        made = self.c.state
-        self.c.state = lambda: (self.asked.append(time.monotonic()), made())[1]
 
     def engines(self):
         yield "chrome", self.browser
@@ -338,8 +377,13 @@ class Screen(test_ui.Page):
         """The assistant says something of its own."""
         return self.s._run(lambda db, now: db.execute("INSERT INTO messages(chat,sender,text,at) VALUES(?,'elm',?,?)", (int(chat[2:]), text, now)).lastrowid)
 
-    def open(self, where="#chat/H-1", browser=None, script=None, width=1440, context=None):
-        context = context or (browser or self.browser).new_context(viewport={"width": width, "height": 850})
+    def read_marks(self):
+        """What the user has seen, and how far the assistant has read."""
+        with closing(self.s._connect()) as db:
+            return [tuple(r) for r in db.execute("SELECT id, read FROM chats ORDER BY id")], [tuple(r) for r in db.execute("SELECT * FROM reads")]
+
+    def open(self, where="#chat/H-1", browser=None, script=None, context=None):
+        context = context or (browser or self.browser).new_context(viewport={"width": 1440, "height": 850})
         page = context.new_page()
         page.set_default_timeout(15000)
         errors = []
@@ -348,6 +392,16 @@ class Screen(test_ui.Page):
         page.add_init_script(script or "")
         page.goto(self.url + where)
         return page
+
+    def watch(self, page):
+        """(when, what) of every call the page makes from now on."""
+        calls = []
+        page.on("request", lambda r: calls.append((time.monotonic(), r.url.split("/api/", 1)[1])) if "/api/" in r.url else None)
+        return calls
+
+    @staticmethod
+    def states(calls):
+        return [at for at, what in calls if what == "state"]
 
     def listening(self, page, n=1):
         """The page is heard to hold its question."""
@@ -359,90 +413,232 @@ class Screen(test_ui.Page):
         self.fail(f"not waiting: {len(self.s.changes.waiting)}")
 
     def shown(self, page, text):
-        return page.locator(".messages li.message .bubble", has_text=text)
+        return page.locator(".messages li.message .bubble", has_text=test_ui.re.compile(f"^{test_ui.re.escape(text)}$"))
 
     def box(self, page):
         return page.locator(".composer textarea")
 
-    def test_n8_what_is_written_appears_without_waiting_for_the_next_round(self):
+    def came(self, page, text):
+        self.shown(page, text).wait_for()
+        return page.evaluate("(t) => came[t]", text)
+
+    def test_n1_a_screen_with_nothing_new_asks_once_in_twenty_four_seconds(self):
+        branch = self.below("H-1", "한가한 갈래")
+        self.c.say("H-1", "답을 기다리는 말")  # asked for every 3 s before
+        pages = []
+        for chat in ("H-1", branch):
+            context = self.browser.new_context(viewport={"width": 1440, "height": 850})
+            calls = []
+            context.on("request", lambda r, calls=calls: calls.append(r.url) if r.url.endswith("/api/state") else None)
+            page = self.open(f"#chat/{chat}", context=context)
+            self.box(page).wait_for()
+            pages.append((page, calls))
+        self.assertTrue(pages[0][0].evaluate("waitingHere()"))
+        pages[0][0].wait_for_timeout(24_000)
+        self.assertEqual([len(calls) for _, calls in pages], [1, 1])  # the one that drew it
+
+    def test_n2_a_reply_is_on_the_screen_soon_after_it_is_committed(self):
+        made, extra = self.web.app, [0]
+
+        async def slow(scope, receive, send):
+            async def late(message):
+                if message["type"] == "http.response.start" and scope["path"].startswith("/api/"):
+                    await asyncio.sleep(extra[0])
+                await send(message)
+
+            await made(scope, receive, late)
+
+        self.web.app = slow
+        for name, browser in self.engines():
+            for extra[0] in (0, 0.08):
+                with self.subTest(name, extra=extra[0]):
+                    chat = self.below("H-1", f"{name} {extra[0]}")
+                    for n in range(10):
+                        self.c.say(chat, f"물음 {n}")
+                    asked = [m["id"] for m in self.c.show(chat)["messages"] if m.get("waiting")]
+                    page = self.open(f"#chat/{chat}", browser=browser)
+                    self.box(page).wait_for()
+                    page.evaluate(CAME)
+                    took = []
+                    for n in range(10):
+                        self.listening(page)
+                        page.wait_for_timeout(1100)
+                        began = time.time() * 1000
+                        self.c.reply("elm", chat, [asked[n]], f"답 {n}", "answered")
+                        took.append(self.came(page, f"답 {n}") - began)
+                    median = sorted(took)[5]
+                    print(f"\n  {name}, {extra[0] * 1000:.0f} ms added to each answer: reply -> screen median {median:.0f} ms, worst {max(took):.0f} ms "
+                          f"(target median {200 if not extra[0] else 400} ms)", file=sys.stderr)
+                    self.assertLess(median, 1500)  # asking in rounds of 3 s cannot do this; the target itself is reported, not enforced
+                    page.context.close()
+                    eventually(self, 0, lambda: len(self.s.changes.waiting))
+
+    def test_n3_n10_a_hidden_screen_asks_nothing_and_marks_nothing_until_it_is_looked_at(self):
+        self.c.say("H-1", "비서가 아직 안 읽은 말")
         for name, browser in self.engines():
             with self.subTest(name):
-                page = self.open(browser=browser)
+                page = self.open(browser=browser, script=VISIBILITY)
                 self.box(page).wait_for()
                 self.listening(page)
-                took = []
-                for n in range(3):
-                    began = time.monotonic()
-                    self.tell(f"소식 {name} {n}")
-                    self.shown(page, f"소식 {name} {n}").wait_for(timeout=8000)
-                    took.append(time.monotonic() - began)
-                    self.listening(page)
-                    page.wait_for_timeout(1100)
-                self.assertLess(max(took), 5)  # the round it would otherwise wait for is 10 s
-                print(f"\n  {name}: written -> on the screen {', '.join(f'{t * 1000:.0f}' for t in took)} ms", file=sys.stderr)
+                page.evaluate("look('hidden')")
+                eventually(self, 0, lambda: len(self.s.changes.waiting))
+                calls, marks = self.watch(page), self.read_marks()
+                self.tell(f"안 볼 때 온 말 {name}")
+                page.wait_for_timeout(3000)
+                self.assertEqual((calls, len(self.s.changes.waiting), self.shown(page, f"안 볼 때 온 말 {name}").count(), self.read_marks()), ([], 0, 0, marks))
+                page.evaluate(CAME)
+                began = time.time() * 1000
+                page.evaluate("look('visible')")
+                print(f"\n  {name}: looked at again -> on the screen {self.came(page, f'안 볼 때 온 말 {name}') - began:.0f} ms", file=sys.stderr)
+                self.until(False, lambda: self.read_marks()[0] == marks[0])  # seen now, by the user
+                self.assertEqual(self.read_marks()[1], marks[1])  # and no screen reads for the assistant
+                self.listening(page)
                 page.context.close()
                 eventually(self, 0, lambda: len(self.s.changes.waiting))
 
-    def test_n9_a_quiet_screen_asks_for_nothing_while_it_holds_its_question(self):
+    def test_n4_what_is_sent_in_one_tab_is_seen_in_the_other(self):
+        first = self.open()
+        self.box(first).wait_for()
+        second = self.open(context=first.context)
+        self.box(second).wait_for()
+        second.evaluate(CAME)
+        took = []
+        for n in range(5):
+            self.listening(second, 2)
+            second.wait_for_timeout(1100)
+            self.box(first).fill(f"이쪽에서 보낸 말 {n}")
+            began = time.time() * 1000
+            first.locator(".composer [type=submit]").click()
+            took.append(self.came(second, f"이쪽에서 보낸 말 {n}") - began)
+        print(f"\n  sent in one tab -> seen in the other: median {sorted(took)[2]:.0f} ms, worst {max(took):.0f} ms (target 1000 ms)", file=sys.stderr)
+        self.assertLess(sorted(took)[2], 1500)
+
+    def test_n5_after_the_server_is_stopped_and_started_the_screen_recovers(self):
+        data, port = installed(self)
+        url, server = f"http://127.0.0.1:{port}", started(self, data, port)
+        context = self.browser.new_context(viewport={"width": 1440, "height": 850})
+        page = context.new_page()
+        page.set_default_timeout(30_000)
+        page.goto(url + "/login")
+        page.locator("input[name=password]").fill(PASSWORD)
+        page.locator("input[name=password]").press("Enter")
+        page.locator("#tab-chats, #nav-now").first.wait_for(state="attached")
+        page.goto(url + "/#chat/H-1")
+        self.box(page).wait_for()
+        page.evaluate(CAME)
+        stops, recoveries = [], []
+        for n in range(3):
+            tell_through(url, news("H-1", f"끄기 전 {n}"))  # a question that was held has been answered: hearing again
+            self.shown(page, f"끄기 전 {n}").wait_for()
+            for _ in range(600):
+                if page.evaluate("hearing && asking === 0"):
+                    break
+                page.wait_for_timeout(100)
+            self.assertTrue(page.evaluate("hearing"))
+            page.wait_for_timeout(1500)
+            began = time.monotonic()
+            server.send_signal(signal.SIGTERM)
+            server.wait(10)
+            stops.append(time.monotonic() - began)
+            server = started(self, data, port)
+            up = time.time() * 1000
+            tell_through(url, news("H-1", f"다시 켠 뒤 {n}"))
+            recoveries.append((self.came(page, f"다시 켠 뒤 {n}") - up) / 1000)
+        print(f"\n  stopped in {', '.join(f'{t:.2f}' for t in stops)} s; started -> on the screen again {', '.join(f'{t:.1f}' for t in recoveries)} s (target 5 s)", file=sys.stderr)
+        self.assertLessEqual(max(stops), 3)
+        self.assertLess(max(recoveries), 15)  # the target is reported: the wait before trying again is drawn by lot
+
+    def test_n6_when_the_session_ends_while_waiting_the_login_is_shown(self):
         page = self.open()
         self.box(page).wait_for()
         self.listening(page)
-        before = len(self.asked)
-        page.wait_for_timeout(12_000)
-        self.assertEqual((len(self.asked) - before, len(self.s.changes.waiting)), (0, 1))
+        self.web._logged_in = lambda request: False
+        self.tell("로그인이 끝난 뒤의 말")  # nothing else asks for half a minute: it is the wait that is told so
+        page.wait_for_url(test_ui.re.compile(r"/login$"), timeout=3000)
+        page.locator("input[name=password]").wait_for()
 
-    def burst(self, page, most, each):
-        self.listening(page)
-        before, began = len(self.asked), time.monotonic()
-        for n in range(200):
-            self.tell(f"많은 말 {n:03}")
-            page.wait_for_timeout(25)
-        self.shown(page, "많은 말 199").wait_for(timeout=25_000)
-        took, times = time.monotonic() - began, self.asked[before:]
-        self.assertLessEqual(len(times), most + int(took / each) + 1)
-        gaps = [b - a for a, b in zip(times, times[1:])]
-        self.assertGreaterEqual(min(gaps, default=1), 0.8)
-        self.assertEqual(self.shown(page, "많은 말").count(), 200)
-        print(f"\n  200 writes over {took:.1f} s -> everything asked for {len(times)} times (most {most} at once, then 1 in {each} s)", file=sys.stderr)
-
-    def test_n10_a_busy_assistant_is_followed_in_few_askings(self):
-        self.tell("처음")
-        page = self.open()
-        self.box(page).wait_for()
-        self.burst(page, 3, 10)
-
-    def test_n10_while_an_answer_is_awaited_it_is_followed_more_closely(self):
+    def test_n7_four_writes_a_second_for_two_minutes(self):
+        quiet, busy = self.below("H-1", "한가한 갈래"), self.below("H-1", "바쁜 갈래")
         self.c.say("H-1", "답해 줘")
-        page = self.open()
-        self.box(page).wait_for()
-        self.assertTrue(page.evaluate("waitingHere()"))
-        self.burst(page, 10, 3)
+        screens = []
+        for chat, n in (("H-1", 1), (quiet, 2)):
+            page = self.open(f"#chat/{chat}")
+            self.box(page).wait_for()
+            self.listening(page, n)
+            screens.append((page, self.watch(page)))
+        self.assertTrue(screens[0][0].evaluate("waitingHere()"))
+        start = time.monotonic()
+        for n in range(480):
+            self.tell(f"흐름 {n}", busy)
+            screens[0][0].wait_for_timeout(max(0, (start + (n + 1) * 0.25 - time.monotonic()) * 1000))
+        for chat, (page, _) in zip(("H-1", quiet), screens):
+            self.tell("마지막 말", chat)
+            self.shown(page, "마지막 말").wait_for(timeout=15_000)
+        for name, fast, each, (_, calls) in (("waiting for a reply", 10, 3, screens[0]), ("nothing awaited", 3, 10, screens[1])):
+            times = [t - start for t in self.states(calls)]
+            minutes = [sum(1 for t in times if a <= t < a + 60) for a in (0, 60)]
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            print(f"\n  4 writes/s for 2 min, {name}: everything asked for {minutes[0]} and {minutes[1]} times a minute", file=sys.stderr)
+            self.assertTrue(all(0.8 <= g < each for g in gaps[:fast - 1]), gaps[:fast])  # so many at once, a second apart
+            self.assertGreaterEqual(min(gaps[fast - 1:]), each - 0.5)  # after those at once, no more often than this
+            self.assertLessEqual(sum(minutes) / 2, 25)
+            self.assertLessEqual(minutes[1], 25)
+            self.assertLessEqual(minutes[0], fast + 60 // each)  # waiting: 10 at once and then 20 a minute is more than 25 in the first
 
-    def test_n11_when_the_question_does_not_get_through_the_screen_asks_as_before(self):
-        for status in (404, 502):
+    def test_n11_when_only_the_wait_fails_the_screen_asks_as_before(self):
+        for status, awaited, each, watched in ((404, False, 10, 23), (502, True, 3, 11)):
             with self.subTest(status):
+                if awaited:
+                    self.c.say("H-1", "답해 줘")
                 context = self.browser.new_context()
                 tries = []
-                context.route("**/api/wait*", lambda r: (tries.append(time.monotonic()), r.fulfill(status=status, body="no")))
+                context.route("**/api/wait*", failing(tries, status))
                 page = self.open(context=context)
                 self.box(page).wait_for()
+                calls = self.watch(page)
                 page.wait_for_timeout(500)
-                began = time.monotonic()
                 self.tell(f"묻지 못해도 {status}")
-                self.shown(page, f"묻지 못해도 {status}").wait_for(timeout=13_000)
-                took = time.monotonic() - began
-                self.assertFalse(page.evaluate("hearing"))
+                page.wait_for_timeout(watched * 1000)
+                times = self.states(calls)
+                gaps = [b - a for a, b in zip(times, times[1:])]
+                self.assertEqual((self.shown(page, f"묻지 못해도 {status}").count(), page.evaluate("hearing")), (1, False))
+                self.assertTrue(len(gaps) and all(each - 0.6 <= g <= each + 1.5 for g in gaps), gaps)
                 self.assertLessEqual(len(tries), 6)  # spaced further and further apart
                 context.unroute("**/api/wait*")
+                began = time.monotonic()
                 for _ in range(700):
                     if page.evaluate("hearing"):
                         break
                     page.wait_for_timeout(100)
                 self.assertTrue(page.evaluate("hearing"))
-                print(f"\n  {status}: shown after {took:.1f} s, {len(tries)} tries meanwhile, heard again after {time.monotonic() - began - took:.1f} s", file=sys.stderr)
+                print(f"\n  {status}: asked every {', '.join(f'{g:.1f}' for g in gaps)} s, {len(tries)} tries; waiting again {time.monotonic() - began:.0f} s after the way is back", file=sys.stderr)
                 context.close()
 
-    def test_n11_a_server_that_gives_no_mark_is_never_waited_on(self):
+    def test_n12_two_hundred_uneven_writes_arrive_whole_and_in_order(self):
+        other, dice = self.below("H-1", "다른 갈래"), random.Random(12)
+        self.tell("처음")
+        page = self.open()
+        self.box(page).wait_for()
+        self.listening(page)
+        here = []
+        for n in range(200):
+            chat = dice.choice(("H-1", other))
+            self.tell(f"갱신 {n:03}", chat)
+            if chat == "H-1":
+                here.append(f"갱신 {n:03}")
+            page.wait_for_timeout(dice.choice((0, 0, 5, 20, 80)))
+        self.shown(page, here[-1]).wait_for(timeout=25_000)
+        unread = next(c["unread"] for c in self.c.state()["chats"] if c["id"] == other)
+        for _ in range(250):  # the other conversation's count in the list comes to what the records say
+            if page.evaluate("(id) => chat(id).unread", other) == unread:
+                break
+            page.wait_for_timeout(100)
+        self.assertEqual(page.evaluate("(id) => chat(id).unread", other), unread)
+        self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=new] .badge').inner_text(), f"새 글 {min(unread, 99)}")
+        texts = page.locator(".messages li.message .bubble").all_inner_texts()
+        self.assertEqual([t for t in texts if t.startswith("갱신")], here)
+
+    def test_a_server_that_gives_no_mark_is_never_waited_on(self):
         context = self.browser.new_context()
         waits = []
 
@@ -459,64 +655,16 @@ class Screen(test_ui.Page):
         self.shown(page, "옛 서버의 말").wait_for(timeout=13_000)
         self.assertEqual(waits, [])
         context.close()
-
-    def test_n12_a_hidden_screen_holds_nothing_and_catches_up_when_it_is_looked_at(self):
-        for name, browser in self.engines():
-            with self.subTest(name):
-                page = self.open(browser=browser, script=VISIBILITY)
-                self.box(page).wait_for()
-                self.listening(page)
-                page.evaluate("look('hidden')")
-                eventually(self, 0, lambda: len(self.s.changes.waiting))
-                before = len(self.asked)
-                self.tell(f"안 볼 때 온 말 {name}")
-                page.wait_for_timeout(1500)
-                self.assertEqual((len(self.asked) - before, len(self.s.changes.waiting), self.shown(page, f"안 볼 때 온 말 {name}").count()), (0, 0, 0))
-                page.evaluate("look('visible')")
-                self.shown(page, f"안 볼 때 온 말 {name}").wait_for(timeout=3000)
-                self.listening(page)
-                self.assertTrue(page.evaluate("hearing"))
-                page.context.close()
-                eventually(self, 0, lambda: len(self.s.changes.waiting))
-
-    def test_n12_two_tabs_both_hear(self):
-        first = self.open()
-        self.box(first).wait_for()
-        second = self.open(context=first.context)
-        self.box(second).wait_for()
-        self.listening(second, 2)
-        self.tell("두 창에 온 말")
-        for page in (first, second):
-            self.shown(page, "두 창에 온 말").wait_for(timeout=5000)
-
-    def test_n6_a_screen_goes_on_hearing_after_the_server_started_again(self):
-        page = self.open()
-        self.box(page).wait_for()
-        self.listening(page)
-        old, self.s.changes = self.s.changes, Changes()
-        self.web.changes = self.s.changes
-        self.addCleanup(self.s.changes.close)
-        old.close()
-        self.tell("다시 켠 뒤의 말")
-        self.shown(page, "다시 켠 뒤의 말").wait_for(timeout=15_000)
-        for _ in range(900):
-            if page.evaluate("hearing"):
-                break
-            page.wait_for_timeout(50)
-        self.assertTrue(page.evaluate("hearing && shownAt.startsWith(latest.split('.')[0])"))
-        self.assertTrue(page.evaluate("shownAt").startswith(self.s.changes.start))
-
-    def test_n10_what_is_being_written_stays_while_news_is_drawn(self):
+    def test_what_is_being_written_stays_while_news_is_drawn(self):
         page = self.open()
         self.box(page).wait_for()
         self.listening(page)
         page.evaluate("""() => { const b = document.querySelector('.composer textarea'); window.mine = b; b.focus();
           b.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
           b.value = '쓰던 말 하'; b.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText' })); }""")
-        before = len(self.asked)
+        calls = self.watch(page)
         self.tell("쓰는 사이에 온 말")
-        eventually_in = lambda: (page.wait_for_timeout(50), len(self.asked) > before)[1]
-        self.until(True, eventually_in)
+        self.until(True, lambda: (page.wait_for_timeout(50), bool(self.states(calls)))[1])
         page.wait_for_timeout(500)
         same = "[window.mine === document.querySelector('.composer textarea'), document.activeElement === window.mine, window.mine.value]"
         self.assertEqual(page.evaluate(same), [True, True, "쓰던 말 하"])

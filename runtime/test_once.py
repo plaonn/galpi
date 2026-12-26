@@ -532,7 +532,7 @@ class OnceScreen(test_ui.Page):
         page = self.open(width=1440)
         self.write(page, "첫마디")
         self.shown(page, "첫마디").wait_for()
-        page.wait_for_load_state("networkidle")
+        self.settled(page)
         slow = self.held(page, self.CHAT)
         self.write(page, "둘째")
         self.shown(page, "둘째").wait_for()

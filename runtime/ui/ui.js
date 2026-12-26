@@ -2557,7 +2557,7 @@ const waitingHere = () => route().screen === "chat" && shown === route().key && 
 // always. While that works everything is still asked for every QUIET: time passes, and others write beside the server. While it does not, every EVERY or SOON.
 const QUIET = 30_000, HELD = 35_000, GAP = 1_000; // HELD: longer than the server holds a question
 const PACES = { soon: { most: 10, each: SOON }, calm: { most: 3, each: EVERY } }; // asked at once so many times, and then once in `each`
-const spent = { soon: { left: 0, at: 0 }, calm: { left: 0, at: 0 } };
+const spent = { soon: { left: PACES.soon.most }, calm: { left: PACES.calm.most } }; // of those at once: how many are left
 let shownAt = "", latest = ""; // versions, "start.count": what the screen was read at, and the newest the server has told of
 let hearing = false, question = null, misses = 0, listenAt = 0, heardAt = 0; // question: the one under way; heardAt: when the screen last asked for being told
 let through = false; // the last one was answered, so the next one may be left to be held
@@ -2571,13 +2571,13 @@ function keepShownAt(next, detail) {
   if (shownAt && (startOf(latest) !== startOf(shownAt) || countOf(shownAt) > countOf(latest))) latest = shownAt;
 }
 
-/** May the screen ask now because it was told? Some go at once and then they are spaced out, so that a busy assistant does not keep it asking. */
+/** May the screen ask now because it was told? Some go at once and then they are spaced out, so that a busy assistant does not keep it asking.
+ * Only quiet gives them back: one for every `each` it did not ask, counted from the last time it did. */
 function allowed() {
   const kind = waitingHere() ? "soon" : "calm", { most, each } = PACES[kind], p = spent[kind], now = Date.now();
-  p.left = Math.min(most, p.left + (now - p.at) / each);
-  p.at = now;
-  if (p.left < 1 || now - heardAt < GAP) return false;
-  p.left -= 1;
+  const left = Math.min(most, p.left + Math.floor((now - heardAt) / each));
+  if (left < 1 || now - heardAt < GAP) return false;
+  p.left = left - 1;
   heardAt = now;
   return true;
 }
@@ -2586,7 +2586,8 @@ function allowed() {
 function heed() {
   if (!shownAt || latest === shownAt || document.visibilityState !== "visible") return;
   if (asking || (underway && Date.now() - wroteAt < SOON)) return;
-  if (allowed()) newest = ask(false, true);
+  // a server started anew: the screen catches up at once, which is not the news that is spaced out
+  if ((startOf(latest) !== startOf(shownAt) && Date.now() - heardAt >= GAP) || allowed()) { heardAt = Date.now(); newest = ask(false, true); }
 }
 
 /** One question is kept open while the screen is looked at. */
