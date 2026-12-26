@@ -373,9 +373,9 @@ class Live(unittest.TestCase):
         chat = self.ok("elm", "open_chat", title="걸음 시험")["id"]
         tools = {t.name: t.inputSchema for t in self.call("elm")}
         self.assertEqual(sorted(tools["change_steps"]["required"]), ["changes", "chat", "reason", "version"])
-        self.assertEqual(sorted(tools["change_steps"]["$defs"]["StepChange"]["properties"]), ["after", "do", "evidence", "status", "step", "task", "text"])
+        self.assertEqual(sorted(tools["change_steps"]["$defs"]["StepChange"]["properties"]), ["after", "do", "evidence", "sequence", "status", "step", "task", "text"])
         self.assertEqual(self.ok("elm", "read_steps", chat=chat), {"chat": chat, "version": 0, "exists": False})
-        add = {"chat": chat, "version": 0, "reason": "계획", "changes": [{"do": "add", "text": "첫 걸음"}, {"do": "add", "text": "둘째 걸음", "status": "doing", "evidence": "시작함"}]}
+        add = {"chat": chat, "version": 0, "reason": "계획", "changes": [{"do": "add", "text": "첫 걸음"}, {"do": "add", "text": "둘째 걸음", "sequence": 1, "status": "doing", "evidence": "시작함"}]}
         self.assertEqual(self.ok("elm", "change_steps", **add)["version"], 1)
         self.assertFalse(self.ok("elm", "change_steps", **add)["changed"])
         for bad in (add | {"version": "1"}, add | {"changes": [{"do": "add", "text": "x", "extra": 1}]}, add | {"changes": []}):
@@ -726,12 +726,28 @@ class Live(unittest.TestCase):
         a, theirs = (send("chats", who=w, text="말", title="모을 곳").json()["id"] for w in ("elm", "lark"))
         task = send("give", who="elm", text="옮겨 볼 일").json()["task"]
         got = self.ok("elm", "get_record", ref=task)
+        self.assertNotIn("home_step", got)
         way = {"task": task, "to": a, "chat": got["chat"], "turn": got["turn"], "chat_move": got["chat_move"]}
         for who, more in (("lark", {}), ("lark", {"to": theirs}), ("elm", {"to": theirs}), ("elm", {"to": home["lark"]}), ("elm", {"turn": 2}), ("elm", {"chat": a}), ("elm", {"chat_move": 9}), ("elm", {"task": "T-999"})):
             self.assertTrue(self.call(who, ("move_task", way | more))[0].isError, (who, more))
         moved = self.ok("elm", "move_task", **way)
         self.assertEqual((moved["changed"], moved["chat"], moved["turn"], self.ok("elm", "move_task", **way)["changed"]), (True, a, 1, False))
         self.assertEqual([t["id"] for t in self.ok("elm", "read_chat", chat=a)["tasks"]], [task])
+        listed = self.ok("elm", "read_steps", chat=a)
+        self.assertEqual([s["owned_tasks"] for s in listed["steps"]], [[task]])
+        step = listed["steps"][0]["step"]
+        self.assertEqual(self.ok("elm", "get_record", ref=task)["home_step"], step)
+        self.assertNotIn("home_step", self.ok("lark", "get_record", ref=task))
+        edited = self.ok("elm", "change_steps", chat=a, version=listed["version"], reason="진행 정리",
+                         changes=[dict(do="add", text="생략", sequence=1, status="dropped"), dict(do="add", text="검토", sequence=2)])
+        self.assertEqual(edited["steps"][1]["status"], "dropped")
+        for headers, status in (({}, "stopped"), ({"X-Step-Homes": "1"}, "dropped")):
+            detail = client.get("/api/chats/" + a, headers=headers).json()
+            self.assertEqual(detail["steps"]["steps"][1]["status"], status)
+            self.assertEqual(detail["own"], [task])
+        owned = self.ok("elm", "change_steps", chat=a, version=edited["version"], reason="검토 단계로",
+                        changes=[dict(do="own", step=edited["steps"][-1]["step"], task=task)])
+        self.assertEqual([s["owned_tasks"] for s in owned["steps"]], [[], [task]])
         page = client.get("/api/tasks/" + task).json()
         self.assertEqual((page["chat"], page["origin"]["chat"], page["history"][-1]["action"], page["history"][-1]["actor"]), (a, home["elm"], "대화 옮김", "elm"))
         self.assertEqual(client.get("/" + task).status_code, 200)  # the older page draws it too
@@ -742,6 +758,8 @@ class Live(unittest.TestCase):
         self.assertEqual(client.post("/api/place/" + task, json=back, headers={"Origin": "https://evil.example"}).status_code, 403)
         self.assertEqual(send("place/" + task, **back).json()["chat"], home["elm"])
         self.assertTrue(self.call("elm", ("move_task", way))[0].isError)  # the user took it back
+        self.assertNotIn("home_step", self.ok("elm", "get_record", ref=task))
+        self.assertFalse(any(s["owned_tasks"] for s in self.ok("elm", "read_steps", chat=a)["steps"]))
 
     def test_what_kind_of_work_it_is_is_said_over_the_wire(self):
         client = self.browser()

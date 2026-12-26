@@ -83,7 +83,7 @@ class Sidebar(SidebarBase):
                 row(name).get_by_role("img", name="진행 중인 작업 1개").wait_for()
                 self.assertEqual(page.evaluate(BOXES), before)
                 self.s.done("elm", task, 1, "completed", "요약")
-                self.c.change_steps("elm", chat, 0, "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
+                self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
                 row(name).get_by_role("img", name="남은 걸음 2").wait_for()
                 self.assertEqual(row(name).locator(".marks .badge").count(), 3)  # the user's turn, something to read and steps at once
@@ -304,6 +304,33 @@ class RowMenu(SidebarBase):
         dialog.wait_for(state="hidden")
         self.until(True, lambda: more.evaluate("(e) => e === document.activeElement"))  # back where it was asked from
         self.assertEqual((self.archived(ids["여행"]), errors), (False, []))
+
+    def test_beside_tasks_under_their_steps_the_list_still_asks_and_leads_to_them(self):
+        branch = self.grow("여행")["여행"]
+        task = self.work(branch, "기차표 예약")
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "이름", [{"do": "edit", "step": out["steps"][0]["step"], "text": "교통편 결정"}])
+        for width in (320, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                if width < 500:
+                    row("여행").locator(".row-more").tap()
+                else:
+                    row("여행").hover()
+                    row("여행").locator(".row-more").click()
+                self.assertEqual(page.locator(".row-menu [role=menuitem]").all_inner_texts(), self.ITEMS)
+                page.get_by_role("menuitem", name="보관하기").click()
+                page.locator("dialog").get_by_text("끝나지 않은 작업 1").wait_for()  # still asked first
+                page.keyboard.press("Escape")
+                self.assertFalse(self.archived(branch))
+                row("여행").locator(".chat-row").click()
+                if width < 500:
+                    page.locator("#strip", has_text="걸음").click()
+                step = page.locator(".progress-steps > li", has_text="교통편 결정")
+                step.locator(f"#own-{task} summary").click()
+                step.get_by_role("link", name="작업 보기").wait_for()
+                self.assertEqual(errors, [])
+                page.context.close()
 
 
 class ForcedColors(SidebarBase):
