@@ -1477,7 +1477,7 @@ function orderButtons(c) {
 /** Over a conversation that was put away, which can only be looked at. */
 function awayMenu(c) {
   dialog.className = "";
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c), leadButtons(c), button("닫기", () => dialog.close())));
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c), current?.chat?.id === c.id && current.purpose && purposeButton(c), leadButtons(c), button("닫기", () => dialog.close())));
   dialog.showModal();
 }
 /** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
@@ -2247,10 +2247,10 @@ function chatScreen(data, route) {
         writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, pasteFiles: c.id, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
-  const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
+  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     !grouped(data) && stepsBox(data),
@@ -2808,9 +2808,65 @@ function branchDialog(who, m) {
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
-  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
+  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), purposeButton(c), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
     movable(c) && button("다른 대화 아래로 옮기기", () => graftDialog(c)), movable(c) && c.back && button("옮기기 전 자리로 되돌리기", () => { dialog.close(); moveBack(c.id, c.move); }), movesFold(c, current?.chat?.id === c.id && current.moves)],
     () => api(`chats/${c.id}`, { title: title.value }));
+}
+/* The purpose of a branch: one line on what it is for, to be read and nothing else. It comes only with the conversation itself, never with the lists. */
+const purposeDrafts = new Map(); // chat -> what was typed and not saved, with the version and words it was typed over
+const PURPOSE = "지향점";
+/** Only from the conversation on the screen: what was not received is never written over. */
+function purposeButton(c) {
+  if (current?.chat?.id !== c.id) return null;
+  const now = current.purpose;
+  return h("button", { class: "lead purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, c.archived ? PURPOSE : `${PURPOSE} (선택)`),
+    h("small", {}, now?.text || (now?.past.length ? "지금은 비어 있어요. 지난 것을 볼 수 있어요." : "이 갈래가 무엇을 향하는지 한 줄로 적어 둘 수 있어요.")));
+}
+function purposeDialog(c) {
+  if (current?.chat?.id !== c.id) return;
+  const none = { text: "", seen: 0, past: [] }, had = current.purpose || none, draft = purposeDrafts.get(c.id);
+  let over = had; // the one a save replaces: a later one is shown before it can be replaced
+  const tag = (who) => (who === "user" ? "내가" : josa(who, "이", "가"));
+  const source = (one) => one.source && h("button", { class: "link", type: "button", onclick: () => leadTo(one.source) }, "근거 말 보기 ›");
+  const notice = h("p", { class: "purpose-changed", role: "alert", hidden: true });
+  const tell = (now) => {
+    over = now;
+    notice.textContent = now.text ? `그 사이 ${tag(now.by)} 바꿨어요: “${now.text}” 다시 저장하면 쓴 글로 바꿔요.` : "그 사이 지워졌어요. 다시 저장하면 쓴 글로 적어요.";
+    notice.hidden = false;
+    if (by) by.hidden = now.seen !== had.seen; // who wrote the one shown before says nothing of the newer one
+  };
+  const by = had.text && h("div", { class: "purpose-by" }, h("p", { class: "dim" }, `${tag(had.by)} 적었어요 · ${moment(had.at)}`), source(had));
+  const past = had.past.length > 0 && fold(`purpose-past/${c.id}`, `지난 ${PURPOSE} ${had.past.length}${had.more ? "개 이상" : ""}`, h("ul", { class: "purpose-past" },
+    had.past.map((one) => h("li", {}, h("small", {}, `${one.by === "user" ? "나" : one.by} · ${moment(one.at)}`), h("p", { class: one.text ? "" : "dim" }, one.text || "지웠어요"), source(one)))),
+    had.more && h("p", { class: "dim" }, "더 오래된 것은 여기에 보이지 않아요."));
+  if (c.archived) { // what was put away is only looked at
+    dialog.className = "";
+    dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, PURPOSE), h("p", { class: "purpose-text" }, had.text || "비어 있어요."), by, past, button("닫기", () => dialog.close())));
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
+  const box = h("textarea", { rows: 3, maxLength: 200, "data-focus": true, "aria-describedby": "purpose-note", placeholder: "예: 봄까지 베란다에서 먹을 채소 키우기",
+    oninput: () => (box.value === over.text ? purposeDrafts.delete(c.id) : purposeDrafts.set(c.id, { text: box.value, over })) });
+  box.value = draft ? draft.text : had.text;
+  if (draft && draft.over.seen !== had.seen) tell(had);
+  openDialog(`${PURPOSE} (선택)`, "저장", [field(PURPOSE, box), notice, h("p", { class: "dim", id: "purpose-note" }, "갈래를 열면 이름 아래에 보여요. 참고하는 글일 뿐, 맡긴 일이나 허락, 완료 기준이 되지 않아요. 비우고 저장하면 지워져요."), by, past], async () => {
+    const text = box.value.split(/\s+/).filter(Boolean).join(" ");
+    if (text !== over.text) { // only a change is sent, with the version it was written over
+      try {
+        await api(`purpose/${c.id}`, { text, seen: over.seen });
+      } catch (err) {
+        if (err.told) {
+          const now = (await api(`chats/${c.id}`)).purpose || none;
+          if (now.seen !== over.seen) {
+            tell(now);
+            purposeDrafts.set(c.id, { text: box.value, over });
+          }
+        }
+        throw err;
+      }
+    }
+    purposeDrafts.delete(c.id);
+  });
 }
 /** Which guide goes along with this conversation by now, and the way to it. */
 function guideButton(c) {

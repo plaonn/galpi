@@ -811,6 +811,7 @@ class Web:
             ("POST", "projects", 2): lambda: c.project("", text("name"), text("parent"), what[1], self._yes(data.get("gone")), given("guide"), given("guide_was")),
             ("POST", "chats", 2): lambda: c.change("user", what[1], text("title"), data.get("archived"), data.get("anyway") is True, data.get("put_away"),
                                                        self._list(data.get("unanswered")), data.get("seen")),
+            ("POST", "purpose", 2): lambda: c.set_purpose(what[1], data["text"], self._whole(data["seen"])),
             ("POST", "order", 2): lambda: c.reorder(what[1], text("parent"), text("seen"), text("action")),
             ("POST", "move", 2): lambda: c.move(what[1], text("to"), text("from"), self._whole(data["seen"])),
             ("POST", "place", 2): lambda: c.shift(what[1], text("to"), text("from"), self._whole(data["turn"]), self._whole(data["seen"])),

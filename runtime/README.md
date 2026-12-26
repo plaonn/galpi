@@ -83,6 +83,12 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 `read_chat` without `before` tells the branch's assistant `above`: the branches it hangs under now, nearest first. It is followed on each reading and never stored, so it changes with a move and back again. It stops at the base conversation and at another assistant's conversation, and marks archived ones. All that is added to the reading stays within 8,000 characters as written out in JSON; the farthest are left out and counted in `above_omitted`. A branch right below the base conversation, the screens and readings with `before` are as before.
 
+A branch can also carry an optional purpose (지향점): one line of at most 200 characters on what it is for, beside its title. It is a note to read. No review term, permission, report consent, archiving, step, signal or task record is decided by it, it is never inherited from the branch above, and it is in no list, search or inbox. It is kept only as `지향점` records in the append-only `events` table (ref `H-n`), the newest being the current one and its number the version, so no schema changes and an earlier version keeps the records and shows nothing of them.
+
+- The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
+- The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
+- A record counts only while the branch still belongs to the assistant it was written for.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

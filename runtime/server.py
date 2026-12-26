@@ -19,7 +19,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 from mcp.types import Tool as MCPTool
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 import uvicorn
 
@@ -32,6 +32,7 @@ from hooks import Hooks
 import latency
 from looks import Looks, look_registrations
 from oauth import OAuth, load
+from purpose import Purpose
 from store import Refused, Store
 from version_info import VersionRegistry
 from web import Web
@@ -319,9 +320,17 @@ def build(store, hooks, chats):
         return chats.open(me(ctx), title, task, message, contract=contract)
 
     @mcp.tool(annotations=ADDS)
-    def change_chat(ctx: Context, chat: str, title: str = "", archived: bool | None = None, contract: ct.Naming = None) -> dict:
-        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지나 끝나지 않은 작업(조용히 지켜보는 추적은 제외)이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다."""
-        return chats.change(me(ctx), chat, title, archived, contract=contract)
+    def change_chat(
+        ctx: Context, chat: str, title: str = "", archived: bool | None = None, contract: ct.Naming = None,
+        purpose: Annotated[Purpose | None, BeforeValidator(lambda value: None if value == "" else value),
+                           Field(description="갈래의 지향점(선택). 바꾸지 않으면 빼세요")] = None,
+    ) -> dict:
+        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지나 끝나지 않은 작업(조용히 지켜보는 추적은 제외)이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다.
+        purpose는 이 갈래가 무엇을 향하는지 한 줄로 적는 선택 참고 글입니다. 제목은 주제, 걸음은 진전이고, 지향점은 권한·검수·완료 기준이 아닙니다.
+        사용자가 직접 한 말에 근거가 있을 때만 적고, 없으면 지어내거나 채워 달라고 조르지 마세요. text, message, seen을 함께 적습니다.
+        message는 그 근거인 사용자 말의 번호(이 갈래의 말이나 이 갈래가 처음 갈라진 말)입니다. seen은 read_chat의 purpose.seen이고, purpose가 없는 갈래에 처음 적을 때는 0입니다.
+        빈 text는 지우기입니다. 사용자가 직접 적거나 지운 지향점은 그 뒤 이 갈래에서 사용자가 한 말을 message로 댈 때만 바꿉니다."""
+        return chats.change(me(ctx), chat, title, archived, contract=contract, purpose=purpose)
 
     @mcp.tool(annotations=LOOKS)
     def read_steps(ctx: Context, chat: Annotated[str, Field(description="내 갈래의 H-번호")]) -> dict:
