@@ -501,6 +501,15 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return work(db, now)
         return self.s._run(ready, told)
 
+    def _read(self, work):
+        """For the screens. See Store.read."""
+        return self.s.read(work, self._astray, self._run)
+
+    def _astray(self, db):
+        """Whether _follow would write anything now."""
+        return bool(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}) or db.execute(
+            "SELECT 1 FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker LIMIT 1").fetchone() is not None
+
     def _set_chat(self, db, task, chat):
         db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat, task))
         place_task(db, task, int(self.s.clock()))
@@ -3482,7 +3491,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "standing": self._standing_list(db, active_only=True),
                     "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]}
 
-        return self._run(work)
+        return self._read(work)
 
     def _provisional(self, db, row):
         """For the user's list: a branch still called by something the program took, not by a name anybody chose."""
@@ -3535,7 +3544,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "messages": self._messages_view(db, now, c, rows, on),
                     "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
 
-        return self._run(work)
+        return self._read(work)
 
     def _noted(self, db, chat):
         """Message -> the tasks its words were noted for."""
@@ -3586,7 +3595,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = db.execute("SELECT * FROM chats WHERE id=?", (made["chat"],)).fetchone()
             return self._said(db, now, c, made, json.loads(made["ended"]))
 
-        return self._run(work)
+        return self._run(work)  # not _read: "there is none" has to be so also when that very sending is being saved right now
 
     def task(self, ref):
         record, extra = self.s.get(ref), self.about(ref)
@@ -3597,7 +3606,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 view["replacements"] = [{"id": f"T-{n['id']}", "title": n["title"], "turn": n["turn"]}
                                         for n in self._in(db, t["chat"]) if self._replacement(t, n)]
             return view
-        view = self._run(work)
+        view = self._read(work)
         return record | extra | view
 
     def seen(self, ref, upto, moved=None):
