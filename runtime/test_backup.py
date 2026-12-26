@@ -131,6 +131,23 @@ class Copy(unittest.TestCase):
         again.share(self.sent[0]["id"], "lark", True)  # and it goes on writing the restored journal
         self.assertTrue(again.trusted)
 
+    def test_what_one_sending_saved_is_still_known_after_a_restore(self):
+        once, words = "0f" * 16, "복원 뒤에도 한 번"
+        said = self.c.say(self.chat, words, files=[self.waiting["id"]], once=once)
+        rows = lambda c: c.s._look(lambda db, now: [tuple(r) for r in db.execute("SELECT once, message, ended FROM said ORDER BY once")])
+        kept, told = rows(self.c), self.c.sent(once)
+        self.assertEqual((len(kept), kept[0][0], said["message"]), (1, once, told["message"]))
+        self.copy()
+        self.back_up()
+        again = self.opened(self.back)
+        self.assertEqual(rows(again), kept)
+        self.assertEqual(again.sent(once), told)
+        before = again.show(self.chat)["messages"]
+        self.assertEqual(again.say(self.chat, words, once=once), told)  # sent again to the restored records: nothing is added
+        self.assertEqual((again.show(self.chat)["messages"], rows(again)), (before, kept))
+        with self.assertRaisesRegex(Refused, "다른 말에 쓴"):
+            again.say(self.chat, "다른 말", once=once)
+
     def test_an_original_is_sent_once_and_a_later_run_adds_only_what_is_new(self):
         first = self.copy()
         objects = self.tree(self.repo / "objects")
