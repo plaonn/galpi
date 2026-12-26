@@ -22,7 +22,7 @@ The server and administrative commands must agree on these settings. Supply any 
 
 ## Upgrading an existing installation
 
-The record, consent, appearance, journal and backup formats are unchanged. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
+The consent, appearance, journal and backup formats are unchanged. The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
 
 - Pass `--data` to `admin.py` and `server.py`, and set `GALPI_PORT` if the previous port is not `8000`.
 - Set the ChatGPT and Claude origins, the preissued client label and callback, and the login cookie prefix to the values the existing registrations use. `oauth.json` must name the same preissued label. A changed cookie prefix or callback ends that sign-in path.

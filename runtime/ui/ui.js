@@ -13,7 +13,11 @@ const main = $("main"), dialog = $("dialog");
 const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
 const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
 const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
-const talkingOf = new Map(); // conversation -> the task the next message is said to be about
+const talkingOf = new Map(); // conversation -> { id }: the task the next message is said to be about; each choice is its own
+// What was sent and has no answer: conversation -> the latest { once, text, raw, about, reply, files, flying }. It is asked about and never sent by itself.
+// Only the user sends it again, and the same words go under the same name, so the server keeps them once.
+const unsure = new Map();
+const overCards = new Map(); // cards the last words ended, that nothing fetched since has taken off the screen -> the request count then
 const besides = new Set(); // conversations with nothing going on whose tasks the user opened anyway
 let folded = false, dropped = null, picked = null, cameFrom = "#chats"; // dropped: the conversation whose tasks are let down; picked: the message that was tapped, whose actions show
 try { folded = localStorage.getItem("panel") === "folded"; } catch { /* open, then */ }
@@ -112,10 +116,10 @@ function toLogin() {
   return new Promise(() => {});
 }
 const answers = new Map(), ANSWERS = 8; // question -> { tag, text }: the last answer to each, in this page's memory only
-async function api(path, body) {
+async function api(path, body, signal) {
   const had = body === undefined ? answers.get(path) : null;
   const r = await fetch(`/api/${path}`, body === undefined ? { cache: "no-store", headers: had ? { "If-None-Match": had.tag } : {} } : { // Chrome lets a second question for the same address wait for the first answer otherwise
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
   });
   if (r.status === 401) return toLogin();
   if (r.status === 304 && had) { // nothing but the time has changed
@@ -148,14 +152,15 @@ addEventListener("pointerdown", (e) => { // a notice with a way on takes room: a
   if (!accepting && $("toast").querySelector("button") && !$("toast").contains(e.target)) $("toast").hidden = true;
 });
 
-/** One write with its button locked, so a double tap cannot send twice. */
-async function send(button, work, after) {
+/** One write with its button locked, so a double tap cannot send twice. quick: unlocked when the write is answered, not when the screen is up to date. */
+async function send(button, work, after, quick = false) {
   if (button.disabled) return;
   button.disabled = true;
   try {
     const out = await work();
     if (after) after(out);
-    await refresh(true);
+    if (quick) refresh(); // not forced: it leaves alone what is being pressed or selected by then
+    else await refresh(true);
   } catch (err) {
     if (err.stayed) return; // the user thought better of it
     toast(err.told ? err.message : "연결하지 못했어요. 쓴 내용은 그대로 있어요.", err.way);
@@ -245,10 +250,12 @@ const sending = new Set(); // keys of the boxes whose words are on their way: a 
 function clearSent(key, box, raw) {
   const now = () => main.querySelector(`[data-key="${CSS.escape(key)}"]`) || box; // the one on the screen by now
   const clear = () => {
-    const at = now(), rest = at.value.startsWith(raw) ? at.value.slice(raw.length).trimStart() : at.value.trim() === raw.trim() ? "" : at.value;
-    if (at.value !== rest) at.value = rest;
+    // A box that is gone from the page no longer says what is written: another one may have been written in since.
+    const at = main.querySelector(`[data-key="${CSS.escape(key)}"]`) || (box?.isConnected ? box : null), had = at ? at.value : drafts.get(key) || "";
+    const rest = had.startsWith(raw) ? had.slice(raw.length).trimStart() : had.trim() === raw.trim() ? "" : had;
+    if (at && at.value !== rest) at.value = rest;
     if (rest && !key.startsWith("new/")) drafts.set(key, rest); else drafts.delete(key);
-    at.dispatchEvent(new Event("fit"));
+    at?.dispatchEvent(new Event("fit"));
   };
   if (composingIn(now())) return calm(now()).then(clear);
   clear();
@@ -256,7 +263,7 @@ function clearSent(key, box, raw) {
 }
 
 /** A text box with its button. `work` gets the text; the draft is dropped only once it was saved. */
-function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told }) { // told: the id of what is said about sending
+function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told, quick }) { // told: the id of what is said about sending
   const box = textBox(key, placeholder, rows, to);
   if (told) box.setAttribute("aria-describedby", told);
   const go = h("button", { class: "btn primary", type: "submit" }, label);
@@ -270,8 +277,8 @@ function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css
     if (!text) { box.focus(); empty?.(); return; }
     if (go.disabled || sending.has(key)) return;
     sending.add(key);
-    send(go, () => work(text).catch((err) => { sending.delete(key); if (err.told) refusals.set(key, err.message); throw err; }),
-      (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); });
+    send(go, () => work(text, raw).catch((err) => { sending.delete(key); if (err.told) refusals.set(key, err.message); throw err; }),
+      (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); }, quick);
   };
   box.addEventListener("keydown", (e) => { // Enter that only confirms a Korean syllable must not send. WebKit can give it after the syllable is done, with only the code 229 to tell
     if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
@@ -1661,7 +1668,7 @@ function wides() {
 }
 
 function selectReply(id, m) {
-  if (m) replyingTo.set(id, m);
+  if (m) replyingTo.set(id, { ...m }); // each choice is its own, also of the same words
   else replyingTo.delete(id);
   draw(true);
   main.querySelector(".composer textarea")?.focus();
@@ -1755,7 +1762,7 @@ function taskItem(t, data) {
     h("summary", {}, h("span", { class: "row-top" }, h("strong", {}, t.title), badge(t)), aimLine(t), h("span", { class: "dim" }, next(t))),
     h("div", { class: "inside" }, !needsMe(t) && ["doing", "stalled"].includes(t.view) && t.next_action && h("p", { class: "aim" }, h("span", { class: "label" }, "하는 중"), " ", t.next_action), unresolvedLine(t), !needsMe(t) && t.state === "open" && [h("p", {}, todo(t)), last && h("p", { class: "dim last" }, `마지막 소식: ${last}`)],
       h("div", { class: "buttons" }, needsMe(t) ? button(verb(t), () => toCard(t, data), "primary small") : t.view === "stalled" && stuckActions(t),
-        sure && button("이 작업에 대해 말하기", () => { talkingOf.set(data.chat.id, t.id); dropped = null; draw(true); main.querySelector(".composer textarea")?.focus(); }, "small")),
+        sure && button("이 작업에 대해 말하기", () => { talkingOf.set(data.chat.id, { id: t.id }); dropped = null; draw(true); main.querySelector(".composer textarea")?.focus(); }, "small")),
       link("작업 보기", taskHash(t.id))));
 }
 function toCard(t, data) {
@@ -1897,7 +1904,8 @@ function aimedCards(data, about, selected) {
   if (about) return cards.filter((c) => c.task === about.id);
   if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
   if (selected?.task) return cards.filter((c) => c.task === selected.task);
-  const talked = data.own.map((id) => data.tasks[id]).filter((t) => cardOver(t) || t.state === "open" && t.unresolved?.some((x) => x.status === "expired")).map((t) => t.id);
+  const talked = data.own.map((id) => data.tasks[id]).filter((t) => cardOver(t) || t.state === "open" && t.unresolved?.some((x) => x.status === "expired")).map((t) => t.id)
+    .concat(data.talked || []); // as the server counts them, until it says so itself
   return new Set([...cards.map((c) => c.task || c.id), ...talked]).size === 1 ? cards : [];
 }
 const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
@@ -1914,20 +1922,28 @@ function endsTag(aimed) {
     } }, kept ? "끝내기" : "그대로 두기"));
 }
 function chatScreen(data, route) {
-  const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)];
+  const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)?.id];
   const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
   const selected = replyingTo.get(c.id), staged = data.staged || [], coming = uploads.get(c.id) || [];
   noteCards(data);
   const age = (x) => Date.now() - firstShown.get(x.id), all = aimedCards(data, about, selected), aimed = all.filter((x) => age(x) >= FRESH_CARD), young = all.filter((x) => !aimed.includes(x));
   clearTimeout(settling);
   if (young.length) settling = setTimeout(() => { if (onScreen !== route.key) return; drawn = ""; if (pressed) later = true; else draw(); }, Math.max(...young.map((x) => FRESH_CARD - age(x))) + 20);
-  const say = async (text) => { // what goes along is what this screen shows waiting
+  const say = async (text, raw) => { // what goes along is what this screen shows waiting
     if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
-    const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? staged.map((f) => f.id) : undefined,
-      cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id) });
-    talkingOf.delete(c.id);
-    if (replyingTo.get(c.id) === selected) replyingTo.delete(c.id);
-    return out;
+    const before = unsure.get(c.id), again = before?.text === text; // other words, another name
+    const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true };
+    unsure.set(c.id, it);
+    try {
+      const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? it.files : undefined,
+        cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id), once: it.once }, AbortSignal.timeout?.(SAY_WAIT));
+      return { out, it };
+    } catch (err) {
+      it.flying = false;
+      if (!err.told) refresh(); // which asks about it, if the server can be reached
+      else if (!again) before ? unsure.set(c.id, before) : unsure.delete(c.id); // refused at once, so nothing of it was saved; what went before is still not known
+      throw err;
+    }
   };
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
     : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: false })), "small"))
@@ -1935,7 +1951,7 @@ function chatScreen(data, route) {
         selected && h("div", { class: "tag replying", role: "status" }, replyLink(c.id, selected),
           h("button", { type: "button", "aria-label": "답장 취소", onclick: () => selectReply(c.id, null) }, "×")),
         endsTag(aimed), tray(c, staged, coming),
-        writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, after: () => { shown = null; },
+        writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
   const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
@@ -1952,6 +1968,78 @@ function chatScreen(data, route) {
       word && startCard(c, word, !none),
       !none && bubbles(data, route.message), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
         unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
+}
+
+/* ---------- what becomes of what was sent ---------- */
+
+const SAY_WAIT = 30_000; // so long for an answer to words, then it counts as not come
+
+/** It is saved. What it went with is used up, unless something else was chosen meanwhile, and the conversation on the screen shows it at once.
+ * out.message is how the server shows it; a server from before sends none. direct: this is the answer to the sending itself. */
+function saved(id, out, it, direct) {
+  if (unsure.get(id)?.once === it.once) unsure.delete(id);
+  const m = out.message, ended = out.ended || [];
+  if (talkingOf.get(id) === it.about && (!m || m.task === it.about?.id)) talkingOf.delete(id);
+  if (replyingTo.get(id) === it.reply && (!m || m.reply_to?.[0] === it.reply?.id)) replyingTo.delete(id);
+  if (ended.length) wrote += 1; // the lists as they were fetched still show those cards as waiting
+  for (const card of ended) overCards.set(card, turn);
+  const data = current?.chat?.id === id ? current : null;
+  if (data) {
+    const gone = new Set(m ? (m.files || []).map((f) => f.id) : it.files);
+    if (data.staged) {
+      data.staged = data.staged.filter((f) => !gone.has(f.id));
+      if (!data.staged.length) delete data.staged;
+    }
+    const more = (data.cards || []).filter((x) => ended.includes(x.id) && x.task).map((x) => x.task);
+    if (more.length) data.talked = [...(data.talked || []), ...more];
+    data.cards = (data.cards || []).filter((x) => !ended.includes(x.id));
+    if (m && !data.messages.some((x) => x.id === m.id)) {
+      const after = data.messages.findIndex((x) => x.id > m.id);
+      data.messages.splice(after < 0 ? data.messages.length : after, 0, m);
+    }
+  }
+  if (route().key !== `chat/${id}`) return; // another screen is left as it is
+  if (direct) { // to the end of what was said, as after any sending
+    shown = null;
+    if (data && m) {
+      const top = Math.max(data.chat.read || 0, data.messages.findLast((x) => x.from !== "user")?.id ?? 0);
+      firstRead.set(id, top);
+      data.read0 = top;
+    } else firstRead.delete(id);
+  }
+  drawn = ""; // what was chosen for the next words is not part of what the server says, so that alone would not draw it again
+  if (data && m) draw(direct);
+}
+
+let looking = false;
+/** Asks what became of what got no answer. Not there, not yet there, or a server from before: it all stays as it is. */
+async function lookUp() {
+  if (looking) return;
+  looking = true;
+  try {
+    for (const [id, it] of [...unsure]) {
+      if (it.flying) continue;
+      let out;
+      try { out = await api(`sent/${it.once}`); } catch { continue; }
+      if (unsure.get(id) !== it) continue; // being sent again by now: that one tells
+      await clearSent(`say/${id}`, null, it.raw);
+      if (unsure.get(id) !== it) continue;
+      if (unsent.some((x) => x.text === it.text)) keepUnsent(unsent.filter((x) => x.text !== it.text)); // its box was gone before this was known
+      saved(id, out, it, false);
+      toast("보낸 말이 저장된 것을 확인했어요.");
+      refresh();
+    }
+  } finally {
+    looking = false;
+  }
+}
+
+/** A card that ended cannot be pressed while the screen still shows it as waiting. */
+function stillCards() {
+  for (const id of overCards.keys()) {
+    const card = $(`ask-${/^[RP]-/.test(id) ? `R-T-${id.slice(2).split(".")[0]}` : id}`);
+    if (card && !(composingIn(composing?.box) && card.contains(composing.box))) card.inert = true;
+  }
 }
 
 /* ---------- the steps of a branch: the assistant writes them, the user reads ---------- */
@@ -2411,6 +2499,7 @@ async function ask(force) {
     state = next;
     known = had;
     current = detail;
+    for (const [id, at] of overCards) if (at < mine) { overCards.delete(id); drawn = ""; } // asked after they ended
     document.body.classList.remove("offline");
     if (r.screen === "chat") {
       if (shown !== r.key || !firstRead.has(r.id)) firstRead.set(r.id, detail.chat.read);
@@ -2423,6 +2512,7 @@ async function ask(force) {
       }
     }
     draw(force);
+    if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
@@ -2532,8 +2622,10 @@ function draw(force = false) {
     shown = onScreen = null;
     return;
   }
-  const { now, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
-  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, current && { ...current, now: 0 }, now.slice(0, 16), unsent]);
+  const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
+  const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
+  const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
+  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent]);
   const beside = r.screen === "chat" && panelShown(current);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) return;
@@ -2561,6 +2653,7 @@ function draw(force = false) {
     main.replaceChildren(...parts);
   }
   hangPictures();
+  stillCards();
   later = false;
   drawn = look;
   if (moved.length) {
