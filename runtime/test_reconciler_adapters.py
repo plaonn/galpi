@@ -11,6 +11,7 @@ import reconciler as core
 import reconciler_approval
 import reconciler_github as gh
 import reconciler_release as rel
+import reconciler_scoped_approval as scoped
 import version_info
 
 A, B, C, SIDE = 'a'*40, 'b'*40, 'c'*40, 'd'*40
@@ -254,6 +255,50 @@ class Reading(Base):
         with mock.patch.object(rel.backup_job, 'run_job', return_value={'backup': {'made': 1}}) as job:
             self.assertTrue(rel.existing_backup('data', 'repo', 'recipients'))
         job.assert_called_once_with('data', 'repo', 'recipients', apply_prune=False)
+
+
+class ScopedPolicy(Base):
+    def setUp(self):
+        super().setUp()
+        self.comparison = self.github().compare(A, C, 30)
+        self.approved = {'schema_version': 1, 'repository': REPO, 'base': A, 'target': C,
+                         'manifest_sha256': scoped.manifest_digest(self.comparison),
+                         'scope': dict(scoped.SCOPE), 'gates': [gate(12), gate(13)]}
+
+    def tick_with_record(self, reader):
+        release = rel.Release(self.root, self.data, self.host)
+        approvals = scoped.ScopedApprovals(REPO, 'synthetic-owner', reader)
+        return core.reconcile(self.state, self.github(), approvals, release, release,
+                              core.Trust('synthetic-owner', gh.ISSUER), self.history)
+
+    def test_authenticated_manifest_drives_the_existing_transaction(self):
+        self.assertEqual(self.tick_with_record(lambda *args: self.approved)['status'], 'succeeded')
+        self.assertEqual(self.tick_with_record(lambda *args: self.approved)['status'], 'same_sha')
+
+    def test_scope_and_manifest_mismatches_stop_before_effects(self):
+        for change in ({'target': B}, {'repository': 'other/repo'}, {'manifest_sha256': '0' * 64},
+                       {'scope': dict(scoped.SCOPE, permissions='changed')}, {'gates': [gate(12)]}):
+            with self.subTest(change=change):
+                self.assert_untouched(self.tick_with_record(lambda *args: self.approved | change),
+                                      'gate_or_protected_path')
+
+    def test_revocation_between_prepare_and_switch_blocks(self):
+        calls = [0]
+        def reader(*args):
+            calls[0] += 1
+            if calls[0] > 2:
+                raise ValueError('revoked')
+            return self.approved
+        self.assertEqual(self.tick_with_record(reader)['status'], 'paused_manual')
+        self.assertEqual(os.readlink(self.root / 'current'), 'releases/old')
+        self.assertNotIn('restart', self.host.calls)
+
+    def test_manifest_covers_paths_and_order(self):
+        c = self.comparison
+        changed = core.Comparison(A, C, True, (core.PullRequest(12, ('other.py',), gate(12)), c.prs[1]))
+        reordered = core.Comparison(A, C, True, tuple(reversed(c.prs)))
+        self.assertNotEqual(scoped.manifest_digest(c), scoped.manifest_digest(changed))
+        self.assertNotEqual(scoped.manifest_digest(c), scoped.manifest_digest(reordered))
 
 
 if __name__ == '__main__':

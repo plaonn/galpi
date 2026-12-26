@@ -133,7 +133,7 @@ def history(build, sha, previous, prs, start, end, outcome, rollback=None):
             'rollback': rollback or {'is_rollback': False}}
 
 
-def _gate(pr, base, target, approvals, trust):
+def _gate(pr, base, target, approvals, trust, comparison=None):
     if type(pr.number) is not int or pr.number < 1 or not pr.paths:
         return False
     if any(not isinstance(p, str) or not p or p.startswith('/') or '..' in p.split('/') or PROTECTED.fullmatch(p) or RISK_PATH.search(p) for p in pr.paths):
@@ -143,7 +143,10 @@ def _gate(pr, base, target, approvals, trust):
     if (not isinstance(pr.gate, dict) or type(pr.gate.get('schema_version')) is not int
         or type(pr.gate.get('pr')) is not int or type(pr.gate.get('blocked')) is not bool or pr.gate != gate):
         return False
-    a = approvals.approval(base, target, pr.number, 10)
+    if comparison is not None and hasattr(approvals, 'approval_for_comparison'):
+        a = approvals.approval_for_comparison(comparison, pr.number, 10)
+    else:
+        a = approvals.approval(base, target, pr.number, 10)
     return (isinstance(a, Approval) and a.valid is True and a.authority == trust.approval_authority
             and a.base == base and a.target == target and type(a.pr) is int and a.pr == pr.number
             and isinstance(a.gate, dict) and type(a.gate.get('schema_version')) is int
@@ -194,7 +197,7 @@ def reconcile(root: Path, github: GitHubReader, approvals: ApprovalReader,
                     or comp.target != target or not comp.prs or any(not isinstance(p, PullRequest) for p in comp.prs)):
                 return finish('blocked', 'incomplete_range', target=target)
             prs = [p.number for p in comp.prs]
-            if len(set(prs)) != len(prs) or any(not _gate(p, current.sha, target, approvals, trust) for p in comp.prs):
+            if len(set(prs)) != len(prs) or any(not _gate(p, current.sha, target, approvals, trust, comp) for p in comp.prs):
                 return finish('blocked', 'gate_or_protected_path', target=target)
             ci = github.check(target, 10)
             if ci != Check(target, 'regression', 'completed', 'success', trust.ci_issuer):
@@ -228,7 +231,7 @@ def reconcile(root: Path, github: GitHubReader, approvals: ApprovalReader,
             if (github.main_sha(10) != target or service.maintenance(10) is not False
                 or service.running(10) != current or github.check(target, 10) != ci
                 or github.compare(current.sha, target, 30) != comp
-                or any(not _gate(p, current.sha, target, approvals, trust) for p in comp.prs)):
+                or any(not _gate(p, current.sha, target, approvals, trust, comp) for p in comp.prs)):
                 raise KnownFailure('pre_switch_recheck_failed')
             if deployer.activate(target, build, 60) is not True:
                 raise KnownFailure('activation_failed')
