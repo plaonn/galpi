@@ -184,6 +184,8 @@ class OnceWeb(CardCase):
 @unittest.skipUnless(test_ui.sync_playwright, "playwright is not installed")
 class OnceScreen(test_ui.Page):
     SAY, SENT, CHAT, STATE = (re.compile(x) for x in (r"/api/say/", r"/api/sent/", r"/api/chats/H-1(\?.*)?$", r"/api/state$"))
+    STAGED = """() => !asking && !uploads.get('H-1')?.length &&
+        current?.chat?.id === 'H-1' && current.staged?.some(f => f.name === '메모.txt')"""
 
     def setUp(self):
         super().setUp()
@@ -345,19 +347,41 @@ class OnceScreen(test_ui.Page):
         self.assertEqual(page.locator("main", has_text="보내지 않았습니다").count(), 0)
         self.assertEqual(self.saved("보관 전에 보낸 말"), 1)
 
+    def test_the_filename_during_upload_is_not_yet_a_staged_file_on_the_screen(self):
+        page = self.open()
+        held = []
+        page.route("**/api/upload/H-1", lambda r: held.append((r, r.fetch())))
+        with page.expect_file_chooser() as chooser:
+            page.locator(".composer .attach").click()
+        chooser.value.set_files({"name": "메모.txt", "mimeType": "text/plain", "buffer": b"made up"})
+        page.locator(".foot", has_text="메모.txt").wait_for()
+        route, response = self.arrived(page, held)[0]
+        self.assertEqual([f["name"] for f in self.c.show("H-1")["staged"]], ["메모.txt"])
+        self.assertFalse(page.evaluate(self.STAGED))  # even the saved upload's response is still held
+        route.fulfill(response=response)
+        page.wait_for_function(self.STAGED)
+
     def test_with_files_and_a_stale_screen_sending_again_keeps_one_message(self):
         page = self.open()
         with page.expect_file_chooser() as chooser:
             page.locator(".composer .attach").click()
         chooser.value.set_files({"name": "메모.txt", "mimeType": "text/plain", "buffer": b"made up"})
         page.locator(".foot", has_text="메모.txt").wait_for()
-        self.settled(page)
+        # The name is also shown during upload. Wait for the uploaded file in the
+        # fetched chat, with its upload and refresh finished, before blocking reads.
+        page.wait_for_function(self.STAGED)
+        staged = self.c.show("H-1")["staged"]
+        self.assertEqual([f["name"] for f in staged], ["메모.txt"])
         for pattern in (self.CHAT, self.SENT):
             page.route(pattern, lambda r: r.abort())
         page.route(self.SAY, self.lose)
         self.write(page, "파일 봐 줘")
         page.locator("#toast", has_text="연결하지 못했어요").wait_for()
         page.locator(".foot", has_text="메모.txt").wait_for()  # the screen does not know better
+        self.assertEqual(self.shown(page, "파일 봐 줘").count(), 0)
+        saved = [m for m in self.c.show("H-1")["messages"] if m["text"] == "파일 봐 줘"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual([f["id"] for f in saved[0]["files"]], [staged[0]["id"]])
         page.unroute(self.SAY)
         self.button(page).click()
         self.shown(page, "파일 봐 줘").wait_for()
@@ -365,6 +389,8 @@ class OnceScreen(test_ui.Page):
         self.assertEqual(page.locator(".foot", has_text="메모.txt").count(), 0)
         self.assertEqual(page.locator(".messages .files", has_text="메모.txt").count(), 1)
         self.assertEqual((self.saved("파일 봐 줘"), self.posts[0]["files"], self.posts[0]["once"]), (1, self.posts[1]["files"], self.posts[1]["once"]))
+        with closing(self.s._connect()) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT state, message FROM files")], [("attached", saved[0]["id"])])
 
     def test_the_words_are_shown_and_the_button_is_free_though_the_screen_cannot_be_fetched(self):
         page = self.open()
