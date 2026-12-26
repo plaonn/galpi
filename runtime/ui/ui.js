@@ -2486,6 +2486,171 @@ function lookDialog(row) {
   paint();
 }
 
+const VER_CHANNEL = { personal: "개인 빌드", public: "공개 OCI", mixed: "개인 빌드 · 공개 OCI" };
+const stampKst = (ts) => (ts?.kst ? ts.kst.replace("T", " ").replace("+09:00", " KST") : "-");
+const stampUtc = (ts) => (ts?.utc ? ts.utc.replace("T", " ").replace("Z", " UTC") : "-");
+const stampBoth = (ts) => (ts ? h("span", { class: "ver-ts" }, h("span", {}, stampKst(ts)), h("small", { class: "dim" }, `(${stampUtc(ts)})`)) : "-");
+const formatPrs = (prs) => (prs?.length ? prs.map((n) => `#${n}`).join(", ") : "없음");
+
+function versionSummaryRows(item) {
+  const rows = [];
+  const push = (label, value) => rows.push(h("dt", {}, label), h("dd", {}, value));
+  if (item.personal) {
+    push("커밋", h("span", { class: "ver-sha" }, h("code", {}, item.personal.short_sha), " ", h("code", { class: "ver-full" }, item.personal.full_sha)));
+    push("포함 PR", formatPrs(item.personal.included_prs));
+    if (item.personal.previous_sha) push("이전 커밋", h("span", { class: "ver-sha" }, h("code", {}, item.personal.previous_short_sha), " ", h("code", { class: "ver-full" }, item.personal.previous_sha)));
+  }
+  if (item.oci) {
+    push("공개 OCI 버전", item.oci.version || "미지정");
+    if (item.oci.revision) push("OCI 리비전", h("span", { class: "ver-sha" }, h("code", {}, item.oci.revision_short), " ", h("code", { class: "ver-full" }, item.oci.revision)));
+    if (item.oci.digest) push("OCI 다이제스트", h("code", { class: "ver-full" }, item.oci.digest));
+    if (item.oci.created_at) push("OCI 생성", stampBoth(item.oci.created_at));
+  } else {
+    push("공개 OCI", h("span", { class: "dim" }, "선언된 공개 OCI 릴리즈 없음"));
+  }
+  if (item.deployed?.started_at) push("배포 시작", stampBoth(item.deployed.started_at));
+  if (item.deployed?.succeeded_at) push("배포 완료", stampBoth(item.deployed.succeeded_at));
+  if (item.rollback?.is_rollback) {
+    const bits = [item.rollback.from_build_id && `${item.rollback.from_build_id}에서 복구`, item.rollback.to_build_id && `대상 ${item.rollback.to_build_id}`, item.rollback.reason_code].filter(Boolean);
+    push("롤백", bits.join(" · ") || "롤백 배포");
+  }
+  return rows;
+}
+
+function versionEntryNode(entry, currentBuildId) {
+  const isFailed = entry.deployed?.outcome === "failed";
+  const timeLine = entry.interval?.active_from
+    ? h("p", { class: "dim" }, "운영: ", stampBoth(entry.interval.active_from), " ~ ", entry.interval.active_until ? stampBoth(entry.interval.active_until) : "현재까지")
+    : h("p", { class: "dim" }, "시도: ", stampBoth(entry.deployed?.started_at), " ~ ", entry.deployed?.ended_at ? stampBoth(entry.deployed.ended_at) : "종료 시각 미기록");
+  return h("li", { class: "ver-entry" },
+    h("div", { class: "ver-head" },
+      h("code", { class: "ver-build" }, entry.build_id),
+      entry.build_id === currentBuildId && entry.interval?.is_latest_active && h("span", { class: "badge ok" }, "현재"),
+      entry.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백"),
+      isFailed && h("span", { class: "badge bad" }, "실패")),
+    h("p", { class: "dim" }, [entry.personal && `${entry.personal.short_sha} · PR ${formatPrs(entry.personal.included_prs)}`, entry.oci?.version && `OCI ${entry.oci.version}`].filter(Boolean).join(" · ")),
+    timeLine);
+}
+
+async function versionDialog() {
+  let info, history;
+  try { [info, history] = await Promise.all([api("version"), api("version/history")]); } catch (err) { toast(err.told ? err.message : "버전 정보를 불러오지 못했어요."); return; }
+  if (dialog.open) dialog.close();
+  dialog.className = "version";
+  const currentCard = (() => {
+    if (info.status === "ok") {
+      const rows = versionSummaryRows(info);
+      rows.push(h("dt", {}, "프로세스 시작"), h("dd", {}, stampBoth(info.process_started_at)));
+      return h("section", { class: "ver-card", "aria-label": "현재 실행 스냅샷" },
+        h("div", { class: "ver-head" },
+          h("code", { class: "ver-build" }, info.build_id),
+          h("span", { class: "badge on" }, VER_CHANNEL[info.channel] || info.channel),
+          info.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백 배포")),
+        h("dl", { class: "ver-dl" }, rows));
+    }
+    const msg = info.status === "invalid"
+      ? h("p", { class: "warn" }, `선언된 버전 메타데이터를 확인할 수 없어요. (${info.reason})`)
+      : h("p", { class: "ver-note" }, "선언된 실행 버전 정보가 없는 실행이에요. git이나 main을 추정하지 않고 알 수 없음으로 표시해요.");
+    return h("section", { class: "ver-card", "aria-label": "현재 실행 스냅샷" },
+      msg, h("dl", { class: "ver-dl" }, h("dt", {}, "프로세스 시작"), h("dd", {}, stampBoth(info.process_started_at))));
+  })();
+
+  const matchCard = (s, label) => h("div", { class: "ver-match" },
+    label && h("p", { class: "dim" }, label),
+    h("div", { class: "ver-head" },
+      h("code", { class: "ver-build" }, s.build_id),
+      s.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백")),
+    h("p", { class: "dim" }, [s.personal && `${s.personal.short_sha} · PR ${formatPrs(s.personal.included_prs)}`, s.oci?.version && `OCI ${s.oci.version}`].filter(Boolean).join(" · ")),
+    s.interval?.active_from && h("p", { class: "dim" }, "운영 구간: ", stampBoth(s.interval.active_from), " ~ ", s.interval.active_until ? stampBoth(s.interval.active_until) : "현재까지"));
+
+  const lookupInput = h("input", { type: "text", name: "at", class: "ver-at", placeholder: "2026-12-26 20:05:12 또는 ISO-8601", "aria-label": "조회할 시각" });
+  const lookupOut = h("div", { class: "ver-lookup-out", role: "status", "aria-live": "polite" });
+  const lookupBtn = h("button", { class: "btn", type: "submit" }, "찾기");
+  const lookupForm = h("form", { class: "ver-lookup", onsubmit: async (e) => {
+    e.preventDefault();
+    if (lookupBtn.disabled) return;
+    const raw = lookupInput.value.trim();
+    if (!raw) { lookupOut.replaceChildren(h("p", { class: "warn" }, "조회할 시각을 입력해 주세요.")); return; }
+    lookupBtn.disabled = true;
+    try {
+      const res = await api(`version/history?at=${encodeURIComponent(raw)}`);
+      const l = res.lookup;
+      const parts = [h("p", { class: "dim" }, "조회 시각: ", stampBoth(l.queried_at))];
+      if (l.match_status === "verified_active" && l.snapshot) {
+        if (l.current_mismatch) parts.push(h("p", { class: "warn" }, "현재 실행 중인 버전과 다른 시점의 배포예요."));
+        parts.push(matchCard(l.snapshot, "확인된 당시 운영 버전"));
+      } else if (l.match_status === "transition_uncertain") {
+        parts.push(h("p", { class: "warn" }, "이 시각은 배포 전환(롤아웃 또는 실패 시도) 구간이라 실행 버전을 단정할 수 없어요."));
+        if (l.prior_active_snapshot) parts.push(matchCard(l.prior_active_snapshot, "전환 직전 운영 버전 (단정 불가)"));
+        if (l.overlapping_rollouts?.length) {
+          parts.push(h("ul", { class: "ver-list" }, l.overlapping_rollouts.map((r) => h("li", { class: "ver-entry" },
+            h("div", { class: "ver-head" },
+              h("code", { class: "ver-build" }, r.build_id),
+              h("span", { class: r.deployed?.outcome === "failed" ? "badge bad" : "badge mine" }, r.deployed?.outcome === "failed" ? "실패 시도" : "전환 진행")),
+            h("p", { class: "dim" }, "구간: ", stampBoth(r.deployed?.started_at), " ~ ", r.transition_end_unknown ? "종료 시각 미기록" : stampBoth(r.deployed?.ended_at || r.deployed?.succeeded_at))))));
+        }
+      } else if (l.match_status === "history_gap") {
+        parts.push(h("p", { class: "warn" }, "현재 실행 중인 버전이 배포 이력에 기록되지 않은 공백 구간이라 당시 버전을 단정할 수 없어요."));
+        if (l.prior_active_snapshot) parts.push(matchCard(l.prior_active_snapshot, "공백 이전 마지막 기록"));
+      } else if (l.match_status === "before_history") {
+        parts.push(h("p", { class: "dim" }, "이 시각 이전의 배포 기록이 없어요."));
+      } else {
+        parts.push(h("p", { class: "dim" }, "배포 이력이 없거나 읽을 수 없어 당시 버전을 복원할 수 없어요."));
+      }
+      lookupOut.replaceChildren(...parts);
+    } catch (err) {
+      lookupOut.replaceChildren(h("p", { class: "warn" }, err.told ? err.message : "시각 조회에 실패했어요."));
+    } finally {
+      lookupBtn.disabled = false;
+    }
+  } },
+    h("label", { class: "field" }, h("span", {}, "사건·메시지 시각으로 당시 버전 찾기"),
+      h("div", { class: "ver-lookup-row" }, lookupInput, lookupBtn)),
+    lookupOut);
+
+  const historySummary = history.status === "ok" ? `배포 이력 ${history.count}건` : history.status === "invalid" ? "배포 이력 (확인 불가)" : "배포 이력 (없음)";
+  const historyList = h("ol", { class: "ver-list" });
+  const moreWrap = h("div", { class: "ver-more" });
+  let nextOffset = history.next_offset;
+  const renderMore = () => {
+    moreWrap.replaceChildren();
+    if (nextOffset === null || nextOffset === undefined) return;
+    const moreBtn = h("button", { class: "btn small", type: "button", onclick: async () => {
+      if (moreBtn.disabled) return;
+      moreBtn.disabled = true;
+      try {
+        const page = await api(`version/history?limit=${history.limit}&offset=${nextOffset}`);
+        for (const entry of page.entries) historyList.append(versionEntryNode(entry, info.build_id));
+        nextOffset = page.next_offset;
+        renderMore();
+      } catch (err) {
+        toast(err.told ? err.message : "이전 이력을 불러오지 못했어요.");
+        moreBtn.disabled = false;
+      }
+    } }, "이전 이력 더 보기");
+    moreWrap.append(moreBtn);
+  };
+  let historyBody;
+  if (history.status === "ok" && history.entries.length) {
+    for (const entry of history.entries) historyList.append(versionEntryNode(entry, info.build_id));
+    renderMore();
+    historyBody = h("div", { class: "ver-history-body" }, historyList, moreWrap);
+  } else {
+    historyBody = h("p", { class: "dim" }, history.status === "invalid"
+      ? `배포 이력 형식을 확인할 수 없어요. (${history.reason})`
+      : "외부에서 제공된 배포 이력이 없어요. 과거 배포를 임의로 만들지 않아요.");
+  }
+
+  dialog.replaceChildren(h("div", { class: "menu ver-dialog" },
+    h("h2", { id: "dialog-title" }, "실행 버전"),
+    h("p", { class: "dim" }, "로그인한 나에게만 보이는 읽기 전용 실행 정보예요."),
+    currentCard,
+    lookupForm,
+    h("details", { class: "fold ver-history" }, h("summary", {}, historySummary), historyBody),
+    h("div", { class: "buttons end" }, button("닫기", () => dialog.close()))));
+  dialog.showModal();
+}
+
 function giveDialog() {
   const text = draftBox("give", { rows: 4, placeholder: "예: 다음 주 발표 자료 초안을 만들어 줘" });
   openDialog("맡기기", "맡기기", [choices("누구에게 맡길까요?", state.assistants, state.assistants.length === 1 ? state.assistants[0] : null), field("무엇을 맡길까요?", text)],
@@ -2918,7 +3083,7 @@ function draw(force = false) {
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
-    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"))] : nowScreen();
+    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
   const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const spots = () => [$("steps").querySelector(".steps-list"), ...$("steps").querySelectorAll(spot)], step = same && active?.closest("#steps") ? spots().indexOf(active) : -1, stepsAt = same ? $("steps")?.querySelector(".steps-list").scrollTop : 0;
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
@@ -3019,4 +3184,5 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   listen();
 }, 500);
 $("looks-open").addEventListener("click", looksDialog);
+$("version-open").addEventListener("click", versionDialog);
 refresh();
