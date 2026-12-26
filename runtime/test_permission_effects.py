@@ -480,6 +480,32 @@ class NumbersAsTyped(Permissions):
         self.assertEqual(self.data(q, "답"), [])
 
 
+    def test_a_task_opened_again_has_no_question_left_to_answer(self):
+        for asks in ("permission", "answer"):
+            with self.subTest(asks):
+                t = self.work(f"다시 열기 {asks}")
+                q = self.typed(self.c.contact("elm", "question", f"게시 {asks}", "게시할까요?", t, asks=asks)["contact"])
+                self.assertEqual(self.c.task(t)["to_answer"], 1)  # while it waits it is counted
+                self.c.act(t, 1, "finish")
+                self.c.act(t, 1, "reopen", "다시 봐 줘")
+                self.assertEqual(self.c.task(t)["to_answer"], 0)
+
+    def test_an_offer_the_user_refused_stays_refused(self):
+        """What a consent is compared by is worked out as before: a row older code left out of it stays out."""
+        t = self.work("검수 거절", ask="검수 거절 비교해 줘. 내가 검수할게", hold=True)
+        note = self.c.contact("elm", "notice", "덧붙임", "참고", "")["contact"]  # of no work when the offer is worked out
+        self.c.done("elm", t, 1, "completed", "결과", ["근거"])
+        self.now += 60
+        self.c.withdraw_request("elm", t, "보고로", 2, "보고", self.at(200))
+        self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?")
+        self.c.decline_report(t, 3, self.c.task(t)["report_consent"]["basis"])
+        with closing(self.s._connect()) as db:  # as older code had stored it from the start
+            db.execute("UPDATE contacts SET ref=? WHERE id=?", (t.replace("T-", "T-0"), int(note[2:])))
+            db.commit()
+        with self.assertRaises(Refused):
+            self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?")
+
+
 class Finishing(Permissions):
     """Work between assistants is never shown to the user as a result, so a permission card still to be pressed has to hold its end."""
 

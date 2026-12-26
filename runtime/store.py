@@ -869,7 +869,7 @@ class Store:
             if then:
                 then(db, now, ident)
             related = [self._contact(db, c) for c in recent
-                       if c["key"] != key and ((ref and task_ref(c["ref"]) == ref) or len(words & set(c["key"].split())) >= 2)][:5]
+                       if c["key"] != key and ((ref and c["ref"] == ref) or len(words & set(c["key"].split())) >= 2)][:5]
             return {"proceed": True, "contact": f"C-{ident}", "related": related}
 
         return self._run(work)

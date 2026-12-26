@@ -239,7 +239,7 @@ class Contracts:
         require(not db.execute("SELECT 1 FROM events WHERE ref=? AND id>? AND (action IN ('내 일로 바꿈','이전 작업 대체','다시 맡김') OR action='사용자의 답' AND actor<>?)",
                                (ref, lower, USER)).fetchone()
                 and not db.execute("SELECT 1 FROM kinds WHERE task=?", (t["id"],)).fetchone()
-                and not db.execute("SELECT 1 FROM contacts WHERE task_ref(ref)=? AND kind='question' AND status='not_delivered'",
+                and not db.execute("SELECT 1 FROM contacts WHERE ref=? AND kind='question' AND status='not_delivered'",
                                    (ref,)).fetchone(), "맡은 뒤 판단이나 범위가 달라진 일은 검수하세요.")
         observation = self._observation(db, t, plan)
         require(observation and observation[0] == attestation.evidence_event

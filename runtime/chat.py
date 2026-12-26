@@ -155,7 +155,7 @@ def _is_quoted_span(text, start, end):
     return sq_before % 2 == 1 and sq_after > 0
 
 DECISION_END = ENDED.format("t.ref", "d.at", "'D-'||d.id", "1")
-QUESTION_END = ENDED.format("q.ref", "q.at", "'C-'||q.id", "1")
+QUESTION_END = ENDED.format("task_ref(q.ref)", "q.at", "'C-'||q.id", "1")
 
 SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing and is no news
 # What can still be going on in a conversation when it is to be put away. The user is asked about it and may put it away all the
@@ -1935,7 +1935,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return None
         facts = [t["id"], t["turn"], t["worker"], t["goal"], t["done_when"], result["event"], summary, evidence,
                  [[d["id"], d["status"]] for d in self._decisions(db, t["id"])],  # what was chosen or asked since is another situation
-                 [q[0] for q in db.execute("SELECT id FROM contacts WHERE task_ref(ref)=? ORDER BY id", (f"T-{t['id']}",))],
+                 [q[0] for q in db.execute("SELECT id FROM contacts WHERE ref=? ORDER BY id", (f"T-{t['id']}",))],  # as stored: a choice already made about an offer still holds
                  [c[0] for c in db.execute("SELECT id FROM tasks WHERE parent=? ORDER BY id", (t["id"],))]]
         # Include new hold/release changes between rendering the offer and
         # pressing it. Preserve old grants with no subsequent change.
