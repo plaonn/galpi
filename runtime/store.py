@@ -12,6 +12,7 @@ import re
 import sqlite3
 import time
 
+from changes import Changes
 import recovery
 
 USER = "user"  # takes part as a requester and reviewer; never a registered assistant
@@ -137,6 +138,7 @@ class Store:
     def __init__(self, path, members, clock=time.time):
         """members: callable returning the currently registered assistant names."""
         self.path, self.members, self.clock = str(path), members, clock
+        self.changes = Changes()  # that something was committed: what a waiting screen is told
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
@@ -153,22 +155,30 @@ class Store:
         db.execute("PRAGMA secure_delete=ON")  # what is deleted or shortened is overwritten, not left in free space
         return db
 
-    def _run(self, work):
-        """One write transaction per call; overdue watches are settled first, even if the call is refused."""
+    def _run(self, work, told=None):
+        """One write transaction per call; overdue watches are settled first, even if the call is refused.
+        told: called with the versions before and after and the number of rows, if anything was committed."""
         with closing(self._connect()) as db:
-            now = int(self.clock())
+            now, kept = int(self.clock()), 0  # kept: rows changed by what is committed; a call that only reads changes none
             db.execute("BEGIN IMMEDIATE")
             try:
                 self._settle(db, now)
                 db.execute("COMMIT")
+                kept = db.total_changes
                 db.execute("BEGIN IMMEDIATE")
                 result = work(db, now)
                 db.execute("COMMIT")
+                kept = db.total_changes
                 return result
             except BaseException:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise
+            finally:
+                if kept:  # only after the commit, so that whoever is woken can read it
+                    before, after = self.changes.bump()
+                    if told:
+                        told(before, after, kept)
 
     def _look(self, work):
         """Only reading, and SQLite holds it to that. Overdue watches are left to the next write or minute."""

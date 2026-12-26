@@ -32,6 +32,15 @@ The consent, appearance, journal and backup formats are unchanged. The record st
 
 Server installation files, proxy settings, service units and restore scripts are not part of this repository.
 
+## How open screens hear of changes, and stopping
+
+A screen that is looked at keeps one `GET /api/wait?v=` request open. The server answers it when something has been committed, or after 25 seconds, with a version number and nothing else; the screen then asks for its data as before. It needs the owner's session, checked again when it is answered. At most 32 such requests wait at once, and further ones get 503.
+
+- A proxy in front must allow a request that stays silent for 25 seconds and must not hold back its response. Without that, or with an older server, screens go back to asking every 3 to 10 seconds.
+- Each visible window holds one connection. Over HTTP/1.1 a browser allows about six to one origin, so serve the origin over HTTP/2 where many windows are kept open.
+- What another process writes to the data directory is not announced. Screens still ask for everything every 30 seconds.
+- On SIGTERM waiting requests are answered at once. Uploads and writes under way are finished first and the server sets no time limit on them, so the service manager's stop timeout is what bounds a stop.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

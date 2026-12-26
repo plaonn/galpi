@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
@@ -745,7 +746,18 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
     )
     looks = Looks(data / "looks.sqlite3", look_registrations(tokens, oauth))
     web = Web(store, data / "web-password", chats=chats, wrote=hooks.bell.set, brands=data / "brands.json", looks=looks)
-    return front(mcp.streamable_http_app(), web, tokens, set(hosts), hooks, oauth)
+    app = front(mcp.streamable_http_app(), web, tokens, set(hosts), hooks, oauth)
+    app.stopping = store.changes.close  # for whoever serves it: see Served
+    return app
+
+
+class Served(uvicorn.Server):
+    """Told to stop, it first lets the waiting screens go; uvicorn would otherwise sit out their waits. Nothing else is cut short: an upload or
+    a write under way is finished, however long it takes, and so no time limit is set on stopping."""
+
+    async def shutdown(self, sockets=None):
+        self.config.app.stopping()
+        await super().shutdown(sockets=sockets)
 
 
 def main():
@@ -766,8 +778,14 @@ def main():
     resolved = args.data.resolve()
     journal = args.file_journal or (resolved.parent / "file-journal" if resolved.name == "data" else None)
     checkpoint = args.file_checkpoint or (resolved.parent / "file-checkpoint" if resolved.name == "data" else None)
-    uvicorn.run(make_app(args.data, args.host_name, journal=journal, journal_key=args.file_journal_key, checkpoint=checkpoint), host="127.0.0.1", port=args.port,
-                access_log=False, log_level="warning", proxy_headers=False)
+    app = make_app(args.data, args.host_name, journal=journal, journal_key=args.file_journal_key, checkpoint=checkpoint)
+    server = Served(uvicorn.Config(app, host="127.0.0.1", port=args.port, access_log=False, log_level="warning", proxy_headers=False))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        sys.exit(3)  # as uvicorn.run does when it cannot start
 
 
 if __name__ == "__main__":
