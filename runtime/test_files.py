@@ -815,7 +815,8 @@ class Served(unittest.TestCase):
             self.assertEqual((len(got.content), "unread" in json.loads(got.content[0].text)), (1, True))
         self.assertEqual(self.ok("elm", "list_attachments", chat=chat)["total"], 4)
 
-        other = [self.ok("lark", "read_chat", chat=chat), self.ok("lark", "read_context", chat=self.branch("lark")), self.ok("lark", "inbox"),
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": chat}))[0].isError)
+        other = [self.ok("lark", "read_context", chat=self.branch("lark")), self.ok("lark", "inbox"),
                  self.ok("lark", "list_attachments"), self.ok("lark", "list_attachments", chat=chat), self.ok("lark", "my_chats"), self.ok("lark", "search", query="비밀")]
         for seen in other:
             self.assertNotIn(NAME, json.dumps(seen, ensure_ascii=False))

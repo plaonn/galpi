@@ -151,7 +151,7 @@ class Whose(StepCase):
             with self.subTest(who):
                 self.refused("elm의 대화", self.c.change_steps, who, self.branch, 1, "r", [ADD("x")])
                 self.refused("elm의 대화", self.c.steps, who, self.branch)
-        self.assertNotIn("steps", self.c.read(self.branch, me="lark"))
+        self.refused("내 대화가 아닙니다", self.c.read, self.branch, me="lark")
         self.assertNotIn("steps", self.c.read(self.branch))
         self.assertEqual(self.version(), 1)
 

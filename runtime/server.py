@@ -32,6 +32,7 @@ from hooks import Hooks
 from looks import Looks, look_registrations
 from oauth import OAuth, load
 from store import Refused, Store
+from version_info import VersionRegistry
 from web import Web
 
 INSTRUCTIONS = """\
@@ -763,7 +764,8 @@ def registrations(tokens, oauth):
     return of
 
 
-def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint=None):
+def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint=None,
+             version_file=None, version_history_file=None, version=None):
     tokens = Tokens(data / "tokens")
     tokens.load()
     settings = load(data)
@@ -783,7 +785,10 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
         enable_dns_rebinding_protection=True, allowed_hosts=hosts + [f"{h}:*" for h in hosts], allowed_origins=[]
     )
     looks = Looks(data / "looks.sqlite3", look_registrations(tokens, oauth))
-    web = Web(store, data / "web-password", chats=chats, wrote=hooks.bell.set, brands=data / "brands.json", looks=looks)
+    runtime_version = version if version is not None else VersionRegistry.from_launch(
+        version_file=version_file, history_file=version_history_file, clock=clock
+    )
+    web = Web(store, data / "web-password", chats=chats, wrote=hooks.bell.set, brands=data / "brands.json", looks=looks, version=runtime_version)
     app = front(mcp.streamable_http_app(), web, tokens, set(hosts), hooks, oauth)
     app.stopping = store.changes.close  # for whoever serves it: see Served
     return app
@@ -811,12 +816,15 @@ def main():
     serve.add_argument("--file-journal", type=Path, help="folder of the journal of attached files (default: sibling file-journal outside data/)")
     serve.add_argument("--file-journal-key", type=Path, help="its key (default: in that folder)")
     serve.add_argument("--file-checkpoint", type=Path, help="independent signed head/checkpoint outside data/ (default: sibling file-checkpoint)")
+    serve.add_argument("--version-file", type=Path, help="optional launch-fixed version metadata JSON file (default: GALPI_VERSION_FILE)")
+    serve.add_argument("--version-history-file", type=Path, help="optional append-only deployment history JSONL file (default: GALPI_VERSION_HISTORY_FILE)")
     args = parser.parse_args()
     os.umask(0o077)
     resolved = args.data.resolve()
     journal = args.file_journal or (resolved.parent / "file-journal" if resolved.name == "data" else None)
     checkpoint = args.file_checkpoint or (resolved.parent / "file-checkpoint" if resolved.name == "data" else None)
-    app = make_app(args.data, args.host_name, journal=journal, journal_key=args.file_journal_key, checkpoint=checkpoint)
+    app = make_app(args.data, args.host_name, journal=journal, journal_key=args.file_journal_key, checkpoint=checkpoint,
+                   version_file=args.version_file, version_history_file=args.version_history_file)
     server = Served(uvicorn.Config(app, host="127.0.0.1", port=args.port, access_log=False, log_level="warning", proxy_headers=False))
     try:
         server.run()

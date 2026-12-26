@@ -17,6 +17,8 @@ Keep all data outside the checkout. Both `admin.py` and `server.py` require an e
 | `GALPI_MOBILE_DIAG_UNTIL` | Optional UTC expiry for short-lived, redacted diagnostics. Disabled by default. |
 | `GALPI_LARK_ALIAS`, `GALPI_SPRUCE_ALIAS` | Optional existing palette labels for the neutral and green palettes in `brands.json`. |
 | `GALPI_AGE_BIN`, `GALPI_BACKUP_HOST` | Optional path to age and explicit SSH alias for a pull. A remote pull also requires `--remote-dir`. |
+| `GALPI_VERSION_FILE`, `GALPI_VERSION_HISTORY_FILE` | Optional paths to launch-fixed version metadata JSON and append-only deployment history JSONL (`--version-file` / `--version-history-file` override). When omitted, the server starts normally and reports `status="unknown"` without reading `git` or `main`. |
+| `GALPI_BUILD_ID`, `GALPI_COMMIT_SHA`, `GALPI_PREVIOUS_SHA`, `GALPI_INCLUDED_PRS`, `GALPI_DEPLOY_STARTED_AT`, `GALPI_DEPLOY_SUCCEEDED_AT`, `GALPI_ROLLBACK`, `GALPI_OCI_VERSION`, `GALPI_OCI_REVISION`, `GALPI_OCI_DIGEST` | Optional explicit launch environment injection when `GALPI_VERSION_FILE` is not used. Public OCI metadata is independent and never fabricated. See [version and reconciler contract](../docs/version-and-reconciler.md). |
 
 The server and administrative commands must agree on these settings. Supply any existing client label, exact approved callback, login cookie prefix, port and integration name externally before attempting compatibility testing. Never infer them from a request. OAuth remains optional. Its private mode-0600 configuration contains the base origin, loopback login check, owner, assistant list and optional preissued entries. Test origins such as `https://chatgpt.example` are inert placeholders.
 
