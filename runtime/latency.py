@@ -28,7 +28,7 @@ TICK = 0.25  # how often the event loop is asked whether it is late
 NAME = "latency.jsonl"
 BOUNDS = (1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500, 700, 1000, 1500, 2000, 3000, 5000, 7000,
           10000, 15000, 20000, 30000, 60000, 120000)  # ms: a percentile is the top of the step it falls in
-STAGES = ("auth", "queue", "db_open", "db_lock", "db_exec", "db_commit", "db_read", "encode")
+STAGES = ("auth", "gate", "queue", "db_open", "db_lock", "db_exec", "db_commit", "db_read", "encode")
 METHODS = ("GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS")
 
 _current = ContextVar("latency", default=None)
@@ -38,6 +38,7 @@ _nothing = nullcontext()
 class Trace:
     def __init__(self, route):
         self.route, self.stages, self.tx, self.failed = route, {}, 0, None
+        self.reads = self.wal = self.sent = 0  # transactions that only read, the largest write-ahead log met, bytes of the answer
         self.wait = self.recv = 0.0
 
     def add(self, name, seconds):
@@ -55,6 +56,8 @@ class _Stage:
         self.trace.add(self.name, time.monotonic() - self.began)
         if self.name == "db_lock" and kind is None:
             self.trace.tx += 1
+        elif self.name == "db_read":
+            self.trace.reads += 1
         if kind and issubclass(kind, sqlite3.Error):
             self.trace.failed = self.name  # which step, never what it said
 
@@ -77,6 +80,17 @@ def waited(seconds):
     trace = _current.get()
     if trace is not None:
         trace.wait += seconds
+
+
+def wal(path):
+    """How long the write-ahead log beside this database is now: its size, nothing of its name or content. Asked before the connection closes, for the
+    last one to close empties it."""
+    trace = _current.get()
+    if trace is not None:
+        try:
+            trace.wal = max(trace.wal, os.stat(f"{path}-wal").st_size)
+        except OSError:
+            pass  # there is none: nothing was written since it was emptied
 
 
 def queued(work):
@@ -120,10 +134,11 @@ class _Seen:
 
     def __init__(self):
         self.count = self.slow = self.errors = 0
-        self.max = self.wait_max = self.lock_max = self.exec_max = 0.0
+        self.max = self.wait_max = self.lock_max = self.exec_max = self.read_max = self.gate_max = 0.0
+        self.tx = self.reads = self.sent = self.same = 0  # transactions that may write and that only read, bytes answered, answers of "not modified"
         self.steps = [0] * (len(BOUNDS) + 1)
 
-    def add(self, ms, trace, slow, error):
+    def add(self, ms, trace, slow, error, status=None):
         self.count += 1
         self.slow += slow
         self.errors += error
@@ -131,6 +146,12 @@ class _Seen:
         self.wait_max = max(self.wait_max, _ms(trace.wait))
         self.lock_max = max(self.lock_max, _ms(trace.stages.get("db_lock", 0.0)))
         self.exec_max = max(self.exec_max, _ms(trace.stages.get("db_exec", 0.0)))
+        self.read_max = max(self.read_max, _ms(trace.stages.get("db_read", 0.0)))
+        self.gate_max = max(self.gate_max, _ms(trace.stages.get("gate", 0.0)))
+        self.tx += trace.tx
+        self.reads += trace.reads
+        self.sent += trace.sent
+        self.same += status == 304
         self.steps[next((i for i, top in enumerate(BOUNDS) if ms <= top), len(BOUNDS))] += 1
 
     def percentile(self, share):
@@ -143,7 +164,9 @@ class _Seen:
     def said(self):
         out = {"count": self.count, "slow": self.slow, "errors": self.errors, "p50_ms": self.percentile(50),
                "p95_ms": self.percentile(95), "max_ms": self.max}
-        out |= {key: value for key, value in (("wait_max_ms", self.wait_max), ("db_lock_max_ms", self.lock_max), ("db_exec_max_ms", self.exec_max)) if value}
+        out |= {key: value for key, value in (("wait_max_ms", self.wait_max), ("db_lock_max_ms", self.lock_max), ("db_exec_max_ms", self.exec_max),
+                                               ("db_read_max_ms", self.read_max), ("gate_max_ms", self.gate_max), ("db_tx", self.tx), ("db_reads", self.reads),
+                                               ("sent_bytes", self.sent), ("not_modified", self.same)) if value}
         return out
 
 
@@ -163,7 +186,7 @@ class Recorder:
 
     def _fresh(self, now):
         self.key, self.began = int(now // self.window), now
-        self.routes, self.lines, self.unlisted, self.lag_max, self.lags = {}, 0, 0, 0.0, 0
+        self.routes, self.lines, self.unlisted, self.lag_max, self.lags, self.wal_max = {}, 0, 0, 0.0, 0, 0
 
     def _roll(self, now, last=False):
         """With the lock held: hand the window that is over to the writer and start the next."""
@@ -172,7 +195,7 @@ class Recorder:
         if self.routes or self.lags or self.dropped:
             self._put({"kind": "window", "start": utc(self.began), "end": utc(min(now, (self.key + 1) * self.window)), "pid": os.getpid(),
                        "loop_lag_max_ms": _ms(self.lag_max), "loop_lags_over_slow": self.lags, "lines_over_limit": self.unlisted,
-                       "lines_dropped": self.dropped, "routes": {name: seen.said() for name, seen in sorted(self.routes.items())}})
+                       "lines_dropped": self.dropped, "wal_max_bytes": self.wal_max, "routes": {name: seen.said() for name, seen in sorted(self.routes.items())}})
             self.dropped = 0
         self._fresh(now)
 
@@ -201,15 +224,16 @@ class Recorder:
             self.inflight -= 1
             now = self.clock()
             self._roll(now)
-            self.routes.setdefault(trace.route, _Seen()).add(_ms(active), trace, slow, error)
+            self.routes.setdefault(trace.route, _Seen()).add(_ms(active), trace, slow, error, status)
+            self.wal_max = max(self.wal_max, trace.wal)
             if not slow:
                 return
             lag = max((late for ended, late in self.stalls if ended > began), default=0.0)
             record = {"kind": "slow", "start": utc(at), "end": utc(now), "pid": os.getpid(), "route": trace.route, "method": method,
                       "status": status, "outcome": outcome, "active_ms": _ms(active), "total_ms": _ms(total), "wait_ms": _ms(trace.wait),
                       "recv_ms": _ms(trace.recv), "to_response_ms": None if to_start is None else _ms(to_start),
-                      "send_ms": None if to_start is None else _ms(total - to_start), "db_tx": trace.tx, "inflight": inflight,
-                      "loop_lag_ms": _ms(lag)}
+                      "send_ms": None if to_start is None else _ms(total - to_start), "db_tx": trace.tx, "db_reads": trace.reads, "wal_bytes": trace.wal,
+                      "sent_bytes": trace.sent, "inflight": inflight, "loop_lag_ms": _ms(lag)}
             record |= {f"{name}_ms": _ms(trace.stages[name]) for name in STAGES if name in trace.stages}
             if trace.failed:
                 record["db_failed"] = trace.failed
@@ -338,6 +362,8 @@ def timed(app, record):
             if message["type"] == "http.response.start":
                 status, to_start, answering = message["status"], time.monotonic() - began, True
                 streamed = any(k.lower() == b"content-type" and v.startswith(b"text/event-stream") for k, v in message.get("headers", ()))
+            elif message["type"] == "http.response.body":
+                trace.sent += len(message.get("body", b""))
             await send(message)
 
         token, outcome = _current.set(trace), "error"
