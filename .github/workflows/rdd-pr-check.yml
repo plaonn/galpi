@@ -1,0 +1,104 @@
+name: RDD PR check (warn)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rdd-pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-pr:
+    name: rdd-check-pr (warn)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout tested revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout pinned RDD tool
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: plaonn/requirement-driven-development
+          ref: 57f6b3adc7a95bcc2437b23c2e5d31f58ef5dd53
+          path: rdd-tool
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+
+      - name: Run warning-only RDD PR trace check
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+          event = json.loads(event_path.read_text(encoding="utf-8"))
+          pr = event["pull_request"]
+          pr_body = pr.get("body") or ""
+          base_sha = pr["base"]["sha"]
+          head_sha = pr["head"]["sha"]
+
+          merge_base = subprocess.check_output(
+              ["git", "-C", "project", "merge-base", base_sha, head_sha],
+              text=True,
+          ).strip()
+
+          def has_path(commit: str, rel_path: str) -> bool:
+              out = subprocess.check_output(
+                  ["git", "--literal-pathspecs", "-C", "project", "ls-tree", "-r", "--name-only", commit, "--", rel_path],
+                  text=True,
+              )
+              return bool(out.strip())
+
+          cmd = [
+              sys.executable,
+              "-I",
+              "rdd-tool/tools/rdd/rdd.py",
+              "check-pr",
+              "--repo",
+              "project",
+              "--base",
+              base_sha,
+              "--head",
+              head_sha,
+              "--tests",
+              "tests",
+              "--trace",
+              "-",
+              "--warn",
+          ]
+          if has_path(merge_base, "docs/requirements") or has_path(head_sha, "docs/requirements"):
+              cmd.extend(["--requirements", "docs/requirements"])
+          else:
+              print("Note: PR branch predates docs/requirements; running warning-only trace check without durable requirements.")
+
+          result = subprocess.run(cmd, input=pr_body, text=True, capture_output=True)
+          if result.stdout:
+              print(result.stdout, end="")
+          if result.stderr:
+              print(result.stderr, file=sys.stderr, end="")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path and result.stdout:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(result.stdout)
+
+          sys.exit(result.returncode)
+          PY
