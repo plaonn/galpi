@@ -764,8 +764,9 @@ class Snapshot(CardCase):
         task, = self.held("표")
         manifest = self.only(task)
         approval = self.approval(manifest, task)
-        self.assertEqual(self.only(task), manifest)
+        self.assertNotEqual(self.only(task), manifest)  # read plainly, the card is an event of the task; only carrying out leaves that one card out
         migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(migration.apply_once(self.s, manifest, approval)["decision"], approval)  # the same list again: its receipt
 
     def test_words_or_changes_about_a_listed_task_need_a_new_approval(self):
         direct, moved, replied = self.held("표", "보고서", "목록")
@@ -799,21 +800,54 @@ class Snapshot(CardCase):
             db.commit()
         self.not_applied(manifest, approval, "일치하는 목록")
 
-    def test_an_unrelated_card_with_the_same_options_is_still_activity_on_the_task(self):
+    def test_only_the_exact_approval_card_is_left_out_of_what_a_list_was_made_against(self):
+        task, other = self.held("표", "보고서")
+        manifest = self.only(task)
+        looks_alike = {"title": "점심 메뉴", "reason": "점심 메뉴를 정해 주세요."}  # the same two answers, another matter
+        # an unrelated card, answered before the approval: it is part of the task's story, so the list made before it is out of date
+        self.press(self.propose(manifest, task, **looks_alike))
+        self.assertNotEqual(self.only(task), manifest)
+        manifest = self.only(task)
+        approval = self.approval(manifest, task)
+        migration.apply_once(self.s, manifest, approval)  # the card on the listed task itself, and the press on it, are left out
+
+    def test_a_card_that_only_looks_like_the_approval_hides_nothing(self):
+        task, other = self.held("표", "보고서")
+        manifest = self.only(task)
+        approval = self.approval(manifest, task)
+        card = migration.approval_card(manifest)
+        wrongly_signed = card["reason"].replace(card["reason"][-64:], "0" * 64)
+        shapes = ({"title": "점심 메뉴", "reason": "점심 메뉴를 정해 주세요."}, {"reason": wrongly_signed},
+                  {"title": card["title"].replace(card["title"][-13:-1], "0" * 12), "reason": wrongly_signed})
+        for choice in migration.CARD_OPTIONS:  # answered or refused after the approval, on the listed task
+            for wording in shapes:
+                self.press(self.propose(manifest, task, **wording), choice)
+                self.not_applied(manifest, approval, "일치하는 목록|다시 골랐")
+                fresh = self.only(task)
+                self.assertNotEqual(fresh, manifest)
+                manifest, approval = fresh, self.approval(fresh, task)
+        self.assertTrue(migration.apply_once(self.s, manifest, approval))
+
+    def test_a_card_of_this_lists_wording_on_another_task_does_not_touch_this_list(self):
+        task, other = self.held("표", "보고서")
+        manifest, theirs = self.only(task), self.only(other)
+        approval = self.approval(manifest, task)
+        self.press(self.propose(manifest, other))  # exactly this list's card, but on the other task and not the one used
+        self.assertNotEqual(self.only(other), theirs)  # the other task's story changed, so its old list is out of date
+        self.not_applied(manifest, approval, "다시 골랐")  # but the same card pressed again after the approval is a new choice, as before
+        fresh = self.only(task)  # asked anew, on a list that includes the first card as it was
+        self.assertTrue(migration.apply_once(self.s, fresh, self.approval(fresh, task)))
+        self.assertEqual(self.state(other), "held")
+
+    def test_an_exact_card_that_was_not_the_approval_used_is_activity(self):
         task, = self.held("표")
-        before = self.only(task)
-        approval = self.approval(before, task)  # the card of this very list changes nothing about the task
-        self.assertEqual(before, self.only(task))
-        unrelated = self.press(self.propose(before, task, title="점심 메뉴", reason="점심 메뉴를 정해 주세요."))  # same two answers, another matter
-        after = self.only(task)
-        self.assertNotEqual(before[0]["target"], after[0]["target"])
-        self.not_applied(before, approval, "일치하는 목록")
-        self.press(self.propose(before, task, title="저녁 메뉴", reason="저녁 메뉴를 정해 주세요."), migration.CARD_OPTIONS[1])  # a refusal, too, is activity
-        self.assertNotEqual(after[0]["target"], self.only(task)[0]["target"])
-        after = self.only(task)
-        card = migration.approval_card(after)  # a card that looks like this list's but belongs to no list
-        self.press(self.propose(after, task, reason=card["reason"].replace(card["reason"][-64:], "0" * 64)))  # looks like this list's, belongs to no list
-        self.assertNotEqual(after[0]["target"], self.only(task)[0]["target"])
+        manifest = self.only(task)
+        first = self.approval(manifest, task)
+        second = self.propose(manifest, task)  # reissued on the listed task
+        self.press(second, migration.CARD_OPTIONS[1])  # and taken back
+        self.not_applied(manifest, first)
+        fresh = self.only(task)
+        self.assertTrue(migration.apply_once(self.s, fresh, self.approval(fresh, task)))
 
     def test_taking_back_or_replacing_the_approval(self):
         task, = self.held("표")
@@ -869,7 +903,7 @@ class Snapshot(CardCase):
         manifest = self.only(task)
         for change in ({"owner": "lark"}, {"task": other}, {"target": "x"}):
             wrong = [manifest[0] | change]
-            self.not_applied(wrong, self.approval(wrong), "일치하는 목록")
+            self.not_applied(wrong, self.approval(wrong), "일치하는 목록|자기 작업")
 
     def test_a_process_that_dies_while_applying_leaves_nothing(self):
         task, = self.held("표")

@@ -178,38 +178,21 @@ CARD_OPTIONS = ["이 목록의 검수 보류를 정리", "정리하지 않음"]
 ABOUT = ("direct", "reply", "request", "command")
 
 
-def _is_approval_card(d):
-    """Whether a decision is a card that `approval_card` words for some list: its own title, options, empty advice, and a reason whose
-    last line carries the same list identifier as the title. Only the same options are not enough; the user's answer to any other card
-    that happens to offer them stays a new activity."""
-    if d is None or json.loads(d["options"]) != CARD_OPTIONS or d["advice"] != "":
-        return False
-    title = re.fullmatch(r"검수 보류 정리 승인 \(목록 ([0-9a-f]{12})\)", d["title"])
-    lines = d["reason"].split("\n")
-    last = re.fullmatch(r"검수 보류 정리 v3 · 목록 식별값 ([0-9a-f]{64})", lines[-1])
-    return bool(title and last and len(lines) == 4 and last[1][:12] == title[1] and lines[1].startswith("대상: "))
-
-
-def target(db, task):
+def target(db, task, approval=None):
     """What an approved item was listed against: who does the task, what it asks, its plan, its history and its decisions.
-    The cards that ask for the approval of a list are not part of it; any other card is, whatever its options."""
+    Every decision counts, whatever its wording. Only when a list is being carried out is its one approval card, named by its exact
+    decision id, left out: that card and the user's press on it are what put the list in effect, not something that happened to the task."""
     t = db.execute("SELECT requester,worker,holder,role,state,turn,title,goal,done_when FROM tasks WHERE id=?", (task,)).fetchone()
-
-    def approval_event(e):
-        if e["action"] != "결정":
-            return False
-        ref = str(json.loads(e["data"]).get("decision") or "")
-        return ref[:2] == "D-" and ref[2:].isdigit() and _is_approval_card(
-            db.execute("SELECT * FROM decisions WHERE id=?", (int(ref[2:]),)).fetchone())
+    ref = approval and f"D-{approval}"
     return rv.digest(canonical(dict(
         task=list(t), plan=ct.plan_for(db, task),
         history=[[e["id"], e["action"]] for e in db.execute("SELECT id,action,data FROM events WHERE ref=? ORDER BY id", (f"T-{task}",))
-                 if e["action"] not in ROUTINE and not approval_event(e)],
+                 if e["action"] not in ROUTINE and not (ref and e["action"] == "결정" and json.loads(e["data"]).get("decision") == ref)],
         decisions=[[d["id"], d["choice"], d["decided_at"], d["gone_at"]] for d in db.execute("SELECT * FROM decisions WHERE task=? ORDER BY id", (task,))
-                   if not _is_approval_card(d)])))
+                   if d["id"] != approval])))
 
 
-def eligible(db):
+def eligible(db, approval=None):
     """Only original, attributable direct messages in a conversation of the assistant who does the task. No synthetic or unknown source, no buttons."""
     gone = rv.retired(db)
     for row in db.execute("""SELECT s.*,t.worker FROM review_snapshot s JOIN tasks t ON t.id=s.task
@@ -236,7 +219,7 @@ def eligible(db):
                               (USER, mid)).fetchone()):
             continue
         yield dict(task=f"T-{row['task']}", turn=row["turn"], chat=e["chat"], message=mid, source_hash=e["hash"], basis=row["basis"],
-                   owner=row["worker"], target=target(db, row["task"]))
+                   owner=row["worker"], target=target(db, row["task"], approval))
 
 
 def cut_over(db):
@@ -246,10 +229,10 @@ def cut_over(db):
         raise Refused("전환하지 않은 저장소입니다. freeze를 먼저 실행하세요.")
 
 
-def check(db, manifest):
+def check(db, manifest, approval=None):
     """Every item of the list is exactly one of the candidates as they stand now, and none is there twice."""
     cut_over(db)
-    rows = {canonical(r) for r in eligible(db)}
+    rows = {canonical(r) for r in eligible(db, approval)}
     ct.require(type(manifest) is list and manifest and len({canonical(x) for x in manifest}) == len(manifest)
                and all(canonical(x) in rows for x in manifest), "지금의 후보와 정확히 일치하는 목록이 필요합니다. 대상이 바뀌었으면 새 목록을 만들어 새 승인 카드로 물어야 합니다.")
 
@@ -314,8 +297,10 @@ def apply_once(store, manifest, decision):
                        "이미 다른 승인으로 이행한 목록입니다.")
             return done
         ct.require(not rv.retired(db) & {x["basis"] for x in manifest}, "이미 이행한 항목이 들어 있습니다.")
-        check(db, manifest)
+        ct.require(all(type(x.get("task")) is str and x.get("message") is not None and x.get("owner") is not None for x in manifest),
+                   "목록을 확인해 주세요.")
         card, d, e = authorized(db, manifest, decision)
+        check(db, manifest, d["id"])  # as the list stands now, but for the one card and press that approved it
         receipt = dict(manifest=manifest, decision=f"D-{d['id']}", task=f"T-{d['task']}", event=e["id"], choice=d["choice"],
                        messages_through=json.loads(e["data"])["messages_through"], hash=rv.digest(canonical(card)), at=d["decided_at"])
         batch = db.execute("INSERT INTO review_batches(actor,at,decided,manifest_hash,receipt) VALUES('system',?,?,?,?)",
