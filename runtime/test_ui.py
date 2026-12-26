@@ -480,9 +480,9 @@ class Rows(Page):
                 self.assertAlmostEqual(row(self.LONG).locator("strong").bounding_box()["height"], 40, delta=1)
                 self.assertEqual(row("숙소").locator(".num.work").get_attribute("aria-label"), "진행 중인 작업 1개")
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
-                if width < 500:
+                if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
-                    page.locator("dialog").get_by_text("진행 중인 작업 1개 · 바로 아래 갈래 1개").wait_for()
+                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False))
                 page.close()
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
@@ -555,12 +555,14 @@ class Moving(Page):
         return [m["text"] for m in self.c.show(ref)["messages"] if m["from"] == "system"]
 
     def open(self, row, name):
+        """From the menu over the conversation: the list offers no such thing. The box stays while the list comes back behind it."""
         page = row(name).page
-        if page.viewport_size["width"] > 500:  # a mouse: right on the row
-            row(name).hover()
-            return row(name).locator(".graft").click()
-        row(name).locator(".row-more").click()
+        row(name).locator(".chat-row").click()
+        page.locator(".head h1", has_text=name).wait_for()
+        page.get_by_role("button", name="갈래 메뉴").click()
         page.locator("dialog").get_by_role("button", name="다른 대화 아래로 옮기기").click()
+        page.evaluate("location.hash = '#chats'")
+        page.locator(".chat-row:visible").first.wait_for()
 
     def test_it_goes_where_it_is_put_and_back(self):
         for width in (344, 390, 1440):
@@ -671,11 +673,14 @@ class Moving(Page):
         for width in (344, 1440):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
-                row("제주").locator(".row-more" if width < 500 else ".graft").focus()
+                page.goto(self.url + f"#chat/{ids['제주']}")
+                page.locator(".head h1", has_text="제주").wait_for()
+                page.get_by_role("button", name="갈래 메뉴").focus()
                 page.keyboard.press("Enter")
-                if width < 500:
-                    page.locator("dialog").get_by_role("button", name="다른 대화 아래로 옮기기").focus()
-                    page.keyboard.press("Enter")
+                page.locator("dialog").get_by_role("button", name="다른 대화 아래로 옮기기").focus()
+                page.keyboard.press("Enter")
+                page.evaluate("location.hash = '#chats'")
+                page.locator(".chat-row:visible").first.wait_for()
                 find = page.get_by_label("옮길 곳을 이름으로 찾기")
                 self.assertLessEqual(page.locator("dialog").evaluate("(e) => Math.max(e.scrollWidth - e.clientWidth, e.getBoundingClientRect().bottom - innerHeight)"), 0)
                 cut = "() => [...document.querySelectorAll('.pick')].filter((e) => [...e.querySelectorAll('b, small')].some((t) => t.getBoundingClientRect().bottom > e.getBoundingClientRect().bottom + 1)).length"
@@ -803,7 +808,7 @@ class Tracking(Page):
                     page.wait_for_timeout(550)  # a tap right after the last one is taken for a slip
                     if width < 500:
                         row(name).locator(".row-more").tap()
-                        dialog.get_by_role("button", name="보관하기").tap()
+                        page.get_by_role("menuitem", name="보관하기").tap()
                     else:
                         row(name).hover()
                         row(name).locator(".put").click()
@@ -884,7 +889,7 @@ class Beginning(Page):
             return row(name).get_by_role("button", name="새 갈래 시작").click()
         if page.viewport_size["width"] < 500:
             row(name).locator(".row-more").tap()
-            return page.locator("dialog").get_by_role("button", name="새 갈래 시작하기").tap()
+            return page.get_by_role("menuitem", name="새 갈래 시작하기").tap()
         row(name).hover()
         row(name).get_by_role("button", name="새 갈래 시작").click()
 
@@ -909,19 +914,19 @@ class Beginning(Page):
                 box.fill("바다가 보이는 곳")
                 page.get_by_role("button", name="보내기").dblclick()
                 page.locator(".message", has_text="바다가 보이는 곳").wait_for()
-                page.locator(".head h1", has_text="새 갈래").wait_for()
+                page.locator(".head h1", has_text="바다가 보이는 곳").wait_for()
                 made = [c for i, c in self.chats().items() if c["parent"] == ids[f"숙소{width}"]]
                 self.assertEqual((len(made), page.locator(".message").count(), box.input_value()), (1, 1, ""))
                 page.locator(".path a").last.click()  # above it says when it began, and with what
                 line = page.locator(".began")
                 line.get_by_text("바다가 보이는 곳").wait_for()
-                self.assertEqual((line.count(), line.locator("a").get_attribute("aria-label"), line.locator(".name").count()), (1, "새 갈래 열기. 첫 메시지: 바다가 보이는 곳", 0))
+                self.assertEqual((line.count(), line.locator("a").get_attribute("aria-label"), line.locator(".name").count()), (1, "새 갈래 ‘바다가 보이는 곳’ 열기. 첫 메시지: 바다가 보이는 곳", 0))
                 self.assertEqual(line.locator(".first").inner_text(), "바다가 보이는 곳")
                 self.assertGreaterEqual(line.locator("a").bounding_box()["height"], 44)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 line.locator("a").focus()
                 page.keyboard.press("Enter")
-                page.locator(".head h1", has_text="새 갈래").wait_for()
+                page.locator(".head h1", has_text="바다가 보이는 곳").wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
                 page.locator("dialog").get_by_role("button", name="처음 갈라진 말 보기").click()
                 page.locator(".began.target").wait_for()
@@ -972,7 +977,7 @@ class Beginning(Page):
                 other.locator(".composer textarea").wait_for()
                 self.assertEqual(other.locator(".composer textarea").input_value(), words)
                 page.get_by_role("button", name="보내기").click()
-                self.until([("새 갈래", 1)], lambda: self.said(words))  # once, below the base one, and unnamed until somebody names it
+                self.until([(words, 1)], lambda: self.said(words))  # once, below the base one, with its first words as provisional title
                 page.locator(".message", has_text=words).wait_for()
                 self.until("", other.locator(".composer textarea").input_value)  # the other tab does not offer it again
                 other.locator(".composer textarea").fill("다른 이야기")
@@ -1013,7 +1018,7 @@ class Beginning(Page):
         self.until("쓰던 말", page.locator(".composer textarea").input_value)
         self.assertEqual((page.locator(".path a").all_inner_texts(), page.locator(".unsent").count(), self.chats()[ids["여행"]]["archived"]), (["elm"], 0, True))
         page.get_by_role("button", name="보내기").click()
-        self.until([("새 갈래", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
+        self.until([("쓰던 말", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
         page.locator(".message", has_text="쓰던 말").wait_for()
         self.assertEqual(self.errors, [])
 
@@ -1235,11 +1240,11 @@ class SiblingOrder(Page):
                 siblings = lambda: [t for t in page.locator(".chat-row:visible strong").all_inner_texts() if t in (f"앞{width}", f"중간{width}", f"끝{width}", f"새{width}", "새 갈래")]
                 self.assertEqual(siblings(), [f"앞{width}", f"중간{width}", f"끝{width}"])
                 self.assertEqual(page.locator("[draggable='true']").count(), 0)
-                if width < 500:
-                    row(f"끝{width}").locator(".row-more").tap()
-                else:
-                    row(f"끝{width}").hover()
-                    row(f"끝{width}").locator(".row-more").click()
+                def menu_of(ref, name):
+                    page.goto(self.url + f"#chat/{ref}")
+                    page.locator(".head h1", has_text=name).wait_for()
+                    page.get_by_role("button", name="갈래 메뉴").click()
+                menu_of(z, f"끝{width}")
                 box = page.locator("dialog")
                 box.get_by_text("같은 단계의 갈래 순서").wait_for()
                 self.assertLessEqual(box.evaluate("(e) => Math.max(e.scrollWidth - e.clientWidth, e.getBoundingClientRect().right - innerWidth)"), 0)
@@ -1250,16 +1255,14 @@ class SiblingOrder(Page):
                 self.assertTrue(box.get_by_role("button", name="아래로", exact=True).is_disabled())
                 self.assertTrue(box.get_by_role("button", name="생성순으로 초기화", exact=True).is_disabled())
                 box.get_by_role("button", name="맨 위로", exact=True).click()
+                page.goto(self.url + "#chats")
                 self.until([f"끝{width}", f"앞{width}", f"중간{width}"], siblings)
                 self.c.change("user", a, archived=True)
                 page.evaluate("refresh(true)")
                 self.until([f"끝{width}", f"중간{width}"], siblings)
-                if width < 500:
-                    row(f"중간{width}").locator(".row-more").tap()
-                else:
-                    row(f"중간{width}").hover()
-                    row(f"중간{width}").locator(".row-more").click()
+                menu_of(b, f"중간{width}")
                 box.get_by_role("button", name="위로", exact=True).click()
+                page.goto(self.url + "#chats")
                 self.until([f"중간{width}", f"끝{width}"], siblings)
                 self.c.change("user", a, archived=False)
                 page.evaluate("refresh(true)")
@@ -1267,7 +1270,7 @@ class SiblingOrder(Page):
                 # New draft stays at the bottom under its parent
                 if width < 500:
                     row(f"묶음{width}").locator(".row-more").tap()
-                    box.get_by_role("button", name="새 갈래 시작하기").tap()
+                    page.get_by_role("menuitem", name="새 갈래 시작하기").tap()
                 else:
                     row(f"묶음{width}").hover()
                     row(f"묶음{width}").get_by_role("button", name="새 갈래 시작").click()
@@ -1394,6 +1397,9 @@ class Points(Page):
     def leads(self, page):
         return page.locator("dialog .lead b").all_inner_texts()
 
+    def offered(self, page):
+        return page.locator(".row-menu [role=menuitem]").all_inner_texts()
+
     def from_row(self, page, row, name, keys=False):
         more = row(name).locator(".row-more")
         if page.viewport_size["width"] < 500:
@@ -1424,25 +1430,30 @@ class Points(Page):
                 errors = []
                 page.on("pageerror", lambda e: "ViewTransition" in str(e) or errors.append(str(e)))
                 for keys in ((False,) if width < 500 else (False, True)):
-                    for label, words in ((self.FIRST, "제주"), (self.NOW, "‘제주’ 갈래를 여기에 옮겼어요.")):
-                        page.goto(self.url + "#chats")
+                    page.goto(self.url + "#chats")
+                    self.from_row(page, row, "제주", keys)
+                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", self.NOW])
+                    self.assertEqual(page.get_by_role("menuitem", name=self.NOW).get_attribute("title"), "elm · 올해")
+                    page.get_by_role("menuitem", name=self.NOW).click()
+                    self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
+                    if width > 500:  # the list is beside it: the same again from the conversation it leads to
+                        page.locator(".scroll").first.evaluate("(e) => { e.scrollTop = e.scrollHeight; }")
                         self.from_row(page, row, "제주", keys)
-                        self.assertEqual(self.leads(page), [self.FIRST, self.NOW])
-                        self.assertEqual(page.locator("dialog .lead small").all_inner_texts(), ["elm", "elm · 올해"])
-                        self.assertGreaterEqual(page.locator("dialog .lead").first.bounding_box()["height"], 44)
-                        page.locator("dialog").get_by_role("button", name=label).click()
-                        self.lands(page, words)
-                        if width > 500:  # the list is beside it: the same again from the conversation it leads to
-                            page.locator(".scroll").first.evaluate("(e) => { e.scrollTop = e.scrollHeight; }")
-                            self.from_row(page, row, "제주", keys)
-                            page.locator("dialog").get_by_role("button", name=label).click()
-                            self.lands(page, words)
+                        page.get_by_role("menuitem", name=self.NOW).click()
+                        self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
+                page.goto(self.url + f"#chat/{ids['제주']}")  # where it first started is still over the conversation
+                page.locator(".head h1", has_text="제주").wait_for()
+                page.get_by_role("button", name="갈래 메뉴").click()
+                self.assertEqual(page.locator("dialog .lead small").all_inner_texts(), ["elm", "elm · 올해"])
+                self.assertGreaterEqual(page.locator("dialog .lead").first.bounding_box()["height"], 44)
+                page.locator("dialog").get_by_role("button", name=self.FIRST).click()
+                self.lands(page, "제주")
                 page.goto(self.url + "#chat/H-1")  # already in it, at another place
                 page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
                 if width > 500:
                     self.from_row(page, row, "제주")
-                    page.locator("dialog").get_by_role("button", name=self.FIRST).click()
-                    self.lands(page, "제주")
+                    page.get_by_role("menuitem", name=self.NOW).click()
+                    self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
                 page.goto(self.url + f"#chat/{ids['제주']}")
                 page.locator(".head h1", has_text="제주").wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
@@ -1516,11 +1527,10 @@ class Points(Page):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
                 self.assertEqual([row(n).locator(".row-more").count() for n in ("elm", "lark")], [0, 0])
-                self.from_row(page, row, "제주")
-                self.assertEqual((self.leads(page), page.locator("dialog .menu > button b").all_inner_texts()), ([self.FIRST], ["새 갈래 시작하기", self.FIRST, "보관하기", "다른 대화 아래로 옮기기"]))
-                page.keyboard.press("Escape")
-                self.assertTrue(row("바로").locator(".row-more").is_visible())  # siblings under elm can be reordered from the menu
-                self.assertEqual(row("나래 것").locator(".row-more").is_visible(), width < 500)  # sole child without leads needs no mouse menu
+                for name in ("제주", "바로", "나래 것"):  # no order, no other parent, no first words: the two things for every branch
+                    self.from_row(page, row, name)
+                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False), name)
+                    page.keyboard.press("Escape")
                 page.goto(self.url + f"#chat/{bare}")
                 page.locator(".head h1", has_text="바로").wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
@@ -1554,8 +1564,10 @@ class Points(Page):
                 page, names, row = self.list_at(width)
                 page.locator(".keep input:visible").check()
                 row("안").wait_for()
-                self.from_row(page, row, "안", keys=width > 500)
-                self.assertEqual(page.locator("dialog button b").all_inner_texts(), [self.FIRST])
+                self.assertEqual(row("안").locator(".row-acts").count(), 0)  # nothing to do with it from the list
+                self.assertEqual(row("안").locator(".away-mark").get_attribute("title"), "보관한 갈래")
+                page.goto(self.url + f"#chat/{ids['안']}")
+                page.get_by_role("button", name="갈래 메뉴").click()
                 self.assertEqual(page.locator("dialog .lead small").inner_text(), "elm · 위 (보관됨)")
                 page.locator("dialog .lead").click()
                 self.lands(page, "안")
@@ -1576,9 +1588,14 @@ class Points(Page):
                 row(names[-1]).scroll_into_view_if_needed()
                 self.assertGreater(row(names[-1]).locator("strong").evaluate("(e) => e.getBoundingClientRect().width"), 40)
                 self.from_row(page, row, names[-1])
-                self.assertEqual(self.leads(page), [self.FIRST])
-                self.assertEqual(page.locator("dialog").get_by_role("button", name="다른 대화 아래로 옮기기").count(), int(not gone))
-                page.locator("dialog .lead").click()
+                self.assertEqual(self.offered(page), ["보관하기"] if gone else ["새 갈래 시작하기", "보관하기"])
+                self.assertLessEqual(page.locator(".row-menu").evaluate("(e) => { const b = e.getBoundingClientRect(); return Math.max(b.right - innerWidth, b.bottom - innerHeight, -b.left, -b.top); }"), 0)
+                page.keyboard.press("Escape")
+                row(names[-1]).locator(".chat-row").click()
+                page.locator(".head h1", has_text=names[-1]).wait_for()
+                page.get_by_role("button", name="갈래 메뉴").click()
+                page.locator("dialog .lead").focus()  # by key: on a phone the long way above a conversation this deep widens the page
+                page.keyboard.press("Enter")
                 self.lands(page, names[-1])
                 page.locator(".head h1", has_text=names[-2]).wait_for()
                 page.close()
@@ -1594,7 +1611,7 @@ class PutAway(Page):
     def put(self, page, row, name):
         if page.evaluate("matchMedia('(any-pointer: coarse)').matches"):
             row(name).locator(".row-more").tap()
-            page.locator("dialog").get_by_role("button", name="보관하기").tap()
+            page.get_by_role("menuitem", name="보관하기").tap()
         else:
             row(name).hover()
             row(name).locator(".put").click()
@@ -1614,7 +1631,7 @@ class PutAway(Page):
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity)), ("0", "0"))
                     row("맛집").hover()
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity), row("숙소").locator(".put").evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "1", "0", "0"))
-                    spots = [row("맛집").locator(x).bounding_box() for x in (".row-more", ".graft", ".put")]
+                    spots = [row("맛집").locator(x).bounding_box() for x in (".sprout", ".put", ".row-more")]
                     self.assertTrue(all(a["x"] + a["width"] <= b["x"] + .5 for a, b in zip(spots, spots[1:])), spots)  # side by side
                 else:
                     box = more.bounding_box()
@@ -1671,6 +1688,15 @@ class PutAway(Page):
                 notice.get_by_role("button").click()
                 self.until(0, lambda: row("상위").get_by_text("보관됨").count())
                 self.assertFalse(self.away(ids["상위"]))
+                # Assistant archiving the parent alone keeps the active child visible and accessible in the UI
+                self.c.change("elm", ids["상위"], archived=True)
+                page.evaluate("refresh(true)")
+                self.until(1, lambda: row("상위").get_by_text("보관됨").count())
+                self.assertEqual(names(), was)
+                row("하위").locator("a").click()
+                page.locator(".head h1", has_text="하위").wait_for()
+                page.locator(".path a", has_text="상위 (보관됨)").wait_for()
+                self.c.change("user", ids["상위"], archived=False)
                 page.close()
 
     def test_from_the_conversation_itself(self):
@@ -1956,6 +1982,7 @@ class PutAway(Page):
         ids = self.grow("가", "나")
         page, names, row = self.list_at(1440)
         row("나").locator("a").focus()
+        page.keyboard.press("Tab")  # a new branch, then putting away: as they stand
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate("[document.activeElement.dataset.put, document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [ids["나"], "‘나’ 보관", "1"])
         page.keyboard.press("Enter")
@@ -3626,16 +3653,62 @@ class StepsShown(Page):
     """The list of steps of a branch: seen by the user, written by nobody on the screen. On a phone and a desk, in two engines."""
     engines, at, fits = AskedAgain.engines, AskedAgain.at, AskedAgain.fits
 
-    def listed(self):
+    def listed(self, *, local=False):
         branch = self.grow("여행")["여행"]
-        self.c.say(branch, "숙소 잡아 줘")
-        m = self.c.read(branch)["waiting"][-1]["id"]
-        task = self.c.reply("elm", branch, [m], "네", "taking", "숙소 잡기", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        source = branch if local else "H-1"  # also exercise a reference to a direct task
+        self.c.say(source, "숙소 잡아 줘")
+        m = self.c.read(source)["waiting"][-1]["id"]
+        task = self.c.reply("elm", source, [m], "네", "taking", "숙소 잡기", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
         add = lambda text, **more: {"do": "add", "text": text, **more}
-        out = self.c.change_steps("elm", branch, 0, "계획", [add("날짜 정하기", status="done", evidence="3월 첫 주로 정함"), add("숙소 잡기", task=task),
+        out = self.c.change_steps("elm", branch, self.c.steps("elm", branch)["version"], "계획", [add("날짜 정하기", after=0, status="done", evidence="3월 첫 주로 정함"), add("숙소 잡기", task=task),
                                                           add("표 사기"), add("짐 싸기 " + "띄어쓰기없는긴낱말" * 12), add("렌터카")])
-        self.c.change_steps("elm", branch, 1, "대중교통을 쓰기로 함", [{"do": "remove", "step": out["steps"][-1]["step"]}])
+        self.c.change_steps("elm", branch, out["version"], "대중교통을 쓰기로 함", [{"do": "remove", "step": out["steps"][-1]["step"]}])
         return branch, task
+
+    def test_branch_tasks_open_through_one_step_or_directly_from_now(self):
+        branch = self.grow("여행")["여행"]
+        tasks = []
+        for title in ("좌석 선택", "기차표 예약"):
+            self.c.say(branch, title)
+            m = self.c.read(branch)["waiting"][-1]["id"]
+            tasks.append(self.c.reply("elm", branch, [m], "네", "taking", title, "결과", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"])
+        out = self.c.steps("elm", branch)
+        step = out["steps"][0]["step"]
+        self.c.change_steps("elm", branch, out["version"], "같은 단계", [
+            dict(do="edit", step=step, text="교통편 결정"), dict(do="own", step=step, task=tasks[1]),
+            dict(do="add", sequence=1, text="숙소 선택"), dict(do="add", sequence=2, text="렌터카", status="dropped")])
+        self.c.done("elm", tasks[1], 1, "completed", "예약 정보", [PROOF])
+        for engine, browser in self.engines():
+            for width in (320, 1280):
+                with self.subTest(engine, width=width):
+                    errors = []
+                    page = self.at(browser, width, f"#chat/{branch}", errors)
+                    press = lambda target: target.tap() if width == 320 else target.click()
+                    if width == 320:
+                        press(page.locator("#strip", has_text="걸음"))
+                    rows = page.locator(".progress-steps > li")
+                    rows.first.wait_for()
+                    self.assertEqual(rows.evaluate_all("(items) => items.map(i => i.value)"), [1, 1, 2])
+                    self.assertIn("포기", rows.last.inner_text())
+                    owned = page.locator(f'[data-step="{step}"]')
+                    self.assertIn("교통편 결정", owned.inner_text())
+                    self.assertEqual(owned.locator(".task").count(), 2)
+                    self.assertEqual(page.locator(".task").count(), 2)
+                    self.assertEqual(page.locator(".by-step").evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+                    item = owned.locator(f"#own-{tasks[1]}")
+                    press(item.locator("summary"))
+                    press(item.get_by_role("link", name="작업 보기"))
+                    page.wait_for_url(f"**#task/{tasks[1]}")
+                    page.get_by_role("button", name="수락하고 끝내기").wait_for()
+                    self.fits(page)
+                    page.goto(self.url + "#now")
+                    card = page.locator(".g-mine .row", has_text="기차표 예약")
+                    card.wait_for()
+                    press(card)
+                    page.locator(f"#ask-R-{tasks[1]}").get_by_role("button", name="수락하고 끝내기").wait_for()
+                    self.assertEqual(page.locator("#drop").count(), 0)
+                    self.assertEqual(errors, [])
+                    page.context.close()
 
     def test_read_on_a_phone_and_a_desk(self):
         branch, task = self.listed()
@@ -3692,7 +3765,7 @@ class StepsShown(Page):
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), f"#task/{task}")
 
     def test_the_list_of_branches_says_it_after_what_was_there(self):
-        branch, task = self.listed()
+        branch, task = self.listed(local=True)
         self.s.done("elm", task, 1, "completed", "잡음", [PROOF])  # the user's turn now, and nothing is being done
         for width in (390, 1280):
             with self.subTest(width=width):
@@ -3701,7 +3774,9 @@ class StepsShown(Page):
                 self.until(["내 차례 1", "남음 3"], lambda: [t for t in marks.all_inner_texts() if not t.startswith("새 글")])
                 self.fits(page)
         self.c.act(task, 2, "accept")
-        self.c.change_steps("elm", branch, 2, "시작", [{"do": "status", "step": 3, "status": "doing", "evidence": "예매 중"}])
+        out = self.c.steps("elm", branch)
+        target = next(s["step"] for s in out["steps"] if s["text"] == "표 사기")
+        self.c.change_steps("elm", branch, out["version"], "시작", [{"do": "status", "step": target, "status": "doing", "evidence": "예매 중"}])
         page, names, row = self.list_at(390)
         self.assertEqual(row("여행").get_by_role("img", name="걸음 진행 중").inner_text(), "진행")
         self.assertNotIn("남음", row("여행").inner_text())

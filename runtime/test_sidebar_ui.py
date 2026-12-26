@@ -18,7 +18,7 @@ WRONG = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r)
   const out = [], name = r.querySelector("strong").textContent, at = (e) => e.getBoundingClientRect(), places = at(r.querySelector(".marks"));
   const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
   for (const b of r.querySelectorAll(".marks .badge")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
-  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
+  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (!b.closest(".row-acts") && meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
   if (at(r).right > innerWidth || r.scrollWidth > r.clientWidth + 1) out.push([name, "over the edge"]);
   return out; })"""
 
@@ -83,7 +83,7 @@ class Sidebar(SidebarBase):
                 row(name).get_by_role("img", name="진행 중인 작업 1개").wait_for()
                 self.assertEqual(page.evaluate(BOXES), before)
                 self.s.done("elm", task, 1, "completed", "요약")
-                self.c.change_steps("elm", chat, 0, "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
+                self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
                 row(name).get_by_role("img", name="남은 걸음 2").wait_for()
                 self.assertEqual(row(name).locator(".marks .badge").count(), 3)  # the user's turn, something to read and steps at once
@@ -169,14 +169,16 @@ class Sidebar(SidebarBase):
                     if name is None:
                         continue
                     row = page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{name}$")))
+                    page.mouse.move(width - 2, 2)
+                    before = page.evaluate(BOXES)
                     row.hover()
+                    self.assertEqual(page.evaluate(BOXES), before)  # nothing moves to make room
                     self.assertEqual(row.evaluate("""(r) => { const link = r.querySelector(".chat-row"), at = (e) => e.getBoundingClientRect(), words = document.createRange();
                       words.selectNodeContents(r.querySelector("strong"));
                       const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;
-                      const under = [...r.querySelectorAll(".slot"), r.querySelector(":scope > .arrow, :scope > .node")].map(at);
-                      const icons = [...r.querySelectorAll(":scope > button:not(.arrow)")].filter((b) => b.checkVisibility()).map(at);
-                      return [icons.length > 0, opens(at(link)), opens(words.getClientRects()[0]), icons.some((a) => under.some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1))]; }"""),
-                        [True, True, True, False], name)
+                      const icons = [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true }));
+                      return [icons.map((b) => b.className), Math.round(at(r).right - at(icons.at(-1)).right), opens(at(link)), opens(words.getClientRects()[0])]; }"""),
+                        [["sprout", "put", "row-more"], 2, True, True], name)
                 page.context.close()
 
     def test_said_by_name_reached_by_keys_and_a_name_for_now_looks_it(self):
@@ -190,7 +192,7 @@ class Sidebar(SidebarBase):
         for width in (390, 1200):
             with self.subTest(width=width):
                 page, errors, row = self.open_at(width)
-                temp, named = row("새 갈래"), row("정한 이름")
+                temp, named = row("제주 숙소 알아보자"), row("정한 이름")
                 style = lambda r: r.locator("strong").evaluate("(e) => getComputedStyle(e).fontStyle")
                 self.assertEqual((style(temp), style(named)), ("italic", "normal"))
                 self.assertIn("임시 제목", temp.locator(".chat-row").inner_text())
@@ -206,6 +208,131 @@ class Sidebar(SidebarBase):
         self.assertNotIn("provisional", next(c for c in self.c.state()["chats"] if c["id"] == first))
 
 
+class RowMenu(SidebarBase):
+    SHOWN = """(r) => [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true })).map((b) => b.className)"""
+    ITEMS = ["새 갈래 시작하기", "보관하기"]
+
+    def archived(self, chat):
+        return next(c["archived"] for c in self.c.state()["chats"] if c["id"] == chat)
+
+    def test_small_by_its_button_by_keys_and_shut_from_outside(self):
+        ids = self.grow("여행", ("숙소", "여행"))
+        page, errors, row = self.open_at(1200, "#chat/H-1")
+        more, menu = row("숙소").locator(".row-more"), page.locator(".row-menu")
+        row("여행").locator(".chat-row").click()
+        page.locator(".head h1", has_text="여행").wait_for()
+        page.mouse.move(1100, 5)
+        self.assertEqual(row("여행").evaluate(self.SHOWN), [])  # the open one looks open and no more
+        tab = "Alt+Tab" if self.engine == "webkit" else "Tab"  # Safari's keys pass links by without it
+        row("숙소").locator(".chat-row").focus()
+        page.keyboard.press(f"Shift+{tab}")
+        page.keyboard.press(tab)
+        self.assertEqual(row("숙소").evaluate(self.SHOWN), ["sprout", "put", "row-more"])
+        for _ in range(3):
+            page.keyboard.press(tab)
+        self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
+        page.keyboard.press("Enter")
+        focused = lambda: page.evaluate("document.activeElement.textContent")
+        self.assertEqual((menu.get_by_role("menuitem").all_inner_texts(), focused(), more.get_attribute("aria-expanded")), (self.ITEMS, self.ITEMS[0], "true"))
+        box, at = menu.bounding_box(), more.bounding_box()
+        self.assertTrue(box["width"] <= 260 and box["height"] <= 100, box)
+        self.assertLessEqual(abs(box["x"] + box["width"] - (at["x"] + at["width"])), 1)
+        self.assertLessEqual(min(abs(box["y"] - at["y"] - at["height"]), abs(box["y"] + box["height"] - at["y"])), 3)
+        self.assertEqual(page.locator("dialog").is_visible(), False)
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(focused(), self.ITEMS[1])
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(focused(), self.ITEMS[0])
+        self.again(page)  # an answer of the server with nothing new leaves it
+        self.assertTrue(menu.is_visible())
+        self.below("H-1", "새로 온 것")  # the list is drawn again under it
+        self.again(page)
+        page.keyboard.press("Escape")
+        self.assertEqual((menu.is_visible(), more.evaluate("(e) => e === document.activeElement"), more.get_attribute("aria-expanded")), (False, True, "false"))
+        for close in (lambda: more.click(), lambda: page.mouse.click(1100, 400)):  # its own button again, and a press elsewhere
+            row("숙소").hover()
+            more.click()
+            menu.wait_for()
+            close()
+            menu.wait_for(state="hidden")
+        row("숙소").hover()
+        more.click()
+        row("여행").hover()
+        row("여행").locator(".row-more").click()  # from one row to another
+        self.assertEqual(menu.get_attribute("aria-label"), "‘여행’ 갈래 메뉴")
+        self.c.change("user", ids["여행"], archived=True, anyway=True)  # put away elsewhere meanwhile
+        self.again(page)
+        menu.wait_for(state="hidden")
+        self.assertEqual(errors, [])
+
+    def test_at_the_foot_of_a_long_list_it_opens_upward_and_goes_when_scrolled_away(self):
+        self.grow(*(f"갈래{n}" for n in range(30)))
+        for width in (320, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                box = page.locator("#chats" if width > 500 else ".scroll:has(.chats)")
+                box.evaluate("(e) => { e.scrollTop = e.scrollHeight; }")
+                last, menu = row("갈래29"), page.locator(".row-menu")
+                if width > 500:
+                    last.hover()
+                    last.locator(".row-more").click()
+                else:
+                    last.locator(".row-more").tap()
+                    self.assertGreaterEqual(menu.get_by_role("menuitem").first.bounding_box()["height"], 44)
+                at, was = menu.bounding_box(), box.evaluate("(e) => e.scrollTop")
+                self.assertTrue(at["x"] >= 0 and at["y"] >= 0 and at["x"] + at["width"] <= width and at["y"] + at["height"] <= 850, at)
+                self.again(page)
+                self.assertEqual((box.evaluate("(e) => e.scrollTop"), menu.is_visible()), (was, True))  # neither moves the other
+                box.evaluate("(e) => { e.scrollTop = 0; }")
+                menu.wait_for(state="hidden")
+                self.assertEqual(errors, [])
+                page.context.close()
+
+    def test_putting_away_from_it_still_asks_first(self):
+        ids = self.grow("여행")
+        self.c.say(ids["여행"], "아직 답 없는 말")
+        page, errors, row = self.open_at(1200)
+        more = row("여행").locator(".row-more")
+        more.focus()
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        dialog = page.locator("dialog")
+        dialog.get_by_text("아직 답을 기다리는 말이 있어요").wait_for()
+        self.assertFalse(self.archived(ids["여행"]))
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        self.until(True, lambda: more.evaluate("(e) => e === document.activeElement"))  # back where it was asked from
+        self.assertEqual((self.archived(ids["여행"]), errors), (False, []))
+
+    def test_beside_tasks_under_their_steps_the_list_still_asks_and_leads_to_them(self):
+        branch = self.grow("여행")["여행"]
+        task = self.work(branch, "기차표 예약")
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "이름", [{"do": "edit", "step": out["steps"][0]["step"], "text": "교통편 결정"}])
+        for width in (320, 1200):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                if width < 500:
+                    row("여행").locator(".row-more").tap()
+                else:
+                    row("여행").hover()
+                    row("여행").locator(".row-more").click()
+                self.assertEqual(page.locator(".row-menu [role=menuitem]").all_inner_texts(), self.ITEMS)
+                page.get_by_role("menuitem", name="보관하기").click()
+                page.locator("dialog").get_by_text("끝나지 않은 작업 1").wait_for()  # still asked first
+                page.keyboard.press("Escape")
+                self.assertFalse(self.archived(branch))
+                row("여행").locator(".chat-row").click()
+                if width < 500:
+                    page.locator("#strip", has_text="걸음").click()
+                step = page.locator(".progress-steps > li", has_text="교통편 결정")
+                step.locator(f"#own-{task} summary").click()
+                step.get_by_role("link", name="작업 보기").wait_for()
+                self.assertEqual(errors, [])
+                page.context.close()
+
+
 class ForcedColors(SidebarBase):
     def test_states_are_outlined_where_colours_are_forced(self):
         ids = self.grow("여행")
@@ -219,4 +346,9 @@ class ForcedColors(SidebarBase):
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
 class SidebarInWebKit(Sidebar):
+    engine = "webkit"
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class RowMenuInWebKit(RowMenu):
     engine = "webkit"

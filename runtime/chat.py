@@ -53,7 +53,7 @@ import contracts as ct
 import review as rv
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
-from steps import SCHEMA as STEPS, Steps
+from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
 from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
 
 REVIEW_TERM = rv.TERM
@@ -159,9 +159,9 @@ QUESTION_END = ENDED.format("q.ref", "q.at", "'C-'||q.id", "1")
 
 SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing and is no news
 # What can still be going on in a conversation when it is to be put away. The user is asked about it and may put it away all the
-# same; an assistant is refused. Branches still open below are no reason to ask the user.
+# same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
-ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks", "below")
+ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
 DECIDED = "‘{}’은(는) 이렇게 정했어: {}"
 PLAIN = "요청한 내용을 마치고 결과를 보여줌"  # when nobody said what finished means
 WARNINGS = 10  # of its own warnings an assistant gets at once
@@ -289,6 +289,7 @@ def prepare(db):
         db.execute("CREATE INDEX IF NOT EXISTS tasks_chat ON tasks(chat)")
         for fill in FILL:
             db.execute(fill)
+        prepare_homes(db)
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
@@ -405,8 +406,8 @@ def means(text):
 
 
 def preview(text):
-    """A provisional literal excerpt. A single short token stays in the body."""
-    line = first_line(text)
+    """A provisional literal excerpt: the first words that say something. A single short token stays in the body."""
+    line = subject(text)
     return line if len(line) > 3 else ""
 
 
@@ -492,23 +493,28 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         with closing(store._connect()) as db:
             prepare(db)
             rv.initialize(db, int(store.clock()))
+        store.on_reassign = self._follow
 
     def _run(self, work, told=None):
         def ready(db, now):
-            for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
-                db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
-            self._follow(db)
+            self._follow(db, now)
             return work(db, now)
         return self.s._run(ready, told)
 
-    def _follow(self, db):
+    def _set_chat(self, db, task, chat):
+        db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat, task))
+        place_task(db, task, int(self.s.clock()))
+
+    def _follow(self, db, now):
         """A task given to another assistant leaves its conversation behind and belongs to the base one of its new worker."""
+        for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
+            db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
         for t in db.execute("SELECT t.*,c.who FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker").fetchall():
             base = db.execute("SELECT id FROM chats WHERE base AND who=?", (t["worker"],)).fetchone()
             if base and self._goes(db, t):
                 db.execute("UPDATE chats SET who=?,parent=? WHERE id=?", (t["worker"], base["id"], t["chat"]))
             else:
-                db.execute("UPDATE tasks SET chat=? WHERE id=?", (base and base["id"], t["id"]))
+                self._set_chat(db, t["id"], base and base["id"])
 
     def _goes(self, db, t):
         """The one case in which a conversation goes along: a branch of nothing but this task, with nothing said in it before and nothing below it.
@@ -557,11 +563,11 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         return {}
 
     def _name(self, db, chat, text, auto=3, excerpt=False, explicit=False):
-        """An explicit work title can name a branch still waiting for one."""
+        """An explicit work title or first literal excerpt can name a branch still waiting for one."""
         if auto != 1 and not explicit:
             return
         c = db.execute("SELECT * FROM chats WHERE id=?", (chat,)).fetchone()
-        if self._nameless(c):
+        if self._nameless(c) or c["auto"] == 3:
             extract = (first_line if auto == 1 else preview) if excerpt else subject
             name = extract(text)
             if name:
@@ -651,7 +657,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         c = db.execute("SELECT c.* FROM tasks t JOIN chats c ON c.id=t.chat WHERE t.id=?", (t["id"],)).fetchone()
         if not c:
             c = chat or self._base(db, t["worker"])
-            db.execute("UPDATE tasks SET chat=? WHERE id=?", (c["id"], t["id"]))
+            self._set_chat(db, t["id"], c["id"])
         return c
 
     def _in(self, db, chat):
@@ -772,7 +778,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _user_task(self, db, now, chat, title, goal, done_when=PLAIN, parent=None, auto=3, typed=False, explicit=False):
         """Review stays on by default, including after any further turn. It belongs where it was asked for."""
         ident = self.s._new_task(db, now, USER, title, goal, done_when, USER, self.s._member(chat["who"]), True, parent)
-        db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat["id"], ident))
+        self._set_chat(db, ident, chat["id"])
         self._name(db, chat["id"], title, auto, excerpt=typed, explicit=explicit)
         return ident
 
@@ -1472,7 +1478,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     return {"created": False, "reason": "이 말로 이미 같은 이름의 작업을 만들었습니다.", "task": self.s._brief(done, now)} | at(done)
             ident = self.s._new_task(db, now, me, title, goal, done_when, USER, me, True, up, next_action, context)
             db.executemany("INSERT INTO asked VALUES(?,?)", [(ident, m) for m in messages])
-            db.execute("UPDATE tasks SET chat=COALESCE(?,(SELECT chat FROM messages WHERE id=?)) WHERE id=?", (there and there["id"], min(messages), ident))
+            self._set_chat(db, ident, there["id"] if there else db.execute("SELECT chat FROM messages WHERE id=?", (min(messages),)).fetchone()[0])
             self._name(db, self.s._task(db, ident)["chat"], title, 1, excerpt=bool(contract))
             self.s._ack(db, now, self.s._task(db, ident), me, check, next_action)
             if proof:
@@ -1803,7 +1809,11 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         def work(db, now):
             if not task:
                 start = self._mine(db, me, message) if message is not None else None
-                return self._row_view(db, self._open(db, now, self.s._member(me), title if naming or means(title) else "", start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming)))
+                c = self._open(db, now, self.s._member(me), title if naming or means(title) else "", start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming))
+                if start and not title:  # a branch from one of my messages starts with its first words
+                    self._name(db, c["id"], start["text"], 3, excerpt=True, explicit=True)
+                    c = db.execute("SELECT * FROM chats WHERE id=?", (c["id"],)).fetchone()  # the row above predates the provisional title
+                return self._row_view(db, c)
             t = self.s._row(db, "tasks", task, "T")
             if t["worker"] != me:
                 raise Refused("내가 맡은 작업의 대화만 열 수 있습니다.")
@@ -2823,8 +2833,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             return {"archived": True}
         mine, users = self._holding(db, c, c["who"]), self._holding(db, c, USER)
         refs = {"words": lambda: {"messages": [m["id"] for m in mine["words"]]},
-                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]},
-                "below": lambda: {"chats": [f"H-{x['id']}" for x in mine["below"]]}}  # numbers only: a name is often the first words said there
+                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]}}
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
@@ -2833,7 +2842,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         Putting away what is away already changes nothing. The user gets `put_away`, which names this one time; with it, opening takes back that time
         only, and not one that came after it from another page or the assistant.
         Work that only keeps an eye on something (`_quiet`) is no reason to ask and none to refuse an assistant either: it goes on (`tracking` counts it).
-        For the user, branches still open below are no reason to ask: they stay in the list with the way to them (`below` counts them). What the program
+        Branches still open below are no reason to ask or refuse: they stay in the list with the way to them (`below` counts them for the user). What the program
         wrote after a button waits for no answer, and neither do words to an assistant that is no longer registered at this very moment.
         unanswered: the words without an answer the user was shown and puts it away in spite of; one more, or an answer after the message `seen`, and it is
         asked again. They stay as they are. Only for the user, like `anyway`, which speaks of the work and never of these words."""
@@ -2865,7 +2874,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             below = len(held["below"])
             if archived and not c["archived_at"] and not (anyway and me == USER):
                 counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below}
-                left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key]]
+                left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
                 if any(counts[key] for key in (ASKS_USER if me == USER else STOPS_ASSISTANT) if key != "words"):
                     raise Refused(f"{'와 '.join(left)}가 있습니다. " + ("그래도 보관하려면 다시 확인해 주세요." if me == USER else "보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다."), counts)
             auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1 if naming or means(title) else 2
@@ -2977,7 +2986,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             top = db.execute("SELECT COALESCE(MAX(id),0) FROM decisions").fetchone()[0]
             self.s._log(db, now, me, name, SHIFTED, t["turn"], **{"from": f"H-{c['id']}", "to": f"H-{up['id']}"})
             event = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
-            db.execute("UPDATE tasks SET chat=? WHERE id=?", (up["id"], t["id"]))
+            self._set_chat(db, t["id"], up["id"])
             db.execute("INSERT INTO task_moves(task,was,chat,gone,come,decision,event,actor,at) VALUES(?,?,?,?,?,?,?,?,?)", (t["id"], c["id"], up["id"], gone, come, top, event, me, now))
             return said(self.s._task(db, t["id"]), True)
 
@@ -3297,7 +3306,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             end_data = json.loads(end_row["data"]) if end_row else {}
             extra_closed = (({"conclusion_changed": {"prior_summary": end_data["prior_summary"], "prior_result_event": end_data.get("prior_result_event")}} if end_data.get("conclusion_changed") else {})
                             | ({"standing_id": end_data["standing"]} if end_data.get("standing") else {}))
-            return ({"unresolved": left} if left else {}) | ({"review_terms": rt} if rt else {}) | ({"late_evidence_event": late_ev} if late_ev else {}) | extra_closed | ({"work_contract": info} if info else {}) | ({"report_only": mode["action"]} if mode and t["state"] == "open" else {}) | consent | ({"registered_by": noted["actor"]} if noted else {}) | ({"adopted": True} if adopted else {}) | {"asked": [self._message(m) | {"chat": f"H-{m['chat']}"} for m in asked], "decisions": self._decisions(db, t["id"])} | (
+            home = db.execute("SELECT h.step FROM step_homes h JOIN chats c ON c.id=? WHERE h.task=? AND (? IS NULL OR c.who=?)",
+                              (t["chat"], t["id"], reader, reader)).fetchone()
+            return ({"home_step": home["step"]} if home else {}) | ({"unresolved": left} if left else {}) | ({"review_terms": rt} if rt else {}) | ({"late_evidence_event": late_ev} if late_ev else {}) | extra_closed | ({"work_contract": info} if info else {}) | ({"report_only": mode["action"]} if mode and t["state"] == "open" else {}) | consent | ({"registered_by": noted["actor"]} if noted else {}) | ({"adopted": True} if adopted else {}) | {"asked": [self._message(m) | {"chat": f"H-{m['chat']}"} for m in asked], "decisions": self._decisions(db, t["id"])} | (
                 {"chat": f"H-{t['chat']}", "chat_move": self._shift(db, t["id"])} if t["chat"] else {}) | ({"tracking": self._tracks(db, t)} if t["state"] == "open" else {})
 
         return self.s._look(work)
@@ -3693,6 +3704,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = self._open(db, now, who, name, None, int(not name), [text], up["id"], excerpt=bool(naming))
             db.execute("INSERT INTO begun(chat,once,project,message) VALUES(?,?,?,?)", (c["id"], once or None, p and p["id"], line))
             self._post(db, now, c, USER, text)
+            self._name(db, c["id"], text, 3, excerpt=True, explicit=True)
             return {"id": f"H-{c['id']}"}
 
         def work(db, now):
@@ -3702,6 +3714,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = self._open(db, now, self.s._member(who), title, at and at["id"], int(not title), [text, at["text"] if at else ""], excerpt=bool(naming))
             if text:
                 self._post(db, now, c, USER, text)
+            if words := text or (at["text"] if at else ""):
+                self._name(db, c["id"], words, 3, excerpt=True, explicit=True)
             return {"id": f"H-{c['id']}"}
         return self._run(work)
 

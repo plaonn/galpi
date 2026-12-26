@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 from changes import Changes
+import latency
 import recovery
 
 USER = "user"  # takes part as a requester and reviewer; never a registered assistant
@@ -138,6 +139,7 @@ class Store:
     def __init__(self, path, members, clock=time.time):
         """members: callable returning the currently registered assistant names."""
         self.path, self.members, self.clock = str(path), members, clock
+        self.on_reassign = None  # Chats binds placement when conversation support is present
         self.changes = Changes()  # that something was committed: what a waiting screen is told
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -158,16 +160,24 @@ class Store:
     def _run(self, work, told=None):
         """One write transaction per call; overdue watches are settled first, even if the call is refused.
         told: called with the versions before and after and the number of rows, if anything was committed."""
-        with closing(self._connect()) as db:
+        with latency.stage("db_open"):
+            opened = self._connect()
+        with closing(opened) as db:
             now, kept = int(self.clock()), 0  # kept: rows changed by what is committed; a call that only reads changes none
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                self._settle(db, now)
-                db.execute("COMMIT")
-                kept = db.total_changes
+            with latency.stage("db_lock"):
                 db.execute("BEGIN IMMEDIATE")
-                result = work(db, now)
-                db.execute("COMMIT")
+            try:
+                with latency.stage("db_exec"):
+                    self._settle(db, now)
+                with latency.stage("db_commit"):
+                    db.execute("COMMIT")
+                kept = db.total_changes
+                with latency.stage("db_lock"):
+                    db.execute("BEGIN IMMEDIATE")
+                with latency.stage("db_exec"):
+                    result = work(db, now)
+                with latency.stage("db_commit"):
+                    db.execute("COMMIT")
                 kept = db.total_changes
                 return result
             except BaseException:
@@ -182,10 +192,13 @@ class Store:
 
     def _look(self, work):
         """Only reading, and SQLite holds it to that. Overdue watches are left to the next write or minute."""
-        with closing(self._connect()) as db:
+        with latency.stage("db_open"):
+            opened = self._connect()
+        with closing(opened) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")  # one view of the file for the whole answer
-            return work(db, int(self.clock()))
+            with latency.stage("db_read"):
+                return work(db, int(self.clock()))
 
     def settle(self):
         self._run(lambda db, now: None)
@@ -429,6 +442,8 @@ class Store:
             db.execute("UPDATE tasks SET worker=?,summary=? WHERE id=?", (to, summary, t["id"]))
             self._log(db, now, me, f"T-{t['id']}", "다시 맡김", t["turn"], **{"from": t["holder"]}, to=to, reason=reason, summary=summary)
             self._give(db, now, t, to, "worker", t["next_action"] if t["role"] == "worker" else "")
+            if self.on_reassign:
+                self.on_reassign(db, now)
             return self._brief(self._task(db, t["id"]), now)
 
         return self._run(work)

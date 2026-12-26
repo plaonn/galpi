@@ -19,7 +19,7 @@ RUNTIME = ROOT / "runtime"
 RECOVERY = {"test_backup", "test_exercise_and_trust", "test_journal", "test_recovery_gate",
             "test_restore_integration", "test_review_repros", "test_unified_backup_ops"}
 HTTP = {"test_drop_proof", "test_f3", "test_files", "test_generations", "test_guards",
-        "test_looks", "test_mobile_diag", "test_oauth", "test_preissued", "test_registration",
+        "test_latency", "test_looks", "test_mobile_diag", "test_oauth", "test_preissued", "test_registration",
         "test_server", "test_tools", "test_wait"}
 BROWSERS = tuple(f"browser-{i}" for i in range(4))
 SHARDS = ("core", "http", "recovery", *BROWSERS)

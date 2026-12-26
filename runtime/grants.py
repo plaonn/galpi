@@ -14,6 +14,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
+import latency
 from settings import PREISSUED
 
 ACCESS, REFRESH = 3600, 30 * 86400
@@ -115,13 +116,16 @@ class Grants:
 
     def _run(self, work):
         with closing(self._connect()) as db:
-            db.execute("BEGIN IMMEDIATE")
+            with latency.stage("db_lock"):
+                db.execute("BEGIN IMMEDIATE")
             try:
-                out = work(db, int(self.clock()))
+                with latency.stage("db_exec"):
+                    out = work(db, int(self.clock()))
             except BaseException:
                 db.execute("ROLLBACK")
                 raise
-            db.execute("COMMIT")
+            with latency.stage("db_commit"):
+                db.execute("COMMIT")
             return out
 
     # apps
