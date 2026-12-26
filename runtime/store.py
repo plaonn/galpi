@@ -833,6 +833,8 @@ class Store:
         key, words = norm(about), set(norm(about).split())
         if not key:
             raise Refused("주제를 알아볼 수 있게 적어 주세요.")
+        if ref[:1] in ("T", "W", "M"):
+            ref = f"{ref[0]}-{number(ref, ref[0])}"  # T-02 is T-2: what is looked up by it has to find it
 
         def work(db, now):
             if ref:

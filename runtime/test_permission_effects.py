@@ -258,7 +258,7 @@ class Buttons(Permissions):
         self.c.answer(self.question(t), effect="deny")
         self.settle_words()
         with self.assertRaisesRegex(Refused, "미결|허용하지 않은"):
-            self.c.standing_convert("elm", t, 1, "살림", "계속 살핌", user_direct=True)
+            self.c.act(t, 1, "to_standing", title="살림", text="계속 살핌")
         self.assertEqual(self.s.get(t)["state"], "open")
 
     def test_what_is_refused_or_open_below_holds_the_work_above(self):
@@ -483,6 +483,59 @@ class Finishing(Permissions):
         self.done(t)
 
 
+    def test_a_work_number_written_with_zeros_is_the_same_work(self):
+        t = self.own("번호 표기")
+        q = self.c.contact("elm", "question", "표기", "게시할까요?", t.replace("T-", "T-0"), asks="permission")["contact"]
+        self.assertEqual(self.s.get(q)["ref"], t)
+        self.not_done(t, q)
+        self.c.answer(q, effect="deny")
+        self.settle_words()
+        with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):
+            self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+
+    def test_an_assistant_does_not_accept_work_over_a_refusal(self):
+        t = self.s.create_task("lark", "검수하는 비서", "목적", "끝", "elm", True, next_check=self.at(100))["task"]["id"]
+        self.s.ack("elm", t, 1, self.at(100))
+        self.c.done("elm", t, 1, "completed", "끝냄", ["근거"])
+        q = self.question(t, "넘긴 뒤에 물음")
+        self.c.answer(q, effect="deny")
+        self.settle_words()
+        with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):
+            self.c.done("lark", t, 2, "accepted", "받음")
+        self.assertEqual(self.s.get(t)["state"], "open")
+        self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
+        self.c.done("lark", t, 2, "accepted", "받음")
+
+    def test_a_card_two_levels_below_a_closed_task_holds_every_way_of_ending(self):
+        ways = {"report": lambda t: self.tell(t),
+                "offer": lambda t: self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?"),
+                "standing": lambda t: self.c.act(t, 1, "to_standing", title="살림", text="계속 살핌")}
+        for way, end in ways.items():
+            with self.subTest(way):
+                if way == "offer":
+                    top = self.work(f"상위 {way}", ask=f"상위 {way} 비교해 줘. 내가 검수할게", hold=True)
+                    self.c.done("elm", top, 1, "completed", "결과", ["근거"])
+                    self.now += 60
+                    self.c.withdraw_request("elm", top, "보고로", 2, "보고", self.at(200))
+                else:
+                    top = self.work(f"상위 {way}")
+                middle = self.s.create_task("elm", f"중간 {way}", "목적", "끝", "lark", parent=top, next_check=self.at(100))["task"]["id"]
+                self.s.ack("lark", middle, 1, self.at(100))
+                below = self.own(f"맨 아래 {way}", "lark", parent=middle)
+                q = self.question(below, f"맨 아래 게시 {way}")
+                self.s.done("lark", middle, 1, "not_completed", "못 함")
+                self.s.done("elm", middle, 2, "cancelled", "그만")  # the work below it stays open, with its question
+                self.settle_words()
+                self.assertEqual((self.s.get(middle)["state"], self.s.get(below)["state"]), ("closed", "open"))
+                with self.assertRaisesRegex(Refused, "" if way == "offer" else f"권한 카드.*{q}"):
+                    end(top)
+                self.assertEqual(self.s.get(top)["state"], "open")
+                self.c.answer(q, effect="grant")
+                self.settle_words()
+                if way != "report":  # a report has its own rule about cancelled work below
+                    end(top)
+
+
 class Screens(Permissions):
     """What a button press is checked against, and what else looks at an unsettled permission."""
 
@@ -575,6 +628,19 @@ class Screens(Permissions):
             self.c.give_message(said["id"])
 
 
+    def test_a_question_says_when_the_work_is_talked_of_elsewhere(self):
+        t = self.work()
+        q = self.question(t)
+        shown = lambda: next(x for x in self.c.show(self.h)["questions"] if x["id"] == q)
+        self.assertNotIn("elsewhere", shown())
+        self.s.reassign("elm", t, "lark", "넘김", "요약")
+        self.c.contact("lark", "notice", "범위", "운영 자료도 포함돼요", t)
+        said = self.c.show(self.home["lark"])["messages"][-1]["id"]
+        there = {"chat": self.home["lark"], "message": said}
+        self.assertEqual(shown()["elsewhere"], there)
+        self.assertEqual(next(i for i in self.c.state()["mine"] if i["kind"] == "question")["question"]["elsewhere"], there)
+
+
 class AfterARollback(Permissions):
     """Older code that runs on these records for a while takes words for a choice or an answer. Back on this code they permit nothing."""
 
@@ -592,6 +658,18 @@ class AfterARollback(Permissions):
         self.c.withdraw("elm", card, "실행하지 않음", no_action=True)
         self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
         self.passes(t)
+
+
+    def test_an_option_older_code_took_is_no_grant(self):
+        t = self.work()
+        card = self.decision(t, options=["보류", "실행"])
+        with closing(self.s._connect()) as db:  # as older code stores a press: the choice, and an event that says nothing of an effect
+            db.execute("UPDATE decisions SET choice='보류',decided_at=? WHERE id=?", (self.now, int(card[2:])))
+            self.s._log(db, self.now, USER, t, "결정", 1, choice="보류", messages_through=0, text="공개: 보류")
+            db.commit()
+        self.settle_words()
+        self.assertIsNone(self.decided(card)["effect"])
+        self.held(t, card)
 
 
 class Web(unittest.TestCase):
@@ -662,6 +740,34 @@ class Web(unittest.TestCase):
         self.assertEqual(self.ok("elm", "get_record", ref=q)["status"], "open")
         self.assertIsNone(self.ok("elm", "get_record", ref=t)["decisions"][0]["choice"])
 
+    def test_a_button_sentence_is_not_registered_as_a_request(self):
+        client = self.browser()
+        t = self.work(client, "버튼 문장")
+        q = self.ok("elm", "contact_user", kind="question", about="게시 여부", text="게시해도 돼?", ref=t, asks="permission")["contact"]
+        self.assertEqual(self.post(client, f"answer/{q}", {"card": True, "effect": "deny", "seen": 10**9}).status_code, 200)
+        said = self.ok("elm", "read_chat", chat="H-1")["waiting"][-1]["id"]
+        self.refused("elm", "버튼", "create_task", title="새 일", goal="게시", done_when="끝", worker="elm",
+                     user_messages=[said], next_check="2099-01-01T09:00:00+09:00")
+        self.refused("elm", "버튼", "reply", chat="H-1", messages=[said], text="네", result="taking",
+                     title="새 일", done_when="끝", next_check="2099-01-01T09:00:00+09:00")
+        self.ok("elm", "reply", chat="H-1", messages=[said], text="알겠어요", result="answered")
+
+    def test_a_permission_button_says_what_it_saw(self):
+        client = self.browser()
+        t = self.work(client, "본 화면")
+        q = self.ok("elm", "contact_user", kind="question", about="전송", text="보내도 돼?", ref=t, asks="permission")["contact"]
+        r = self.post(client, f"answer/{q}", {"card": True, "effect": "grant"})
+        self.assertNotEqual(r.status_code, 200)
+        self.assertIn("새로고침", r.text)
+        self.assertEqual(self.ok("elm", "get_record", ref=q)["status"], "open")
+
+    def test_the_same_title_again_without_effects_is_refused(self):
+        client = self.browser()
+        t = self.work(client, "같은 제목")
+        card = dict(task=t, title="공개", options=OPTIONS, reason="이유", kind="permission")
+        self.ok("elm", "propose_decision", **card, effects=EFFECTS)
+        self.refused("elm", "effects", "propose_decision", **card)
+
     def test_old_screens_grant_nothing(self):
         client = self.browser()
         t = self.work(client, "옛 화면")
@@ -680,7 +786,8 @@ class Web(unittest.TestCase):
         r = self.post(client, f"answer/{q}", {"card": True, "effect": "grant", "seen": seen})
         self.assertNotEqual(r.status_code, 200)
         self.assertIn("그 사이", r.text)
-        self.assertEqual(self.post(client, f"answer/{q}", {"card": True, "effect": "deny"}).status_code, 200)
+        now = client.get("/api/chats/H-1").json()["messages"][-1]["id"]
+        self.assertEqual(self.post(client, f"answer/{q}", {"card": True, "effect": "deny", "seen": now}).status_code, 200)
         self.assertEqual(self.post(client, f"decide/{card}", {"choice": OPTIONS[0], "effect": "grant"}).status_code, 200)
         self.assertEqual(self.ok("elm", "get_record", ref=q)["effect"], "deny")
         self.assertEqual(self.ok("elm", "get_record", ref=t)["decisions"][0]["effect"], "grant")
@@ -689,6 +796,7 @@ class Web(unittest.TestCase):
 
 
 class Screen(Page):
+    names = {"elm", "lark"}
     pages, room, age = test_cards_screen.Ended.pages, test_cards_screen.Ended.room, test_cards_screen.Ended.age
 
     def show_card(self, name):
@@ -807,6 +915,20 @@ class Screen(Page):
             row.get_by_role("button", name="괜찮아요").wait_for()
             self.assertEqual(row.get_by_role("button", name="작업으로 맡기기").count(), 0)
             self.c.act(task, 1, "stop")
+            page.close()
+
+    def test_a_question_links_to_new_words_of_the_work_elsewhere(self):
+        for name, room in self.pages():
+            task = self.take(f"옮긴 일 {name}")
+            q = self.c.contact("elm", "question", f"전송 {name}", "보내도 될까요?", task, asks="permission")["contact"]
+            self.s.reassign("elm", task, "lark", "넘김", "요약")
+            self.c.contact("lark", "notice", f"범위 {name}", "운영 자료도 포함돼요", task)
+            self.age()
+            page = room()
+            card = page.locator(f"#ask-{q}")
+            card.locator("p.elsewhere a").click()
+            page.locator(".bubble", has_text="운영 자료도 포함돼요").last.wait_for()
+            self.c.act(task, 2, "stop")
             page.close()
 
     def test_a_permission_card_without_effects_says_so(self):

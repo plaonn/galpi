@@ -864,6 +864,7 @@ function questionBox(q, to) {
   if (q.permission) return h("div", { class: "question" },
     h("div", { class: "options" }, Object.entries(EFFECT).map(([effect, name]) => h("button", { class: "option", type: "button",
       onclick: (e) => send(e.currentTarget, () => api(`answer/${q.id}`, { effect, card: true, seen: q.upto }), () => toast(`‘${name}’으로 답하고 ${q.by}에게 전했어요.`)) }, h("span", {}, name)))),
+    q.elsewhere && h("p", { class: "dim elsewhere" }, "이 질문 뒤에 이 작업의 다른 대화에서 비서가 한 말이 있어요", " · ", h("a", { class: "more", href: chatHash(q.elsewhere.chat, q.elsewhere.message) }, "보기 ›")),
     h("p", { class: "dim" }, "글로 쓴 말은 답이 되지 않아요. 비서에게 전해지고, 버튼을 누를 때까지 질문은 남아요."),
     ask("직접 쓰기 · 물어보기", "직접 쓰거나 물어볼 말", "보내기"));
   return h("div", { class: "question" }, asking,

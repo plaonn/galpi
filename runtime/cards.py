@@ -165,10 +165,12 @@ class Cards:
         e = self._event(db, ref, CARD)
         return json.loads(e["data"]).get("effects") if e else None
 
-    def _decided_effect(self, db, ref, options, choice):
-        """"grant" or "deny" for the choice that was made, by where it stands among the options. What the choice says is never read."""
-        effects = self._effects(db, ref)
-        return effects[options.index(choice)] if effects and choice in options else None
+    def _decided_effect(self, db, ref):
+        """"grant" or "deny" of the button the user pressed, as that press recorded it. None where the press says nothing of it: older code takes
+        a choice on a card with effects without showing them, and such a choice permits nothing."""
+        e = db.execute("SELECT data FROM events WHERE ref=(SELECT 'T-'||task FROM decisions WHERE id=?) AND actor=? AND action='결정' AND json_extract(data,'$.decision')=? ORDER BY id DESC LIMIT 1",
+                       (number(ref, "D"), USER, ref)).fetchone()
+        return json.loads(e["data"]).get("effect") if e else None
 
     def _unresolved(self, db, t, hard=False):
         """What was asked for this work and never got an answer of the user, though no card waits any more. Of what was asked before the work last ended only a
@@ -183,7 +185,7 @@ class Cards:
         for d in db.execute("SELECT * FROM decisions WHERE task=? AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.replaces=decisions.id) ORDER BY id", (t["id"],)).fetchall():
             before = ended_after(db, name, d["at"], f"D-{d['id']}", t["turn"])
             if d["choice"] is not None:
-                effect = self._decided_effect(db, f"D-{d['id']}", json.loads(d["options"]), d["choice"])
+                effect = self._decided_effect(db, f"D-{d['id']}")
                 if effect != "grant" and self._effects(db, f"D-{d['id']}"):
                     out.append((f"D-{d['id']}", d["title"], False, before, effect))
             elif d["gone_at"] or before or left_open(f"D-{d['id']}"):
@@ -213,15 +215,14 @@ class Cards:
     def _unresolved_below(self, db, t):
         return [x for c in self._descendants(db, t) for x in self._unresolved(db, c, True)]
 
-    def _not_pressed_first(self, db, t):
-        """A permission card still waiting, of this work or below it. Where nobody is shown the result, this is all that keeps it in the user's hands."""
+    def _not_pressed(self, db, t):
+        """The permission cards still waiting, of this work and of all below it, however far down and whatever became of the work in between."""
         waiting = []
         for x in [t, *self._descendants(db, t)]:
             waiting += [d["id"] for d in self._decisions(db, x["id"]) if d["status"] in WAITS and d["permission"]]
             waiting += [f"C-{q['id']}" for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' AND status='open' ORDER BY id", (f"T-{x['id']}",))
                         if not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
-        if waiting:
-            raise Refused(NOT_PRESSED.format(", ".join(waiting)))
+        return waiting
 
     def _settled_first(self, db, t, hard=False):
         left = self._unresolved(db, t, hard) + self._unresolved_below(db, t)
@@ -229,6 +230,8 @@ class Cards:
             denied = [x for x in left if x["status"] == "denied"]
             raise Refused(UNSETTLED.format("허용하지 않은" if len(denied) == len(left) else "답하지 않은",
                                            ", ".join(f"{x['id']} ‘{x['title']}’" + (" (허용하지 않음)" if x in denied else "") for x in left)) + (DENIED if denied else ""))
+        if waiting := self._not_pressed(db, t):
+            raise Refused(NOT_PRESSED.format(", ".join(waiting)))
 
     def _not_done(self, db, now, me, ref, why):
         """The assistant states that what was asked about was not done. Said once; it permits nothing."""
