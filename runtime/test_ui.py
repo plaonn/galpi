@@ -3895,6 +3895,9 @@ class Attached(Page):
             page.get_by_role("button", name="파일 첨부").click()
         chooser.value.set_files([{"name": name, "mimeType": "application/octet-stream", "buffer": data} for name, data in files])
 
+    def open_file_menu(self, scope, name):
+        scope.get_by_role("button", name=f"‘{name}’ 파일 메뉴").click()
+
     def test_pick_send_save_and_share(self):
         n = 0
         for engine, browser in self.engines():
@@ -3910,6 +3913,7 @@ class Attached(Page):
                     tray.get_by_text("뺄것.bin").wait_for(state="detached")
                     self.assertEqual(box.input_value(), "쓰던 말")  # what was being written stayed
                     self.assertEqual(tray.locator("li").count(), 2)
+                    self.until(2, lambda: tray.locator("img").evaluate("e => e.naturalWidth"))
                     self.fits(page)
                     box.fill("")
                     page.get_by_role("button", name="보내기").click()
@@ -3921,6 +3925,7 @@ class Attached(Page):
                     tray.wait_for(state="detached")
                     self.until(2, lambda: message.locator("img").evaluate("e => e.naturalWidth"))
                     self.assertEqual(message.locator("img").evaluate("e => e.naturalWidth"), 2)
+                    self.assertIn(self.LONG, message.locator(".files").inner_text())
                     self.fits(page)
                     with page.expect_download() as got:
                         message.get_by_role("link", name=self.LONG[:20]).click()
@@ -3930,14 +3935,18 @@ class Attached(Page):
                     self.fits(page)
                     page.locator("dialog").get_by_role("button", name="닫기").click()
                     file = self.c.show(chat)["messages"][-1]["files"][0]["id"]
-                    readers = message.locator(".files li").first.locator(".readers")
-                    self.assertEqual(readers.inner_text(), "읽는 비서: elm")
+                    self.open_file_menu(message, picture)
+                    self.assertIn("읽는 비서: elm", page.locator("dialog .readers").inner_text())
+                    page.locator("dialog").get_by_role("button", name="닫기").click()
                     for who, want in (("lark", "읽는 비서: elm, lark"), ("elm", "읽는 비서: lark"), ("lark", "읽는 비서 없음")):
-                        readers.click()
+                        self.open_file_menu(message, picture)
+                        page.locator("dialog .readers").click()
                         page.locator("dialog .choices label", has_text=who).click()
                         page.locator("dialog").get_by_role("button", name="저장").click()
-                        self.until(want, readers.inner_text)
-                        self.assertEqual(readers.inner_text(), want)
+                        page.locator("dialog").wait_for(state="hidden")
+                        self.open_file_menu(message, picture)
+                        self.assertIn(want, page.locator("dialog .readers").inner_text())
+                        page.locator("dialog").get_by_role("button", name="닫기").click()
                     for who in ("elm", "lark"):
                         with self.assertRaises(Refused):
                             self.c.attachment(who, file, 0, f"the registration of {who}")
@@ -3979,15 +3988,18 @@ class Attached(Page):
                 errors, now["elm"] = [], f"after {engine}"
                 page = self.at(browser, 390, f"#chat/{chat}", errors)
                 page.get_by_text("elm: 연결이 바뀌어 다시 공유해야 읽어요").wait_for()
-                page.locator(".files .readers").click()
+                self.open_file_menu(page, "a.txt")
+                page.locator("dialog .readers").click()
                 self.assertFalse(page.locator("dialog input[name=reader][value=elm]").is_checked())
                 self.assertFalse(page.get_by_label("elm의 모든 등록에서 공유 철회").is_checked())  # what is left of the earlier one can be taken back too
                 self.fits(page)
                 page.locator("dialog .choices label", has=page.locator("input[name=reader][value=elm]")).click()
                 page.locator("dialog").get_by_role("button", name="저장").click()
-                self.until("읽는 비서: elm", page.locator(".files .readers").inner_text)
-                self.assertEqual(self.c.attachment("elm", "F-1", 0, now["elm"])[1], "a")
                 page.get_by_text("다시 공유해야").wait_for(state="detached")
+                self.assertEqual(self.c.attachment("elm", "F-1", 0, now["elm"])[1], "a")
+                self.open_file_menu(page, "a.txt")
+                self.assertIn("읽는 비서: elm", page.locator("dialog .readers").inner_text())
+                page.locator("dialog").get_by_role("button", name="닫기").click()
                 self.fits(page)
                 self.assertEqual(errors, [])
 
@@ -4007,7 +4019,8 @@ class Attached(Page):
                     errors = []
                     page = self.at(browser, width, f"#chat/{chat}", errors)
                     page.get_by_text("lark: 공유 보류 중", exact=False).wait_for()
-                    page.locator(".files .readers").click()
+                    self.open_file_menu(page, "a.txt")
+                    page.locator("dialog .readers").click()
                     page.get_by_label("lark의 모든 등록에서 공유 철회").check()
                     self.fits(page)
                     page.locator("dialog button[type=submit]").click()
@@ -4032,10 +4045,12 @@ class Attached(Page):
                     self.c.say(chat, words, files=made)
                     page = self.at(browser, width, f"#chat/{chat}", errors)
                     message, dialog = page.locator(".message", has_text=words), page.locator("dialog")
-                    ask = message.get_by_role("button", name=f"‘{name}’ 삭제")
+                    def ask(target):
+                        self.open_file_menu(message, target)
+                        dialog.locator(".danger").click()
                     for leave in (lambda: dialog.get_by_role("button", name="취소").click(), lambda: page.keyboard.press("Escape"),
                                   lambda: page.keyboard.press("Enter")):  # where the keyboard starts is the way out, not the deletion
-                        ask.click()
+                        ask(name)
                         for said in ("되돌릴 수 없어요", "회수할 수 없어요", "암호화 백업에는 남아 있을 수 있어요", "메시지에 적은 글은 그대로 남아요"):
                             dialog.get_by_text(said).wait_for()
                         self.fits(page)
@@ -4043,7 +4058,7 @@ class Attached(Page):
                         dialog.wait_for(state="hidden")
                     self.assertEqual(self.c.original(made[0])["name"], name)
                     with mock.patch.object(files, "remove_file", side_effect=OSError):
-                        ask.click()
+                        ask(name)
                         dialog.get_by_role("button", name="삭제", exact=True).click()
                         page.get_by_text("삭제를 다 마치지 못했습니다").wait_for()
                         dialog.wait_for(state="hidden")
@@ -4062,8 +4077,7 @@ class Attached(Page):
                         self.assertIn(words, message.inner_text())
                         self.fits(page)
                     self.assertEqual(page.evaluate(f"fetch('/files/{made[0]}/preview').then((r) => r.status)"), 404)
-                    ask = message.get_by_role("button", name=f"‘{kept}’ 삭제")
-                    ask.click()
+                    ask(kept)
                     dialog.get_by_role("button", name="삭제", exact=True).click()
                     page.get_by_text("파일을 삭제했어요.").wait_for()
                     self.until(2, message.locator(".files li.gone").count)
@@ -4190,6 +4204,119 @@ class Attached(Page):
                 page.get_by_role("button", name="보내기").click()
                 page.locator(".message", has_text=f"아직 {engine}").locator(".files li").wait_for()
                 self.assertEqual(errors, [])
+
+    def test_dense_image_thumbnail_succeeds_and_cards_wrap_with_keyboard_menu(self):
+        import io, random
+        from PIL import Image
+        rng = random.Random(42)
+        im = Image.frombytes("RGB", (800, 800), bytes(rng.getrandbits(8) for _ in range(800 * 800 * 3)))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        dense = buf.getvalue()
+        webp = b"RIFF\x1a\0\0\0WEBPVP8L\x0d\0\0\0\x2f\0\0\0\x10\x07\x10\x11\x11\x88\x88\xfe\x07\0"
+        chat = self.chats["elm"]
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                with self.subTest(engine=engine, width=width):
+                    errors, asked = [], []
+                    page = self.at(browser, width, f"#chat/{chat}", errors)
+                    page.on("request", lambda r: asked.append((r.method, re.sub(r"^https?://[^/]+", "", r.url))) if "/files/" in r.url else None)
+                    page.locator(".composer").wait_for()
+                    dname, wname, tname = f"밀도-{engine}-{width}.png", f"애니-{width}.webp", f"메모-{width}.txt"
+                    self.pick(page, (dname, dense), (wname, webp), (tname, "검색대상".encode()))
+                    page.locator(".tray button").nth(2).wait_for()
+                    self.until(1, lambda: page.locator(".tray img").count())
+                    self.assertGreater(page.locator(".tray img").first.evaluate("e => e.naturalWidth"), 0)
+                    self.fits(page)
+                    words = f"카드배치 {engine} {width}"
+                    page.locator(".composer textarea").fill(words)
+                    page.get_by_role("button", name="보내기").click()
+                    message = page.locator(".message", has_text=words)
+                    message.locator(".files li").nth(2).wait_for()
+                    self.until(1, lambda: message.locator("img").count())
+                    self.assertGreater(message.locator("img").first.evaluate("e => e.naturalWidth"), 0)
+                    self.assertEqual(message.locator(".file-card.is-file").count(), 2)  # webp and txt stay safe icon cards
+                    self.assertEqual([u for _, u in asked if u.endswith("/preview")], [])  # never auto-fetched original
+                    boxes = [message.locator(".files li").nth(i).bounding_box() for i in range(3)]
+                    if width == 1200:
+                        self.assertAlmostEqual(boxes[0]["y"], boxes[1]["y"], delta=4)  # horizontal row on desktop
+                    else:
+                        self.assertGreater(boxes[2]["y"], boxes[0]["y"])  # wraps cleanly on narrow mobile
+                    self.fits(page)
+                    for expected in (dname, wname, tname):
+                        self.assertIn(expected, message.locator(".files").inner_text())  # full filename searchable in DOM
+                    trigger = message.get_by_role("button", name=f"‘{dname}’ 파일 메뉴")
+                    trigger.focus()
+                    page.keyboard.press("Enter")
+                    page.locator("dialog.file-menu-dialog").wait_for()
+                    self.assertEqual(page.evaluate("document.activeElement.getAttribute('role')"), "menuitem")
+                    page.keyboard.press("ArrowDown")
+                    self.assertIn("내려받기", page.evaluate("document.activeElement.textContent"))
+                    page.keyboard.press("End")
+                    self.assertEqual(page.evaluate("document.activeElement.textContent"), "닫기")
+                    page.keyboard.press("Escape")
+                    page.locator("dialog").wait_for(state="hidden")
+                    self.assertEqual(page.evaluate("document.activeElement.getAttribute('aria-label')"), f"‘{dname}’ 파일 메뉴")
+                    with page.expect_download() as got:
+                        self.open_file_menu(message, tname)
+                        page.locator("dialog").get_by_role("menuitem", name="내려받기").click()
+                    self.assertEqual(Path(got.value.path()).read_text(), "검색대상")
+                    self.assertEqual(errors, [])
+                    page.context.close()
+
+    def test_missing_or_failed_thumbnail_falls_back_without_auto_fetching_original(self):
+        chat = self.chats["elm"]
+        held_legacy = self.c.reserve(chat, "과거그림.png", len(self.PICTURE))
+        self.c.part_path(held_legacy["stored"]).write_bytes(self.PICTURE)
+        legacy = self.c.stage(held_legacy)["id"]  # thumb=0: legacy / restored / server-side upload
+        self.c.say(chat, "과거 썸네일 없음", files=[legacy])
+
+        held_missing = self.c.reserve(chat, "사라진썸.png", len(self.PICTURE))
+        self.c.part_path(held_missing["stored"]).write_bytes(self.PICTURE)
+        missing = self.c.stage(held_missing)["id"]
+        self.s._run(lambda db, now: db.execute("UPDATE files SET thumb=1 WHERE id=?", (int(missing[2:]),)))  # thumb file missing on disk -> 404
+        self.c.say(chat, "썸네일 404", files=[missing])
+
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                with self.subTest(engine=engine, width=width):
+                    errors, asked = [], []
+                    page = self.at(browser, width, f"#chat/{chat}", errors)
+                    page.on("request", lambda r: asked.append((r.method, re.sub(r"^https?://[^/]+", "", r.url))) if "/files/" in r.url else None)
+                    m_leg = page.locator(".message", has_text="과거 썸네일 없음")
+                    m_leg.locator(".file-card.is-image.is-fallback").wait_for()
+                    self.assertEqual(m_leg.locator("img").count(), 0)
+                    self.assertIn("미리보기", m_leg.inner_text())
+
+                    m_404 = page.locator(".message", has_text="썸네일 404")
+                    m_404.locator(".file-card.is-image.is-fallback").wait_for()
+                    self.assertEqual(m_404.locator("img").count(), 0)
+                    self.assertIn("미리보기", m_404.inner_text())
+
+                    # Failing POST /api/thumb does not fail the original upload and renders fallback in tray.
+                    page.route("**/api/thumb/**", lambda route: route.fulfill(status=500, body="{}"))
+                    self.pick(page, (f"실패썸-{engine}-{width}.png", self.PICTURE))
+                    page.locator(".tray .file-card.is-image.is-fallback").wait_for()
+                    self.assertEqual(page.locator(".tray img").count(), 0)
+                    page.locator(".tray button").first.click()
+                    page.locator(".tray").wait_for(state="detached")
+                    page.unroute("**/api/thumb/**")
+
+                    # Subsequent redraw does not hammer 404 /thumb or auto-fetch /preview.
+                    thumb_404_count = sum(1 for _, u in asked if u == f"/files/{missing}/thumb")
+                    page.evaluate("refresh(true)")
+                    page.wait_for_timeout(150)
+                    self.assertEqual(sum(1 for _, u in asked if u == f"/files/{missing}/thumb"), thumb_404_count)
+                    self.assertEqual([u for _, u in asked if u.endswith("/preview")], [])
+
+                    # Explicit click fetches /preview on demand and opens the original modal.
+                    m_leg.get_by_role("button", name="‘과거그림.png’ 크게 보기").click()
+                    self.until(2, lambda: page.locator("dialog.picture img").evaluate("e => e.naturalWidth"))
+                    page.locator("dialog").get_by_role("button", name="닫기").click()
+                    self.assertEqual([u for _, u in asked if u.endswith("/preview")], [f"/files/{legacy}/preview"])
+                    self.fits(page)
+                    self.assertEqual([e for e in errors if "404" not in e and "500" not in e], [])
+                    page.context.close()
 
 if __name__ == "__main__":
     unittest.main()
