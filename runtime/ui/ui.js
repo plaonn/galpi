@@ -339,18 +339,60 @@ async function upload(id, file) {
   return data;
 }
 const THUMB_SIDE = 400, THUMB_BYTES = 64 * 1024; // the server holds to these too
-/** A small picture of what was just uploaded, made here so that the conversation need not fetch the original. Without one there is a button. */
-async function makeThumbnail(id, file) {
+const THUMB_STEPS = [[THUMB_SIDE, 0.7], [THUMB_SIDE, 0.5], [320, 0.5], [240, 0.45], [180, 0.4]];
+async function decodeImage(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    } catch { /* fall through to Image element */ }
+  }
+  const url = URL.createObjectURL(file);
   try {
-    const whole = await createImageBitmap(file), fit = Math.min(1, THUMB_SIDE / Math.max(whole.width, whole.height));
-    const canvas = h("canvas", { width: Math.max(1, Math.round(whole.width * fit)), height: Math.max(1, Math.round(whole.height * fit)) }), paint = canvas.getContext("2d");
-    paint.fillStyle = "#fff"; // what was see-through
-    paint.fillRect(0, 0, canvas.width, canvas.height);
-    paint.drawImage(whole, 0, 0, canvas.width, canvas.height);
-    whole.close();
-    const small = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.7));
-    if (small && small.size <= THUMB_BYTES) await fetch(`/api/thumb/${id}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: small });
-  } catch { /* the button, then */ }
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode failed"));
+      el.src = url;
+    });
+    return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+/** A small picture of what was just uploaded, made here so that the conversation need not fetch the original. Without one there is a fallback card. */
+async function makeThumbnail(id, file) {
+  let decoded = null;
+  try {
+    decoded = await decodeImage(file);
+    if (!decoded.width || !decoded.height) return false;
+    const canvas = h("canvas"), paint = canvas.getContext("2d");
+    if (!paint) return false;
+    let small = null, lastSide = 0;
+    for (const [limit, quality] of THUMB_STEPS) {
+      const fit = Math.min(1, limit / Math.max(decoded.width, decoded.height));
+      const width = Math.max(1, Math.round(decoded.width * fit)), height = Math.max(1, Math.round(decoded.height * fit));
+      if (limit !== lastSide) {
+        canvas.width = width;
+        canvas.height = height;
+        paint.fillStyle = "#fff"; // what was see-through
+        paint.fillRect(0, 0, width, height);
+        paint.drawImage(decoded.source, 0, 0, width, height);
+        lastSide = limit;
+      }
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+      if (blob && blob.size > 0 && blob.size <= THUMB_BYTES) { small = blob; break; }
+    }
+    if (!small) return false;
+    const r = await fetch(`/api/thumb/${id}`, { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: small });
+    if (r.status === 401) { toLogin(); return false; }
+    return r.ok;
+  } catch {
+    return false;
+  } finally {
+    decoded?.close();
+  }
 }
 /** One after another, each shown as on its way until the screen has it as waiting to be sent. */
 async function addFiles(id, files) {
@@ -372,37 +414,98 @@ async function addFiles(id, files) {
     draw(true);
   }
 }
+/** Safe file-type badge and inline SVG glyph: no external assets, and non-still images stay icon cards. */
+function fileBadge(name, picture = false) {
+  const ext = (String(name || "").match(/\.([A-Za-z0-9]{1,8})$/)?.[1] || "").toLowerCase();
+  if (picture || ["png", "jpg", "jpeg", "gif", "webp", "svg", "heic", "avif", "bmp", "ico"].includes(ext)) return { kind: "image", label: (ext || "IMG").toUpperCase() };
+  if (ext === "pdf") return { kind: "pdf", label: "PDF" };
+  if (["txt", "md", "markdown", "log", "csv", "tsv", "rtf", "doc", "docx"].includes(ext)) return { kind: "doc", label: ext === "markdown" ? "MD" : ext.toUpperCase() };
+  if (["json", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "xml", "yml", "yaml", "sql", "sh", "toml", "ini", "c", "h", "cpp", "go", "rs", "java"].includes(ext)) return { kind: "code", label: ext.toUpperCase() };
+  if (["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].includes(ext)) return { kind: "archive", label: ext.toUpperCase() };
+  return { kind: "other", label: ext ? ext.slice(0, 4).toUpperCase() : "FILE" };
+}
+function fileGlyph(kind) {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 24 24", width: 20, height: 20, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  if (kind === "image") {
+    svg.append(make("rect", { x: 3, y: 4, width: 18, height: 16, rx: 2.5 }), make("circle", { cx: 9, cy: 9.5, r: 1.5 }), make("path", { d: "M21 16l-5-5-7 7" }));
+  } else if (kind === "code") {
+    svg.append(make("path", { d: "M8 8l-4 4 4 4" }), make("path", { d: "M16 8l4 4-4 4" }), make("path", { d: "M13.5 5.5l-3 13" }));
+  } else if (kind === "archive") {
+    svg.append(make("rect", { x: 3, y: 5, width: 18, height: 14, rx: 2 }), make("path", { d: "M3 9.5h18" }), make("path", { d: "M10 13.5h4" }));
+  } else if (kind === "doc" || kind === "pdf") {
+    svg.append(make("path", { d: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" }), make("path", { d: "M14 3v5h5" }), make("path", { d: "M8.5 13h7" }), make("path", { d: "M8.5 16.5h5" }));
+  } else {
+    svg.append(make("path", { d: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" }), make("path", { d: "M14 3v5h5" }));
+  }
+  return svg;
+}
+const fileIcon = (name, picture = false) => {
+  const { kind, label } = fileBadge(name, picture);
+  return h("span", { class: `file-icon kind-${kind}`, "aria-hidden": "true" }, fileGlyph(kind), h("span", { class: "file-ext" }, label));
+};
+const thumbFallback = () => h("span", { class: "thumb-fallback" }, fileGlyph("image"), h("span", {}, "미리보기"));
 /** What waits beside the box to be sent, and who will be able to read it. */
 function tray(c, staged, coming) {
   if (!staged.length && !coming.length) return null;
+  const stagedItem = (f) => {
+    const warn = (f.for !== c.who || f.changed) && h("p", { class: "file-warn warn" }, "담당 비서나 그 연결이 바뀌었어요. 빼고 다시 올려 주세요");
+    const dropBtn = h("button", { type: "button", class: "tray-remove", "aria-label": `‘${f.name}’ 빼기`, onclick: (e) => send(e.currentTarget, () => api(`unstage/${f.id}`, {}), () => forget(f.id)) }, "×");
+    if (f.picture) {
+      const box = f.thumb ? h("span", { class: "still tray-still", "data-thumb": f.id, "data-name": f.name }) : h("span", { class: "still tray-still is-fallback" }, thumbFallback());
+      return h("li", { class: `file-card is-image tray-card ${f.thumb ? "" : "is-fallback"}` },
+        h("div", { class: "tray-media" }, box, dropBtn),
+        h("div", { class: "file-foot" }, h("div", { class: "file-meta" }, h("span", { class: "file-name", title: f.name }, f.name), h("span", { class: "file-sub dim" }, bytes(f.size)))),
+        warn);
+    }
+    const { label } = fileBadge(f.name, false);
+    return h("li", { class: "file-card is-file tray-card" },
+      h("div", { class: "file-row" }, fileIcon(f.name, false),
+        h("div", { class: "file-meta" }, h("span", { class: "file-name", title: f.name }, f.name), h("span", { class: "file-sub dim" }, `${label} · ${bytes(f.size)}`)),
+        dropBtn),
+      warn);
+  };
   return h("div", { class: "tray" }, h("ul", { "aria-label": "보낼 파일" },
-    staged.map((f) => h("li", {}, h("span", { class: "file-name" }, f.name), h("span", { class: "dim" }, bytes(f.size)),
-      (f.for !== c.who || f.changed) && h("span", { class: "warn" }, "담당 비서나 그 연결이 바뀌었어요. 빼고 다시 올려 주세요"),
-      h("button", { type: "button", "aria-label": `‘${f.name}’ 빼기`, onclick: (e) => send(e.currentTarget, () => api(`unstage/${f.id}`, {})) }, "×"))),
-    coming.map((x) => h("li", {}, h("span", { class: "file-name" }, x.file.name), h("span", { class: "dim", role: "status" }, "올리는 중…")))),
+    staged.map(stagedItem),
+    coming.map((x) => h("li", { class: "file-card is-file tray-card is-coming" },
+      h("div", { class: "file-row" }, fileIcon(x.file.name, false),
+        h("div", { class: "file-meta" }, h("span", { class: "file-name", title: x.file.name }, x.file.name), h("span", { class: "file-sub dim", role: "status" }, "올리는 중…")))))),
     h("p", { class: "dim" }, `보내면 ${c.who}만 읽을 수 있어요. 함께 보낼 말을 적어 주세요.`));
 }
-/** A file on a message: a small picture when it is one, its name to save it by, and who may read it. Of a deleted one, only that it was.
+/** A file on a message: a compact thumbnail card when it is a safe still picture, or an icon card with name and size.
  * The original is never fetched by drawing the conversation: only when the user opens or saves it. */
 function fileItem(f) {
   if (f.deleted || f.locked) forget(f.id);
-  if (f.locked) return h("li", { class: "gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
-  if (f.deleted) return h("li", { class: "gone" }, h("span", { class: "dim" }, `삭제한 파일 · ${moment(f.deleted)}`),
+  if (f.locked) return h("li", { class: "file-card gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
+  if (f.deleted) return h("li", { class: "file-card gone" }, h("span", { class: "dim" }, `삭제한 파일 · ${moment(f.deleted)}`),
     f.unfinished && [h("span", { class: "warn" }, "삭제를 다 마치지 못했어요"),
       h("button", { type: "button", class: "link", onclick: (e) => send(e.currentTarget, () => api(`delete/${f.id}`, {}), () => toast("파일을 삭제했어요.")) }, "다시 삭제")]);
   const href = `/files/${f.id}`;
   const again = (f.again || []).filter((n) => !f.suspended?.includes(n));
-  return h("li", {}, f.picture && h("button", { type: "button", class: f.thumb ? "thumb" : "link look", "aria-label": `‘${f.name}’ 크게 보기`, onclick: () => showPicture(f) },
-    f.thumb ? h("span", { class: "still", "data-thumb": f.id, "data-name": f.name }) : "미리보기"),
-    h("a", { class: "file-name", href, download: f.name }, f.name), h("span", { class: "dim" }, bytes(f.size)),
-    h("button", { type: "button", class: "link readers", onclick: () => shareDialog(f) }, f.readers.length ? `읽는 비서: ${f.readers.join(", ")}` : "읽는 비서 없음"),
-    h("button", { type: "button", class: "link delete", "aria-label": `‘${f.name}’ 삭제`, onclick: () => deleteDialog(f) }, "삭제"),
-    again.length > 0 && h("span", { class: "warn" }, `${again.join(", ")}: 연결이 바뀌어 다시 공유해야 읽어요`),
-    f.suspended && h("span", { class: "warn" }, `${f.suspended.join(", ")}: 공유 보류 중 · 같은 등록이 다시 유효해지면 읽을 수 있어요`));
+  const menuBtn = h("button", { type: "button", class: "file-more", "data-file-menu": f.id, "aria-haspopup": "dialog", "aria-label": `‘${f.name}’ 파일 메뉴`, title: "파일 메뉴", onclick: () => fileMenu(f) }, "⋯");
+  const warns = [
+    again.length > 0 && h("p", { class: "file-warn warn" }, `${again.join(", ")}: 연결이 바뀌어 다시 공유해야 읽어요`),
+    f.suspended && h("p", { class: "file-warn warn" }, `${f.suspended.join(", ")}: 공유 보류 중 · 같은 등록이 다시 유효해지면 읽을 수 있어요`),
+  ];
+  if (f.picture) {
+    const thumb = f.thumb ? h("span", { class: "still", "data-thumb": f.id, "data-name": f.name }) : h("span", { class: "still is-fallback" }, thumbFallback());
+    return h("li", { class: `file-card is-image ${f.thumb ? "" : "is-fallback"}` },
+      h("button", { type: "button", class: "file-thumb", "aria-label": `‘${f.name}’ 크게 보기`, onclick: () => showPicture(f) }, thumb),
+      h("div", { class: "file-foot" },
+        h("div", { class: "file-meta" }, h("a", { class: "file-name", href, download: f.name, title: f.name }, f.name), h("span", { class: "file-sub dim" }, bytes(f.size))),
+        menuBtn),
+      warns);
+  }
+  const { label } = fileBadge(f.name, false);
+  return h("li", { class: "file-card is-file" },
+    h("div", { class: "file-row" }, fileIcon(f.name, false),
+      h("div", { class: "file-meta" }, h("a", { class: "file-name", href, download: f.name, title: f.name }, f.name), h("span", { class: "file-sub dim" }, `${label} · ${bytes(f.size)}`)),
+      menuBtn),
+    warns);
 }
 // A picture is fetched once and its bytes stay in this page's memory under a blob: address, so a redraw asks the server nothing. Nothing of it
 // goes to the browser's disk, and leaving for the login screen, a reload or a closed tab drops them all.
-const smalls = new Map(), larges = new Map(), SMALLS = 100, LARGES = 3; // file -> { url: the address once it is here, coming: for it }
+const smalls = new Map(), larges = new Map(), failedThumbs = new Set(), SMALLS = 100, LARGES = 3; // file -> { url: the address once it is here, coming: for it }
 function drop(map, id) {
   const held = map.get(id);
   if (held?.url) {
@@ -411,7 +514,7 @@ function drop(map, id) {
   }
   map.delete(id);
 }
-function forget(id) { drop(smalls, id); drop(larges, id); }
+function forget(id) { drop(smalls, id); drop(larges, id); failedThumbs.delete(id); }
 /** The one held for that file, or a new one on its way. Without it (gone, not allowed, no line) nothing is kept and url stays null. */
 function hold(map, most, id, src) {
   let held = map.get(id);
@@ -429,24 +532,71 @@ function hold(map, most, id, src) {
   if (map.size > most) drop(map, map.keys().next().value);
   return held;
 }
-const drawnAs = (url, alt) => h("img", { src: url, alt });
+const drawnAs = (url, alt, onerror = null) => h("img", { src: url, alt, onerror });
+function showThumbFallback(at) {
+  at.dataset.thumbState = "failed";
+  at.classList.add("is-fallback");
+  at.closest(".file-card")?.classList.add("is-fallback");
+  at.replaceChildren(thumbFallback());
+}
+function mountThumb(at, id, url, name) {
+  at.dataset.thumbState = "loaded";
+  at.classList.remove("is-fallback");
+  at.replaceChildren(drawnAs(url, name, () => { failedThumbs.add(id); drop(smalls, id); showThumbFallback(at); }));
+}
 /** A small picture is fetched when the room left for it comes near the screen, not before. */
 const near = new IntersectionObserver((seen) => {
   for (const { isIntersecting, target: at } of seen) {
     if (!isIntersecting) continue;
     near.unobserve(at);
     const { id, name } = { id: at.dataset.thumb, name: at.dataset.name };
-    hold(smalls, SMALLS, id, `/files/${id}/thumb`).coming.then((url) => url && at.replaceChildren(drawnAs(url, name)));
+    hold(smalls, SMALLS, id, `/files/${id}/thumb`).coming.then((url) => {
+      if (url) mountThumb(at, id, url, name);
+      else { failedThumbs.add(id); showThumbFallback(at); }
+    });
   }
 }, { rootMargin: "200px" });
 /** After the screen is in the page. What the last answer no longer lists left no room, so it is not put back. */
 function hangPictures() {
   near.disconnect();
   for (const at of main.querySelectorAll("[data-thumb]")) {
-    if (at.firstChild) continue;
-    const url = smalls.get(at.dataset.thumb)?.url;
-    if (url) at.append(drawnAs(url, at.dataset.name)); else near.observe(at);
+    if (at.dataset.thumbState === "loaded" || at.dataset.thumbState === "failed") continue;
+    const id = at.dataset.thumb, url = smalls.get(id)?.url;
+    if (url) mountThumb(at, id, url, at.dataset.name);
+    else if (failedThumbs.has(id)) showThumbFallback(at);
+    else near.observe(at);
   }
+}
+addEventListener("online", () => { failedThumbs.clear(); });
+let menuReturn = null; // file id whose menu trigger should recover focus when fileMenu closes without chaining
+function fileMenu(f) {
+  const again = (f.again || []).filter((n) => !f.suspended?.includes(n));
+  const readersLabel = f.readers.length ? `읽는 비서: ${f.readers.join(", ")}` : "읽는 비서 없음";
+  const shareHint = [readersLabel, again.length && `${again.join(", ")} 다시 공유 필요`, f.suspended?.length && `${f.suspended.join(", ")} 보류 중`].filter(Boolean).join(" · ");
+  if (dialog.open) dialog.close();
+  menuReturn = f.id;
+  dialog.className = "file-menu-dialog";
+  const items = h("div", { class: "file-menu-items", role: "menu", "aria-labelledby": "dialog-title" },
+    f.picture && h("button", { type: "button", role: "menuitem", onclick: () => { menuReturn = null; showPicture(f); } },
+      h("b", {}, "크게 보기"), h("small", {}, "원본 그림을 열어요.")),
+    h("a", { class: "menu-item", role: "menuitem", href: `/files/${f.id}`, download: f.name, onclick: () => dialog.close() },
+      h("b", {}, "내려받기"), h("small", {}, "이 파일을 기기에 저장해요.")),
+    h("button", { type: "button", role: "menuitem", class: "readers", onclick: () => { menuReturn = null; shareDialog(f); menuReturn = f.id; } },
+      h("b", {}, "읽는 비서"), h("small", {}, shareHint)),
+    h("button", { type: "button", role: "menuitem", class: "danger", onclick: () => { menuReturn = null; deleteDialog(f); menuReturn = f.id; } },
+      h("b", {}, "삭제"), h("small", {}, "서버에서 원본을 지워요.")));
+  const wrap = h("div", { class: "menu file-menu" }, h("h2", { id: "dialog-title" }, f.name), h("p", { class: "dim" }, bytes(f.size)), items, button("닫기", () => dialog.close()));
+  wrap.addEventListener("keydown", (e) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const spots = [...wrap.querySelectorAll('[role="menuitem"], .btn')];
+    const at = spots.indexOf(document.activeElement);
+    if (at < 0 || !spots.length) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? 0 : e.key === "End" ? spots.length - 1 : (at + (e.key === "ArrowUp" ? -1 : 1) + spots.length) % spots.length;
+    spots[next].focus();
+  });
+  dialog.replaceChildren(wrap);
+  dialog.showModal();
 }
 async function showPicture(f) {
   const href = `/files/${f.id}/preview`;
@@ -1877,8 +2027,16 @@ function openTask(id) {
   $(`own-${id}`)?.scrollIntoView({ block: "nearest" });
   if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
 }
-dialog.addEventListener("close", () => { dialog.className = ""; });
-dialog.addEventListener("click", (e) => { if (e.target.closest('a[href^="#"]')) dialog.close(); }); // a link to another screen is not followed behind the dialog
+dialog.addEventListener("close", () => {
+  dialog.className = "";
+  const back = menuReturn;
+  menuReturn = null;
+  if (back) main.querySelector(`[data-file-menu="${CSS.escape(back)}"]`)?.focus({ preventScroll: true });
+});
+dialog.addEventListener("click", (e) => {
+  if (e.target.closest('a[href^="#"]')) dialog.close(); // a link to another screen is not followed behind the dialog
+  else if (e.target === dialog && dialog.classList.contains("file-menu-dialog")) dialog.close();
+});
 
 /** Where nothing was said yet, the three words the rest is made of. */
 const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세요.`), h("ul", { class: "intro" }, [["●", "여기", "비서 이름을 누르면 언제든 돌아오는 곳"], ["⑂", "갈래", "한 주제를 따로 이어 가는 대화"], ["✓", "작업", "맡기면 끝날 때까지 지켜보는 일"]].map(([mark, name, what]) =>
@@ -2328,6 +2486,171 @@ function lookDialog(row) {
   paint();
 }
 
+const VER_CHANNEL = { personal: "개인 빌드", public: "공개 OCI", mixed: "개인 빌드 · 공개 OCI" };
+const stampKst = (ts) => (ts?.kst ? ts.kst.replace("T", " ").replace("+09:00", " KST") : "-");
+const stampUtc = (ts) => (ts?.utc ? ts.utc.replace("T", " ").replace("Z", " UTC") : "-");
+const stampBoth = (ts) => (ts ? h("span", { class: "ver-ts" }, h("span", {}, stampKst(ts)), h("small", { class: "dim" }, `(${stampUtc(ts)})`)) : "-");
+const formatPrs = (prs) => (prs?.length ? prs.map((n) => `#${n}`).join(", ") : "없음");
+
+function versionSummaryRows(item) {
+  const rows = [];
+  const push = (label, value) => rows.push(h("dt", {}, label), h("dd", {}, value));
+  if (item.personal) {
+    push("커밋", h("span", { class: "ver-sha" }, h("code", {}, item.personal.short_sha), " ", h("code", { class: "ver-full" }, item.personal.full_sha)));
+    push("포함 PR", formatPrs(item.personal.included_prs));
+    if (item.personal.previous_sha) push("이전 커밋", h("span", { class: "ver-sha" }, h("code", {}, item.personal.previous_short_sha), " ", h("code", { class: "ver-full" }, item.personal.previous_sha)));
+  }
+  if (item.oci) {
+    push("공개 OCI 버전", item.oci.version || "미지정");
+    if (item.oci.revision) push("OCI 리비전", h("span", { class: "ver-sha" }, h("code", {}, item.oci.revision_short), " ", h("code", { class: "ver-full" }, item.oci.revision)));
+    if (item.oci.digest) push("OCI 다이제스트", h("code", { class: "ver-full" }, item.oci.digest));
+    if (item.oci.created_at) push("OCI 생성", stampBoth(item.oci.created_at));
+  } else {
+    push("공개 OCI", h("span", { class: "dim" }, "선언된 공개 OCI 릴리즈 없음"));
+  }
+  if (item.deployed?.started_at) push("배포 시작", stampBoth(item.deployed.started_at));
+  if (item.deployed?.succeeded_at) push("배포 완료", stampBoth(item.deployed.succeeded_at));
+  if (item.rollback?.is_rollback) {
+    const bits = [item.rollback.from_build_id && `${item.rollback.from_build_id}에서 복구`, item.rollback.to_build_id && `대상 ${item.rollback.to_build_id}`, item.rollback.reason_code].filter(Boolean);
+    push("롤백", bits.join(" · ") || "롤백 배포");
+  }
+  return rows;
+}
+
+function versionEntryNode(entry, currentBuildId) {
+  const isFailed = entry.deployed?.outcome === "failed";
+  const timeLine = entry.interval?.active_from
+    ? h("p", { class: "dim" }, "운영: ", stampBoth(entry.interval.active_from), " ~ ", entry.interval.active_until ? stampBoth(entry.interval.active_until) : "현재까지")
+    : h("p", { class: "dim" }, "시도: ", stampBoth(entry.deployed?.started_at), " ~ ", entry.deployed?.ended_at ? stampBoth(entry.deployed.ended_at) : "종료 시각 미기록");
+  return h("li", { class: "ver-entry" },
+    h("div", { class: "ver-head" },
+      h("code", { class: "ver-build" }, entry.build_id),
+      entry.build_id === currentBuildId && entry.interval?.is_latest_active && h("span", { class: "badge ok" }, "현재"),
+      entry.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백"),
+      isFailed && h("span", { class: "badge bad" }, "실패")),
+    h("p", { class: "dim" }, [entry.personal && `${entry.personal.short_sha} · PR ${formatPrs(entry.personal.included_prs)}`, entry.oci?.version && `OCI ${entry.oci.version}`].filter(Boolean).join(" · ")),
+    timeLine);
+}
+
+async function versionDialog() {
+  let info, history;
+  try { [info, history] = await Promise.all([api("version"), api("version/history")]); } catch (err) { toast(err.told ? err.message : "버전 정보를 불러오지 못했어요."); return; }
+  if (dialog.open) dialog.close();
+  dialog.className = "version";
+  const currentCard = (() => {
+    if (info.status === "ok") {
+      const rows = versionSummaryRows(info);
+      rows.push(h("dt", {}, "프로세스 시작"), h("dd", {}, stampBoth(info.process_started_at)));
+      return h("section", { class: "ver-card", "aria-label": "현재 실행 스냅샷" },
+        h("div", { class: "ver-head" },
+          h("code", { class: "ver-build" }, info.build_id),
+          h("span", { class: "badge on" }, VER_CHANNEL[info.channel] || info.channel),
+          info.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백 배포")),
+        h("dl", { class: "ver-dl" }, rows));
+    }
+    const msg = info.status === "invalid"
+      ? h("p", { class: "warn" }, `선언된 버전 메타데이터를 확인할 수 없어요. (${info.reason})`)
+      : h("p", { class: "ver-note" }, "선언된 실행 버전 정보가 없는 실행이에요. git이나 main을 추정하지 않고 알 수 없음으로 표시해요.");
+    return h("section", { class: "ver-card", "aria-label": "현재 실행 스냅샷" },
+      msg, h("dl", { class: "ver-dl" }, h("dt", {}, "프로세스 시작"), h("dd", {}, stampBoth(info.process_started_at))));
+  })();
+
+  const matchCard = (s, label) => h("div", { class: "ver-match" },
+    label && h("p", { class: "dim" }, label),
+    h("div", { class: "ver-head" },
+      h("code", { class: "ver-build" }, s.build_id),
+      s.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백")),
+    h("p", { class: "dim" }, [s.personal && `${s.personal.short_sha} · PR ${formatPrs(s.personal.included_prs)}`, s.oci?.version && `OCI ${s.oci.version}`].filter(Boolean).join(" · ")),
+    s.interval?.active_from && h("p", { class: "dim" }, "운영 구간: ", stampBoth(s.interval.active_from), " ~ ", s.interval.active_until ? stampBoth(s.interval.active_until) : "현재까지"));
+
+  const lookupInput = h("input", { type: "text", name: "at", class: "ver-at", placeholder: "2026-12-26 20:05:12 또는 ISO-8601", "aria-label": "조회할 시각" });
+  const lookupOut = h("div", { class: "ver-lookup-out", role: "status", "aria-live": "polite" });
+  const lookupBtn = h("button", { class: "btn", type: "submit" }, "찾기");
+  const lookupForm = h("form", { class: "ver-lookup", onsubmit: async (e) => {
+    e.preventDefault();
+    if (lookupBtn.disabled) return;
+    const raw = lookupInput.value.trim();
+    if (!raw) { lookupOut.replaceChildren(h("p", { class: "warn" }, "조회할 시각을 입력해 주세요.")); return; }
+    lookupBtn.disabled = true;
+    try {
+      const res = await api(`version/history?at=${encodeURIComponent(raw)}`);
+      const l = res.lookup;
+      const parts = [h("p", { class: "dim" }, "조회 시각: ", stampBoth(l.queried_at))];
+      if (l.match_status === "verified_active" && l.snapshot) {
+        if (l.current_mismatch) parts.push(h("p", { class: "warn" }, "현재 실행 중인 버전과 다른 시점의 배포예요."));
+        parts.push(matchCard(l.snapshot, "확인된 당시 운영 버전"));
+      } else if (l.match_status === "transition_uncertain") {
+        parts.push(h("p", { class: "warn" }, "이 시각은 배포 전환(롤아웃 또는 실패 시도) 구간이라 실행 버전을 단정할 수 없어요."));
+        if (l.prior_active_snapshot) parts.push(matchCard(l.prior_active_snapshot, "전환 직전 운영 버전 (단정 불가)"));
+        if (l.overlapping_rollouts?.length) {
+          parts.push(h("ul", { class: "ver-list" }, l.overlapping_rollouts.map((r) => h("li", { class: "ver-entry" },
+            h("div", { class: "ver-head" },
+              h("code", { class: "ver-build" }, r.build_id),
+              h("span", { class: r.deployed?.outcome === "failed" ? "badge bad" : "badge mine" }, r.deployed?.outcome === "failed" ? "실패 시도" : "전환 진행")),
+            h("p", { class: "dim" }, "구간: ", stampBoth(r.deployed?.started_at), " ~ ", r.transition_end_unknown ? "종료 시각 미기록" : stampBoth(r.deployed?.ended_at || r.deployed?.succeeded_at))))));
+        }
+      } else if (l.match_status === "history_gap") {
+        parts.push(h("p", { class: "warn" }, "현재 실행 중인 버전이 배포 이력에 기록되지 않은 공백 구간이라 당시 버전을 단정할 수 없어요."));
+        if (l.prior_active_snapshot) parts.push(matchCard(l.prior_active_snapshot, "공백 이전 마지막 기록"));
+      } else if (l.match_status === "before_history") {
+        parts.push(h("p", { class: "dim" }, "이 시각 이전의 배포 기록이 없어요."));
+      } else {
+        parts.push(h("p", { class: "dim" }, "배포 이력이 없거나 읽을 수 없어 당시 버전을 복원할 수 없어요."));
+      }
+      lookupOut.replaceChildren(...parts);
+    } catch (err) {
+      lookupOut.replaceChildren(h("p", { class: "warn" }, err.told ? err.message : "시각 조회에 실패했어요."));
+    } finally {
+      lookupBtn.disabled = false;
+    }
+  } },
+    h("label", { class: "field" }, h("span", {}, "사건·메시지 시각으로 당시 버전 찾기"),
+      h("div", { class: "ver-lookup-row" }, lookupInput, lookupBtn)),
+    lookupOut);
+
+  const historySummary = history.status === "ok" ? `배포 이력 ${history.count}건` : history.status === "invalid" ? "배포 이력 (확인 불가)" : "배포 이력 (없음)";
+  const historyList = h("ol", { class: "ver-list" });
+  const moreWrap = h("div", { class: "ver-more" });
+  let nextOffset = history.next_offset;
+  const renderMore = () => {
+    moreWrap.replaceChildren();
+    if (nextOffset === null || nextOffset === undefined) return;
+    const moreBtn = h("button", { class: "btn small", type: "button", onclick: async () => {
+      if (moreBtn.disabled) return;
+      moreBtn.disabled = true;
+      try {
+        const page = await api(`version/history?limit=${history.limit}&offset=${nextOffset}`);
+        for (const entry of page.entries) historyList.append(versionEntryNode(entry, info.build_id));
+        nextOffset = page.next_offset;
+        renderMore();
+      } catch (err) {
+        toast(err.told ? err.message : "이전 이력을 불러오지 못했어요.");
+        moreBtn.disabled = false;
+      }
+    } }, "이전 이력 더 보기");
+    moreWrap.append(moreBtn);
+  };
+  let historyBody;
+  if (history.status === "ok" && history.entries.length) {
+    for (const entry of history.entries) historyList.append(versionEntryNode(entry, info.build_id));
+    renderMore();
+    historyBody = h("div", { class: "ver-history-body" }, historyList, moreWrap);
+  } else {
+    historyBody = h("p", { class: "dim" }, history.status === "invalid"
+      ? `배포 이력 형식을 확인할 수 없어요. (${history.reason})`
+      : "외부에서 제공된 배포 이력이 없어요. 과거 배포를 임의로 만들지 않아요.");
+  }
+
+  dialog.replaceChildren(h("div", { class: "menu ver-dialog" },
+    h("h2", { id: "dialog-title" }, "실행 버전"),
+    h("p", { class: "dim" }, "로그인한 나에게만 보이는 읽기 전용 실행 정보예요."),
+    currentCard,
+    lookupForm,
+    h("details", { class: "fold ver-history" }, h("summary", {}, historySummary), historyBody),
+    h("div", { class: "buttons end" }, button("닫기", () => dialog.close()))));
+  dialog.showModal();
+}
+
 function giveDialog() {
   const text = draftBox("give", { rows: 4, placeholder: "예: 다음 주 발표 자료 초안을 만들어 줘" });
   openDialog("맡기기", "맡기기", [choices("누구에게 맡길까요?", state.assistants, state.assistants.length === 1 ? state.assistants[0] : null), field("무엇을 맡길까요?", text)],
@@ -2760,7 +3083,7 @@ function draw(force = false) {
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
-    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"))] : nowScreen();
+    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
   const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const spots = () => [$("steps").querySelector(".steps-list"), ...$("steps").querySelectorAll(spot)], step = same && active?.closest("#steps") ? spots().indexOf(active) : -1, stepsAt = same ? $("steps")?.querySelector(".steps-list").scrollTop : 0;
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
@@ -2861,4 +3184,5 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   listen();
 }, 500);
 $("looks-open").addEventListener("click", looksDialog);
+$("version-open").addEventListener("click", versionDialog);
 refresh();
