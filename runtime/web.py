@@ -27,6 +27,7 @@ from changes import Busy, Changes
 from files import THUMB
 import images
 from store import KST, LOOK, USER, Refused
+from version_info import VersionMetadataError, VersionRegistry
 
 COOKIE = "__Host-handoff"
 SESSION = 30 * 86400
@@ -552,10 +553,11 @@ def login_page(message="", status=200):
 class Web:
     """Until a password is set, nobody can log in. Changing it ends every session."""
 
-    def __init__(self, store, password_file, clock=time.time, chats=None, wrote=lambda: None, brands=None, looks=None):
+    def __init__(self, store, password_file, clock=time.time, chats=None, wrote=lambda: None, brands=None, looks=None, version=None):
         self.store, self.file, self.clock, self.failed = store, password_file, clock, []
         self.brands = brands  # the file read_brands reads, each time: a change needs no restart
         self.looks = looks  # looks.py: what the owner set on the screen
+        self.version = version if version is not None else VersionRegistry.from_launch(environ={}, clock=clock)
         self.chats, self.wrote = chats, wrote
         self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
         self.app = Starlette(routes=[
@@ -791,6 +793,7 @@ class Web:
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
                 "looks": self.looks.shown() if self.looks else {}},
             ("GET", "looks", 1): lambda: {"looks": self.looks.settings()},
+            ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
@@ -830,6 +833,8 @@ class Web:
                                                     text("term"), data.get("reverts"), text("title")),
         }
         call = calls.get((request.method, what[0], len(what)))
+        if not call and request.method == "GET" and what == ["version", "history"]:
+            call = lambda: self._version_history(request.query_params)
         if not call or what[0] == "looks" and not self.looks:
             return say({"message": "없는 주소입니다."}, 404)
         # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
@@ -838,6 +843,10 @@ class Web:
             out = await run_in_threadpool(call)
         except Refused as e:
             return say({"message": str(e)} | ({"left": e.left} if e.left else {}), 409 if request.method == "POST" else 404)
+        except VersionMetadataError as e:
+            if e.code == "invalid_query_timestamp":
+                return say({"message": "시각 형식이 올바르지 않습니다. 예: 2026-12-26 20:05:12 또는 ISO-8601(시간대 포함)"}, 400)
+            return say({"message": "내용이 올바르지 않습니다."}, 400)
         except (KeyError, ValueError, TypeError):
             return say({"message": "내용이 올바르지 않습니다."}, 400)
         if request.method == "POST":
@@ -858,6 +867,15 @@ class Web:
         if type(value) is not int:
             raise ValueError
         return value
+
+    def _version_history(self, params):
+        raw_limit = params.get("limit")
+        limit = None
+        if raw_limit not in (None, ""):
+            if not re.fullmatch(r"\d{1,4}", raw_limit):
+                raise ValueError("invalid limit")
+            limit = int(raw_limit)
+        return self.version.history_payload(at=params.get("at"), limit=limit)
 
     @staticmethod
     def _sure(value):
