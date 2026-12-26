@@ -58,6 +58,16 @@ The consent, appearance, journal and backup formats are unchanged. The record st
 
 Server installation files, proxy settings, service units and restore scripts are not part of this repository.
 
+## Inbox webhooks
+
+An `inbox.changed` event is a prompt to read the inbox. A 2xx acknowledges receipt. A 410 or 413 ends just that delivery. Other failures retry the same event with a fresh signing timestamp and signature after 30 seconds, 2 minutes, 10 minutes, 30 minutes, 1 hour and 2 hours. Three workers serve subscriptions. A connection failure, timeout, 429 or 5xx stops that subscription for the pass and puts it after the others next time. Each HTTPS request has ten seconds in all, name lookup included. A lookup that hangs cannot be stopped, so its thread is left behind and sends nothing later. With eight left behind, new requests time out at once. Stopping the server does not wait for a pass.
+
+One hour after delivery ends, each subscription gets at most one further signal per outstanding item. Unanswered messages, untaken turns, overdue checks and results unseen in the inbox qualify. One new event covers the eligible items together. Its pointer stays on the oldest item through retries, even when another member is the only one still waiting. Always read the inbox for current work. Link counts are unchanged. A subscription that expired and is resumed keeps its reminders; unsubscribing or revoking the assistant ends them.
+
+The record store adds `outbox.ended`, `outbox.reminder`, `reminders` and `recovery_notice.gone`. Old completed deliveries start their hour when first observed still outstanding. Each attempt commits its retry budget before sending. A crash may spend an attempt, and losing the result can repeat the same ID within the seven attempts. The last reservation closes the budget even on a crash. Recovery notices retain their separate rule of stopping on an uncertain outcome. A 410 excludes that subscription for that notice only; the notice waits for another one, asked again or new, which gets every retry.
+
+Stop writers before a binary rollback. Older servers can deliver originals and ignore the added state. They retain their former 410 and retry behavior, cannot send reminders or honor recovery refusals, and may delete a subscription on 410. Returning to this version preserves recorded groups for surviving subscriptions. Never run mixed writers.
+
 ## How open screens hear of changes, and stopping
 
 A screen that is looked at keeps one `GET /api/wait?v=` request open. The server answers it when something has been committed, or after 25 seconds, with a version number and nothing else; the screen then asks for its data as before. It needs the owner's session, checked again when it is answered. At most 32 such requests wait at once, and further ones get 503.
