@@ -933,6 +933,11 @@ class Beginning(Page):
         with closing(self.s._connect()) as db:
             return [tuple(r) for t in ("chats", "messages", "events", "begun") for r in db.execute(f"SELECT * FROM {t}")]
 
+    def said(self, words):
+        """(title, parent) of the branch of every message with these words."""
+        with closing(self.s._connect()) as db:
+            return [tuple(r) for r in db.execute("SELECT c.title, c.parent FROM messages m JOIN chats c ON c.id=m.chat WHERE m.text=?", (words,))]
+
     def test_what_was_written_is_kept_shown_and_sent_once(self):
         for width in (390, 1440):
             with self.subTest(width=width):
@@ -943,7 +948,7 @@ class Beginning(Page):
                 page.goto(self.url + "#chats")
                 row("새 갈래").get_by_text("쓰는 중").wait_for()
                 page.reload()
-                row("새 갈래").locator("a").click()
+                row("새 갈래").filter(has_text="쓰는 중").locator("a").click()  # not a branch sent before, which is called the same
                 self.assertEqual(box.input_value(), words)
                 self.new(self.goto(page, "#chats"), row, "lark")
                 self.assertEqual(box.input_value(), "")  # each place its own
@@ -959,8 +964,8 @@ class Beginning(Page):
                 other.locator(".composer textarea").wait_for()
                 self.assertEqual(other.locator(".composer textarea").input_value(), words)
                 page.get_by_role("button", name="보내기").click()
-                page.locator(".head h1", has_text=words).wait_for()
-                self.assertEqual(sum(c["title"] == words for c in self.chats().values()), 1)
+                self.until([("새 갈래", 1)], lambda: self.said(words))  # once, below the base one, and unnamed until somebody names it
+                page.locator(".message", has_text=words).wait_for()
                 self.until("", other.locator(".composer textarea").input_value)  # the other tab does not offer it again
                 other.locator(".composer textarea").fill("다른 이야기")
                 other.get_by_role("button", name="쓰던 글 지우기").click()
@@ -1000,7 +1005,8 @@ class Beginning(Page):
         self.until("쓰던 말", page.locator(".composer textarea").input_value)
         self.assertEqual((page.locator(".path a").all_inner_texts(), page.locator(".unsent").count(), self.chats()[ids["여행"]]["archived"]), (["elm"], 0, True))
         page.get_by_role("button", name="보내기").click()
-        page.locator(".head h1", has_text="쓰던 말").wait_for()
+        self.until([("새 갈래", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
+        page.locator(".message", has_text="쓰던 말").wait_for()
         self.assertEqual(self.errors, [])
 
     def test_a_project_starts_empty_and_leads_to_the_one_in_use(self):
@@ -3717,7 +3723,7 @@ class BrandsShown(AskedAgain.__base__):
                             self.marked(seen, name)
                             self.assertIn(f"brand-{MARKED[name]}", classes)
                         else:  # as before: the initial, coloured by its place
-                            self.assertEqual((seen["kind"], seen["text"], seen["mark"]), (f"tone-{order.index(name) % 4}", "D", None))
+                            self.assertEqual((seen["kind"], seen["text"], seen["mark"]), (f"tone-{order.index(name) % 4}", name[0].upper(), None))
                             self.assertIn(f"hue-{order.index(name) % 4}", classes)
                             self.assertGreaterEqual(seen["initial"], 4.5)
                     self.fits(page)

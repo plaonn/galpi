@@ -1,6 +1,6 @@
 """Regression tests for instant list rendering from in-memory state.
 
-Verifies Chrome and WebKit at 390px and 1200px across artificial 0/250/1000ms delays,
+Verifies Chrome and WebKit at 390px and 1200px with the state response held or delayed,
 cold first load, unseen detail loading state, stale/in-flight race guards (route & read status),
 401 login redirect, offline behavior without wiping cached list, scroll/collapse/focus/layout/IME
 preservation, browser back/forward, and no duplicate requests or disk cache.
@@ -58,73 +58,56 @@ class InstantRoute(Page):
         task = self.take("진행 중인 일")
         for engine, browser in self.engines():
             for width in SIZES:
-                for delay in (0, 250, 1000):
-                    with self.subTest(engine=engine, width=width, delay=delay):
-                        page, errors = self.open_ctx(browser, width)
-                        # Cold load #chats
-                        page.goto(self.url + "#chats")
-                        page.locator(".chat-row:visible").first.wait_for()
-                        # Navigate to detail
-                        page.evaluate(f"() => {{ location.hash = '#chat/{target}'; }}")
-                        page.locator(".messages .bubble", has_text="상세 답변입니다").wait_for()
+                with self.subTest(engine=engine, width=width):
+                    page, errors = self.open_ctx(browser, width)
+                    # Cold load #chats
+                    page.goto(self.url + "#chats")
+                    page.locator(".chat-row:visible").first.wait_for()
+                    # Navigate to detail
+                    page.evaluate(f"() => {{ location.hash = '#chat/{target}'; }}")
+                    page.locator(".messages .bubble", has_text="상세 답변입니다").wait_for()
 
-                        # Install fetch wrapper to delay /api/state and count calls
-                        page.evaluate(
-                            """(delay) => {
-                              const real = window.fetch.bind(window);
-                              window.__stateCalls = 0;
-                              window.__stateDone = 0;
-                              window.fetch = (u, opts) => {
-                                if (typeof u === "string" && u.startsWith("/api/state")) {
-                                  window.__stateCalls += 1;
-                                  const go = () => real(u, opts).then((r) => { window.__stateDone += 1; return r; });
-                                  return delay > 0 ? new Promise((res) => setTimeout(() => res(go()), delay)) : go();
-                                }
-                                return real(u, opts);
-                              };
-                            }""",
-                            delay,
-                        )
+                    # Every /api/state is held until the test lets it go: whatever is painted before that did not come from the server,
+                    # and no delay, however long, could have been waited for.
+                    page.evaluate(
+                        """() => {
+                          const real = window.fetch.bind(window);
+                          const gate = new Promise((open) => { window.__releaseState = open; });
+                          window.__stateCalls = 0;
+                          window.__stateDone = 0;
+                          window.fetch = (u, opts) => {
+                            if (typeof u === "string" && u.startsWith("/api/state")) {
+                              window.__stateCalls += 1;
+                              return gate.then(() => real(u, opts)).then((r) => { window.__stateDone += 1; return r; });
+                            }
+                            return real(u, opts);
+                          };
+                        }"""
+                    )
 
-                        # Add a new branch on the server AFTER entering detail so background revalidation must deliver it
-                        new_name = f"새소식-{engine}-{width}-{delay}"
-                        self.below("H-1", new_name)
+                    # Add a new branch on the server AFTER entering detail so background revalidation must deliver it
+                    new_name = f"새소식-{engine}-{width}"
+                    self.below("H-1", new_name)
 
-                        dest = "#chats" if width < 500 else "#now"
-                        selector = "main .chats .chat-row" if width < 500 else "main .g-on"
-                        if width < 500:
-                            trigger = "document.querySelector('.head a.back').click()"
-                        else:
-                            trigger = "document.getElementById('nav-now').click()"
+                    dest = "#chats" if width < 500 else "#now"
+                    selector = "main .chats .chat-row" if width < 500 else "main .g-on"
+                    trigger = ".head a.back" if width < 500 else "#nav-now"
+                    page.evaluate(f"() => document.querySelector({trigger!r}).click()")
+                    page.wait_for_function(
+                        f"() => location.hash === {dest!r} && document.querySelector({selector!r})?.getBoundingClientRect().height > 0"
+                    )
+                    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")  # a frame of it
 
-                        elapsed, done_at_paint = page.evaluate(
-                            f"""() => new Promise((resolve) => {{
-                              const start = performance.now();
-                              const check = () => {{
-                                const el = document.querySelector({selector!r});
-                                if (el && el.getBoundingClientRect().height > 0 && location.hash === {dest!r}) {{
-                                  const doneNow = window.__stateDone;
-                                  requestAnimationFrame(() => resolve([performance.now() - start, doneNow]));
-                                  return;
-                                }}
-                                requestAnimationFrame(check);
-                              }};
-                              {trigger};
-                              requestAnimationFrame(check);
-                            }})"""
-                        )
-                        # Paint must not wait for 250ms or 1000ms state delay
-                        self.assertLess(elapsed, 180, f"{engine} {width}px delay={delay}ms painted in {elapsed}ms")
-                        if delay >= 250:
-                            self.assertEqual(done_at_paint, 0, "painted only after delayed /api/state returned")
-                        # Exactly one revalidation request triggered by route change
-                        self.assertEqual(page.evaluate("() => window.__stateCalls"), 1)
-                        # Eventual server update still arrives and updates the UI
-                        page.locator(".chat-row:visible strong", has_text=new_name).wait_for(timeout=5000)
-                        self.assertEqual(page.evaluate("() => window.__stateCalls"), 1)
-                        # Layout fits with no horizontal overflow
-                        self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
-                        self.assertEqual(errors, [])
+                    # Painted while the one revalidation of this route change was still held, from what was already here
+                    self.assertEqual(page.evaluate("() => [window.__stateCalls, window.__stateDone]"), [1, 0])
+                    self.assertEqual(page.locator("strong", has_text=new_name).count(), 0)
+                    # Once let go, the server update arrives and updates the UI
+                    page.evaluate("() => window.__releaseState()")
+                    page.locator(".chat-row:visible strong", has_text=new_name).wait_for(timeout=5000)
+                    self.assertEqual(page.evaluate("() => window.__stateCalls"), 1)
+                    # Layout fits with no horizontal overflow
+                    self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
+                    self.assertEqual(errors, [])
 
     def test_unchanged_revalidation_does_not_rebuild_list_dom_and_no_disk_cache(self):
         ids, target = self.seed_branches(30)
@@ -511,7 +494,8 @@ class InstantRoute(Page):
                 target_row = page.locator(f'main a.row[href="#task/{mid_task}"]')
                 target_row.scroll_into_view_if_needed()
                 page.evaluate("() => { document.querySelector('main .scroll').scrollTop = 220; }")
-                target_row.focus()
+                # Not a plain focus(): it would move the list to the row, in WebKit sometimes only after the position was read below.
+                target_row.evaluate("e => e.focus({ preventScroll: true })")
                 now_scroll = page.evaluate("() => document.querySelector('main .scroll').scrollTop")
                 self.assertGreater(now_scroll, 100)
                 page.keyboard.press("Enter")

@@ -35,7 +35,6 @@ CREATE TRIGGER IF NOT EXISTS generation_made AFTER INSERT ON connections BEGIN
 CREATE TRIGGER IF NOT EXISTS generation_anew AFTER UPDATE ON connections BEGIN
  DELETE FROM generations WHERE who IN (old.who, new.who); INSERT INTO generations VALUES(new.who, lower(hex(randomblob(16)))); END;
 CREATE TRIGGER IF NOT EXISTS generation_ended AFTER DELETE ON connections BEGIN DELETE FROM generations WHERE who=old.who; END;
-INSERT OR IGNORE INTO generations SELECT who, lower(hex(randomblob(16))) FROM connections;
 CREATE TABLE IF NOT EXISTS rotations(
  who TEXT PRIMARY KEY, client TEXT NOT NULL, aud TEXT NOT NULL, conn_at INTEGER NOT NULL,
  rotated_at INTEGER NOT NULL, refresh_digest TEXT NOT NULL);
@@ -52,6 +51,10 @@ CREATE TABLE IF NOT EXISTS receipts(
  who TEXT PRIMARY KEY, generation TEXT NOT NULL, refresh_digest TEXT NOT NULL, access_digest TEXT NOT NULL,
  chained INTEGER NOT NULL, seen INTEGER);
 """
+# Connections made before there were marks get one when the file is opened. An INSERT takes the write lock even when it adds no row, so it runs only
+# when a mark is missing: otherwise a long read elsewhere would keep the file from being opened at all.
+UNMARKED = "SELECT 1 FROM connections WHERE who NOT IN (SELECT who FROM generations)"
+MARK = "INSERT OR IGNORE INTO generations SELECT who, lower(hex(randomblob(16))) FROM connections"
 
 
 class Denied(Exception):
@@ -101,6 +104,8 @@ class Grants:
         self.path, self.clock = path, clock
         with closing(self._connect()) as db:
             db.executescript(SCHEMA)
+            if db.execute(UNMARKED).fetchone():
+                db.execute(MARK)
         path.chmod(0o600)
 
     def _connect(self):

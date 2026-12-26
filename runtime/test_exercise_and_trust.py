@@ -375,9 +375,10 @@ class Trust(Sealed):
         self.assertEqual((out["known_until"], backup_files.status(self.back)["quarantine_reason"]),
                          ("not checked against anything outside", "unverified_journal_copy, unverified_head"))
         shutil.rmtree(self.journal)
-        with self.assertRaisesRegex(Failed, "BACKUP_OPERATIONS"):
+        with self.assertRaisesRegex(Failed, "there is no journal; keep files quarantined"):
             verify_journal(self.back, **self.live(), expect_head=self.first["expect_head"])
         self.assertFalse(self.journal.exists())
+        self.assertEqual(backup_files.status(self.back)["quarantine_reason"], "unverified_journal_copy, unverified_head")
 
     def test_a_lost_checkpoint_is_signed_again_only_on_outside_evidence(self):
         self.c.share(self.ref, "lark", True)

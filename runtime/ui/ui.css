@@ -92,11 +92,12 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .away-mark { font-weight: 650; } .away-mark::before { content: ""; display: inline-block; width: 8px; height: 6px; margin-right: 3px; border: solid; border-width: 3px 1px 1px; border-radius: 1px; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
 /* the places, always there: the user's turn beside the first line of the name, what is new and what goes on beside the time. --mine, --slots: their widths;
+   Wide enough for one digit, or +one, also in Noto Sans CJK, which runs wider than the Apple fonts.
    --acts: the column kept for the menu of a row where there is a finger. A first row, which has its buttons beside the name, has all three in one line beside the time */
-.chats { --mine: 54px; --slots: 86px; --acts: 0px; --foot: 5px; }
-.marks { position: absolute; top: calc(var(--mid) - 8px); right: calc(2px + var(--acts)); bottom: var(--foot); display: grid; grid-template-columns: 42px 42px; grid-template-rows: 16px 16px; align-content: space-between; column-gap: 2px; }
+.chats { --mine: 58px; --slots: 92px; --acts: 0px; --foot: 5px; }
+.marks { position: absolute; top: calc(var(--mid) - 8px); right: calc(2px + var(--acts)); bottom: var(--foot); display: grid; grid-template-columns: 48px 42px; grid-template-rows: 16px 16px; align-content: space-between; column-gap: 2px; }
 .slot[data-slot=mine] { grid-column: 1 / -1; justify-self: end; width: var(--mine); }
-.root .marks, .tucked-head .marks { top: auto; grid-template-columns: var(--mine) 42px 42px; grid-template-rows: 16px; } :is(.root, .tucked-head) .slot[data-slot=mine] { grid-column: auto; }
+.root .marks, .tucked-head .marks { top: auto; grid-template-columns: var(--mine) 48px 42px; grid-template-rows: 16px; } :is(.root, .tucked-head) .slot[data-slot=mine] { grid-column: auto; }
 .slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; min-width: 0; }
 .draft .marks { display: none; }
 .marks .badge { padding: 0 3px; font-size: 10.5px; line-height: 16px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; } .marks .badge.below { border: 1px dashed; line-height: 14px; }

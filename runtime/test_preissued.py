@@ -623,21 +623,21 @@ class DropTokenGuards(unittest.TestCase):
         self.assertEqual(base.at_once(once, range(4)).count(True), 1)
         self.assertEqual(list(self.data.glob("tokens.*.new")), [])
 
-    def test_drop_token_under_read_tx_held_over_10s_succeeds_and_blocks_writers(self):
-        """a >10s held SQLite read transaction blocks COMMIT (reproduced), yet guard_drop releases via ROLLBACK cleanly while still blocking writers."""
+    def test_drop_token_under_a_held_read_tx_succeeds_and_blocks_writers(self):
+        """a held SQLite read transaction blocks COMMIT (reproduced), yet drop_token never needs one while it is held, and still blocks writers.
+
+        The reader lets go only after every check, so this does not depend on how long SQLite waits for a lock."""
         _, r1, _ = self.g.connect(WHO, ID, self.aud)
         self.proven(r1)
-        held, elapsed = threading.Event(), []
+        held, release = threading.Event(), threading.Event()
 
         def hold_reader():
             con = sqlite3.connect(self.g.path, isolation_level=None)
             try:
                 con.execute("BEGIN")
                 con.execute("SELECT COUNT(*) FROM connections").fetchone()
-                t0 = time.monotonic()
                 held.set()
-                time.sleep(10.2)
-                elapsed.append(time.monotonic() - t0)
+                release.wait(timeout=60)
             finally:
                 con.execute("ROLLBACK")
                 con.close()
@@ -677,9 +677,10 @@ class DropTokenGuards(unittest.TestCase):
 
             self.g.guard_drop(WHO, lambda: (ID, self.aud), check_writer_blocked)
             self.assertEqual(blocked, [True])
+            self.assertTrue(reader.is_alive())  # all of it happened while the read transaction was held
         finally:
+            release.set()
             reader.join(timeout=15)
-        self.assertGreaterEqual(elapsed[0], 10.0)
 
     def test_drop_token_write_lock_timeout_and_rollback_before_drop(self):
         """a >10s held write lock fails closed before touching tokens and accurately reports 'plain token kept' without exposing hashes."""
