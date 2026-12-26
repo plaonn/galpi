@@ -178,15 +178,35 @@ CARD_OPTIONS = ["이 목록의 검수 보류를 정리", "정리하지 않음"]
 ABOUT = ("direct", "reply", "request", "command")
 
 
+def _is_approval_card(d):
+    """Whether a decision is a card that `approval_card` words for some list: its own title, options, empty advice, and a reason whose
+    last line carries the same list identifier as the title. Only the same options are not enough; the user's answer to any other card
+    that happens to offer them stays a new activity."""
+    if d is None or json.loads(d["options"]) != CARD_OPTIONS or d["advice"] != "":
+        return False
+    title = re.fullmatch(r"검수 보류 정리 승인 \(목록 ([0-9a-f]{12})\)", d["title"])
+    lines = d["reason"].split("\n")
+    last = re.fullmatch(r"검수 보류 정리 v3 · 목록 식별값 ([0-9a-f]{64})", lines[-1])
+    return bool(title and last and len(lines) == 4 and last[1][:12] == title[1] and lines[1].startswith("대상: "))
+
+
 def target(db, task):
-    """What an approved item was listed against: who does the task, what it asks, its plan, its history and its decisions."""
+    """What an approved item was listed against: who does the task, what it asks, its plan, its history and its decisions.
+    The cards that ask for the approval of a list are not part of it; any other card is, whatever its options."""
     t = db.execute("SELECT requester,worker,holder,role,state,turn,title,goal,done_when FROM tasks WHERE id=?", (task,)).fetchone()
+
+    def approval_event(e):
+        if e["action"] != "결정":
+            return False
+        ref = str(json.loads(e["data"]).get("decision") or "")
+        return ref[:2] == "D-" and ref[2:].isdigit() and _is_approval_card(
+            db.execute("SELECT * FROM decisions WHERE id=?", (int(ref[2:]),)).fetchone())
     return rv.digest(canonical(dict(
         task=list(t), plan=ct.plan_for(db, task),
         history=[[e["id"], e["action"]] for e in db.execute("SELECT id,action,data FROM events WHERE ref=? ORDER BY id", (f"T-{task}",))
-                 if e["action"] not in ROUTINE and not (e["action"] == "결정" and json.loads(e["data"]).get("choice") in CARD_OPTIONS)],
+                 if e["action"] not in ROUTINE and not approval_event(e)],
         decisions=[[d["id"], d["choice"], d["decided_at"], d["gone_at"]] for d in db.execute("SELECT * FROM decisions WHERE task=? ORDER BY id", (task,))
-                   if json.loads(d["options"]) != CARD_OPTIONS])))
+                   if not _is_approval_card(d)])))
 
 
 def eligible(db):

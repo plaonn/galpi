@@ -799,6 +799,22 @@ class Snapshot(CardCase):
             db.commit()
         self.not_applied(manifest, approval, "일치하는 목록")
 
+    def test_an_unrelated_card_with_the_same_options_is_still_activity_on_the_task(self):
+        task, = self.held("표")
+        before = self.only(task)
+        approval = self.approval(before, task)  # the card of this very list changes nothing about the task
+        self.assertEqual(before, self.only(task))
+        unrelated = self.press(self.propose(before, task, title="점심 메뉴", reason="점심 메뉴를 정해 주세요."))  # same two answers, another matter
+        after = self.only(task)
+        self.assertNotEqual(before[0]["target"], after[0]["target"])
+        self.not_applied(before, approval, "일치하는 목록")
+        self.press(self.propose(before, task, title="저녁 메뉴", reason="저녁 메뉴를 정해 주세요."), migration.CARD_OPTIONS[1])  # a refusal, too, is activity
+        self.assertNotEqual(after[0]["target"], self.only(task)[0]["target"])
+        after = self.only(task)
+        card = migration.approval_card(after)  # a card that looks like this list's but belongs to no list
+        self.press(self.propose(after, task, reason=card["reason"].replace(card["reason"][-64:], "0" * 64)))  # looks like this list's, belongs to no list
+        self.assertNotEqual(after[0]["target"], self.only(task)[0]["target"])
+
     def test_taking_back_or_replacing_the_approval(self):
         task, = self.held("표")
         manifest = self.only(task)
