@@ -1,0 +1,8 @@
+# Example only; no production adapter is configured by this repository.
+[Unit]
+Description=Galpi reconciler (disabled example)
+
+[Service]
+Type=oneshot
+# Replace placeholders only after a separately reviewed adapter binding exists.
+ExecStart=/usr/bin/python3 /path/to/galpi/runtime/reconciler_cli.py --state-dir /path/to/private-state

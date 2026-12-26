@@ -1,0 +1,12 @@
+# Example only: do not install or enable without a reviewed deployment plan.
+[Unit]
+Description=Galpi reconciler minute tick (disabled example)
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=1s
+Unit=galpi-reconciler.service
+
+[Install]
+WantedBy=timers.target
