@@ -1,7 +1,16 @@
+import asyncio
 from copy import deepcopy
 import unittest
 
-from mcp_contract import compare, fingerprints, snapshot
+from mcp_contract import (
+    PINNED_TOOL_CONTRACT_DIGEST,
+    compare,
+    extract_contract_digests,
+    fingerprints,
+    inbox_contract,
+    normalized_tool_digest,
+    snapshot,
+)
 
 
 class Contract(unittest.TestCase):
@@ -9,9 +18,31 @@ class Contract(unittest.TestCase):
         current = snapshot()
         self.assertEqual(len(current["tools"]), 38)
         self.assertEqual(fingerprints(current), {
-            "tools": "bcfb29fbceb37fdcbb7dfdbead6886309645fc81d17b6e4838d931ee0f4b511e",
+            "tools": "e7954a70e39f640eb403b856280f85e0c6f3dd7b7e02d86446a8d81afad09e05",
             "instructions": "bcc636f0ab8155d78b96a97097a1ea775e953c8e0450a95d6f6e049b029617ef",
         })
+
+    def test_pinned_digest_matches_running_normalized_contract(self):
+        current = snapshot()
+        expected = normalized_tool_digest(current["tools"])
+        self.assertEqual(
+            PINNED_TOOL_CONTRACT_DIGEST,
+            expected,
+            "tool definitions changed: update PINNED_TOOL_CONTRACT_DIGEST to the new normalized digest",
+        )
+        self.assertEqual(
+            extract_contract_digests(current["tools"]["inbox"]["description"]),
+            [PINNED_TOOL_CONTRACT_DIGEST],
+        )
+
+    def test_inbox_contract_reports_normalized_digest_and_tool_names(self):
+        from server import build
+
+        tools = asyncio.run(build(None, None, None).list_tools())
+        contract = inbox_contract(tools)
+        self.assertEqual(contract["digest"], normalized_tool_digest(snapshot()["tools"]))
+        self.assertEqual(contract["digest"], PINNED_TOOL_CONTRACT_DIGEST)
+        self.assertEqual(contract["tool_names"], sorted(t.name for t in tools))
 
     def setUp(self):
         self.old = {"instructions": "a", "tools": {"ask": {

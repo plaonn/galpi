@@ -17,7 +17,7 @@ class TitleCandidate(ChatCase):
                      self.c.open('elm', message=anchor)['id']):
             self.assertEqual(self.title_auto(side), ('새 갈래', 2))
             self.assertEqual(self.c.read(side, me='elm')['title_hint'], NAME_IT)
-            self.assertNotIn('title_hint', self.c.read(side, me='lark'))
+            self.refused('내 대화가 아닙니다', self.c.read, side, me='lark')
             _, m = self.say('다음 질문은 어떤가요?', chat=side)
             self.assertEqual(self.title_auto(side), ('새 갈래', 2))
             self.assertEqual(self.c.reply('elm', side, [m], '그렇습니다.', 'answered')['title_hint'], NAME_IT)

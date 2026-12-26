@@ -437,7 +437,7 @@ class Tree(Page):
                     page.locator(".head h1", has_text="새 갈래").wait_for()
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 self.assertIn("title_hint", self.c.read(side, me="elm"))
-                self.assertNotIn("title_hint", self.c.read(side, me="lark"))
+                self.assertRaisesRegex(Refused, "내 대화가 아닙니다", self.c.read, side, me="lark")
                 self.c.change("elm", side, f"제주 숙소 비교 {width}")
                 self.assertNotIn("title_hint", self.c.read(side, me="elm"))
                 page.evaluate("refresh()")

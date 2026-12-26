@@ -1,6 +1,7 @@
 """Registration changes across the actual loopback MCP, owner and admin paths. All data is synthetic."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -159,13 +160,47 @@ class RegistrationBoundary(unittest.TestCase):
     def test_other_tool_apps_need_their_own_grant(self):
         a, f = self.app, self.files
         self.assertEqual(f.attach(self.chat).status_code, 200)
+        self.assertEqual(f.attach(self.chat, "공유하지 않을 파일").status_code, 200)
         _, first = a.connect(a.app(), "가비서")
         _, second = a.connect(a.app(test_oauth.CLAUDE), "라온")
-        for on in (True, False):
+
+        def refusal(token, tool, **args):
+            told = a.call(token, tool, **args)
+            self.assertIsInstance(told, str, (tool, args))
+            return told
+
+        def shared(token, on):
+            """Another assistant, through the attachment tools only: the one file let to it and nothing of the conversation it is in."""
+            listed = a.call(token, "list_attachments")
+            if on:
+                self.assertEqual([x["id"] for x in listed["files"]], ["F-1"])
+                told = a.call(token, "read_attachment", file="F-1")
+                for seen in (listed["files"][0], told):
+                    self.assertFalse({"chat", "message"} & set(seen), seen)
+                f.assert_no_secrets(json.dumps([listed, told]))
+            else:
+                self.assertEqual(listed, {"total": 0, "files": []})
+                self.assertEqual(refusal(token, "read_attachment", file="F-1"), refusal(token, "read_attachment", file="F-999"))
+            self.assertEqual(refusal(token, "read_attachment", file="F-2"), refusal(token, "read_attachment", file="F-999"))
+            self.assertEqual(refusal(token, "read_chat", chat=self.chat), refusal(token, "read_chat", chat="H-999999"))  # a grant opens a file, not a conversation
+
+        def owner():
+            """The assistant whose conversation it is: both files, on the tools and on its own words, whatever is let to others."""
+            self.assertEqual([x["id"] for x in a.call(lark.HELD, "list_attachments")["files"]], ["F-2", "F-1"])
+            seen = a.call(lark.HELD, "read_chat", chat=self.chat)
+            self.assertEqual([x["id"] for m in seen["waiting"] for x in m["files"]], ["F-1", "F-2"])
+
+        for on in (False, True, False, True):
             self.assertEqual(f.post("share/F-1", who="가비서", on=on).status_code, 200)
-            self.assertEqual(f.reads(first["access_token"], self.chat), on)
-            self.assertFalse(f.reads(second["access_token"], self.chat))
-            self.assertTrue(f.reads(lark.HELD, self.chat))
+            shared(first["access_token"], on)
+            shared(second["access_token"], False)
+            owner()
+        _, again = a.connect(a.app(), "가비서", replace="yes")  # another app takes the name: what was let stays behind
+        self.assertEqual(a.status(first["access_token"]), 401)
+        shared(again["access_token"], False)
+        self.assertEqual(f.post("share/F-1", who="가비서", on=True).status_code, 200)
+        shared(again["access_token"], True)
+        owner()
 
 
 class EarlierShapes(unittest.TestCase):
