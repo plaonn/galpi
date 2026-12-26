@@ -1,7 +1,7 @@
 """Runs the real process and talks to it over HTTP with the MCP client and a plain HTTP client."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -126,7 +126,7 @@ class Live(unittest.TestCase):
 
     def test_public_tool_inputs_and_review_v2(self):
         tools = {t.name: t for t in self.call("elm")}
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 39)
         self.assertEqual(sorted(tools["request_report_consent"].inputSchema["properties"]), ["task", "text", "turn"])
         review = tools["record_review_term"].inputSchema
         self.assertIn("source_message", review["required"])
@@ -202,7 +202,7 @@ class Live(unittest.TestCase):
 
     def test_every_tool_is_described(self):
         tools = self.call("lark")
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 39)
         self.assertTrue(all(t.description for t in tools))
 
     def test_endpoint_needs_a_registered_token_and_known_host(self):
@@ -666,9 +666,31 @@ class Live(unittest.TestCase):
         self.assertEqual(client.get("/api/tasks/" + own["id"]).json()["requester"], "user")
         self.assertEqual(client.get("/" + own["id"]).status_code, 200)  # the older page still draws it
 
+    def test_look_back_over_the_tool_and_the_page_tells_the_same(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url}).json()
+        branch = send("chats", who="elm", text="합성 되짚기 갈래", title="되짚기")["id"]
+        word = self.ok("elm", "read_chat", chat=branch)["waiting"][-1]["id"]
+        soon = datetime.now(timezone.utc) + timedelta(hours=3)
+        task = self.ok("elm", "reply", chat=branch, messages=[word], text="맡을게요", result="taking", title="되짚을 일", done_when="끝",
+                       next_check=soon.isoformat())["task"]["id"]
+        card = self.ok("elm", "propose_decision", task=task, title="합성 형식", options=["가", "나"], advice="", reason="합성 이유")["decision"]["id"]
+        send("decide/" + card, choice="나")
+        listed = self.ok("elm", "look_back", chat=branch)
+        self.assertEqual([(x["title"], x["value"], x["source"]) for x in listed["items"]], [("합성 형식", "나", "사용자가 선택")])
+        self.assertEqual(listed["parent"]["has_parent"], False)
+        self.assertEqual(client.get("/api/look_back/" + branch).json()["settled"], listed["settled"])
+        self.assertEqual(client.get("/api/chats/" + branch).json()["context"]["counts"], listed["settled"])
+        found = self.ok("elm", "look_back", chat=branch, query="되짚기")
+        self.assertEqual([m["text"] for m in found["messages"]], ["합성 되짚기 갈래"])
+        self.assertEqual(self.ok("elm", "look_back", chat=branch, message=word)["message"]["text"], "합성 되짚기 갈래")
+        refused = [self.call("lark", (name, {"chat": branch}))[0] for name in ("look_back", "read_chat")]
+        self.assertTrue(all(r.isError for r in refused))
+        self.assertEqual(*(r.content[0].text.split(": ", 1)[1] for r in refused))
+
     def test_hints_reach_the_app(self):
         tools = self.call("elm")
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 39)
         for t in tools:
             sent = t.annotations.model_dump(exclude_none=True)
             self.assertEqual(set(sent), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, t.name)

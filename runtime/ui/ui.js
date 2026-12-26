@@ -2383,49 +2383,82 @@ function stepsBox(data) {
     h("div", { class: "steps-list", tabIndex: 0 }, stepList(data)));
 }
 
-// These pages exist only while this screen is open. A new chat response
-// invalidates them even when the count happens to stay the same.
-const contextPages = new Map();
-function contextBox(data) {
-  const summary = data.context, id = data.chat.id;
-  if (!summary || !summary.counts) return null; // older server
-  const n = summary.counts;
-  if (!n.decisions && !n.answers && !n.ended_tasks) { contextPages.delete(id); return null; }
-  let cache = contextPages.get(id);
-  if (!cache || cache.data !== data) {
-    cache = { data, items: [], cursor: null, loaded: false, busy: false, error: false };
-    contextPages.set(id, cache);
-    opened.delete(`context/${id}`);
+// What was chosen, answered and finished in a conversation. Its one line comes with the conversation; the list is asked for only when it is opened,
+// and it is kept for one conversation at a time.
+let context = null; // { chat, want: what there is, have: what is listed, failed, items, cursor, pages, parent, busy }
+const TASK_RESULTS = { completed: "완료", accepted: "수락됨", not_completed: "끝내지 못함", cancelled: "그만둠" };
+const SOURCES = { "사용자가 선택": "내가 고름", "사용자가 답함": "내가 답함", "사용자가 끝냄": "내가 끝냄", "모름": "누가 남겼는지 모름" };
+function contextItem(chatId, x) {
+  const at = x.message || x.near, since = x.user_words_since, value = x.value && `${x.value}${x.cut ? "…" : ""}`;
+  return h("div", { class: "context-item" },
+    h("p", {}, x.kind === "ended_task" ? x.title : `${x.title} → ${value}`),
+    x.kind === "ended_task" && value && h("p", {}, value),
+    h("p", { class: "dim" }, [x.task_result && TASK_RESULTS[x.task_result], SOURCES[x.source] || x.source, x.at && moment(x.at), `그 뒤 내 말 ${since.count}${since.at_least ? " 이상" : ""}`].filter(Boolean).join(" · ")),
+    x.permission_question && h("p", { class: "dim" }, "그때 그 일에 대한 답"),
+    x.same_title_later && h("p", { class: "dim" }, `같은 제목이 뒤에 또 있어요 (${x.same_title_later})`),
+    at && h("a", { class: "more", href: chatHash(chatId, at), onclick: (e) => { e.preventDefault(); leadTo({ chat: chatId, message: at }); } }, x.message ? "원문 보기" : "그때 대화 보기"));
+}
+/** Into the box as it is on the screen now, keeping where it was scrolled to and where the keyboard was in it. */
+function paintContext(box) {
+  const ctx = context;
+  if (!box || !ctx || box.dataset.chat !== ctx.chat) return;
+  const spots = () => [...box.querySelectorAll("a, button")], on = spots().indexOf(document.activeElement), top = box.scrollTop, up = ctx.parent;
+  box.replaceChildren(...[
+    h("p", { class: "dim" }, "이 갈래에서 정한 기록만 보여요."),
+    up && h("p", { class: "dim" }, "상위 갈래의 기록은 섞지 않았어요. ", h("a", { href: chatHash(up.chat) }, `‘${up.title || up.chat}’ 보기`), up.has_parent && " (그 위에도 갈래가 있어요)"),
+    ...ctx.items.map((x) => contextItem(ctx.chat, x)),
+    ctx.busy && h("p", { class: "dim", role: "status" }, "불러오는 중…"),
+    !ctx.busy && ctx.failed && h("p", { class: "dim", role: "status" }, "불러오지 못했어요."),
+    !ctx.busy && ctx.failed && button("다시 시도", () => loadContext(false), "small"),
+    !ctx.busy && !ctx.failed && ctx.cursor && button("더 보기", () => loadContext(true), "small"),
+  ].filter(Boolean));
+  box.scrollTop = top;
+  if (on >= 0) spots()[Math.min(on, spots().length - 1)]?.focus({ preventScroll: true });
+}
+/** more: the next page. Otherwise as many pages as are listed, afresh, and they replace what is listed only when all have come. */
+async function loadContext(more) {
+  const ctx = context;
+  if (!ctx || ctx.busy) return;
+  const want = ctx.want, pages = more ? 1 : Math.max(1, ctx.pages), items = more ? [...ctx.items] : [];
+  let cursor = more ? ctx.cursor : null, parent, got = 0;
+  ctx.busy = true;
+  ctx.failed = null;
+  paintContext($("context-list"));
+  try {
+    do {
+      const page = await api(`look_back/${ctx.chat}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
+      if (context !== ctx) return; // another conversation by now
+      items.push(...page.items);
+      cursor = page.cursor || null;
+      parent = page.parent;
+      got += 1;
+    } while (cursor && got < pages);
+    Object.assign(ctx, { items, cursor, parent, pages: (more ? ctx.pages : 0) + got }, more ? {} : { have: want });
+  } catch {
+    ctx.failed = want;
   }
-  const body = h('div', { class: 'steps-list' });
-  const show = () => {
-    body.replaceChildren(h('div', {}, h('p', { class: 'dim' }, '이 갈래에서 정한 기록만 보여요.'),
-      cache.items.map((item) => h('div', { class: 'item' },
-        h('p', {}, `${item.title} → ${item.value}${item.cut ? '…' : ''}`),
-        h('p', { class: 'dim' }, `${item.source} · ${item.at || '시각 모름'} · 그 뒤 내 말 ${item.user_words_since.count}${item.user_words_since.at_least ? ' 이상' : ''}`),
-        item.permission_question && h('p', { class: 'dim' }, '그때 그 일에 대한 답'),
-        item.message && h('a', { href: chatHash(id, item.message), onclick: (e) => { e.preventDefault(); leadTo({ chat: id, message: item.message }); } }, '원문 보기'))),
-      cache.busy && h('p', { role: 'status' }, '불러오는 중…'),
-      cache.error && button('다시 시도', () => load(cache.loaded ? cache.cursor : null)),
-      cache.loaded && cache.cursor && !cache.error && !cache.busy && button('더 보기', () => load(cache.cursor))));
-  };
-  const load = async (cursor) => {
-    if (cache.busy) return;
-    cache.busy = true; cache.error = false; show();
-    try {
-      const page = await api(`look_back/${id}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
-      if (contextPages.get(id) !== cache || current !== data || route().id !== id || !body.isConnected) return;
-      cache.items.push(...page.items); cache.cursor = page.cursor || null; cache.loaded = true;
-    } catch (err) {
-      if (contextPages.get(id) === cache && current === data && route().id === id) cache.error = true;
-    } finally { cache.busy = false; if (body.isConnected && contextPages.get(id) === cache) show(); }
-  };
-  show();
-  const recent = summary.recent?.[0];
-  return h('details', { class: 'steps', open: opened.has(`context/${id}`), ontoggle: (e) => {
-    if (e.currentTarget.open) { opened.add(`context/${id}`); if (!cache.loaded && !cache.busy && !cache.error) load(null); }
-    else opened.delete(`context/${id}`);
-  } }, h('summary', {}, h('b', {}, '맥락'), h('span', { class: 'steps-count' }, `정한 것 ${n.decisions} · 답한 질문 ${n.answers} · 끝난 작업 ${n.ended_tasks}${recent ? ` · 최근: ${recent.title} → ${recent.value}${recent.cut ? '…' : ''}` : ''}`)), body);
+  ctx.busy = false;
+  if (context !== ctx) return;
+  paintContext($("context-list"));
+  if (opened.has(`context/${ctx.chat}`) && ctx.have !== ctx.want && ctx.failed !== ctx.want) loadContext(false);
+}
+function contextBox(data) {
+  const sum = data.context, id = data.chat.id, n = sum?.counts;
+  if (context && context.chat !== id) context = null;
+  if (!n || !(n.decisions || n.answers || n.ended_tasks)) return null; // nothing yet, or an older server
+  const ctx = (context ||= { chat: id, items: [], cursor: null, pages: 0, busy: false }), key = `context/${id}`, latest = sum.latest;
+  ctx.want = `${sum.mark}/${data.messages.findLast((m) => m.from === "user")?.id}`;
+  const stale = () => context === ctx && opened.has(key) && !ctx.busy && ctx.have !== ctx.want && ctx.failed !== ctx.want;
+  const box = h("div", { class: "steps-list", id: "context-list", tabIndex: 0 });
+  box.dataset.chat = id;
+  paintContext(box);
+  queueMicrotask(() => stale() && loadContext(false)); // after the box is on the screen
+  return h("details", { class: "steps", id: "context", open: opened.has(key), ontoggle: (e) => {
+    if (!e.currentTarget.open) return opened.delete(key);
+    opened.add(key);
+    if (stale()) loadContext(false);
+  } }, h("summary", {}, h("b", {}, "맥락"), h("span", { class: "steps-count" }, `정한 것 ${n.decisions} · 답한 질문 ${n.answers} · 끝난 작업 ${n.ended_tasks}`),
+    latest && h("span", { class: "steps-now" }, h("span", { class: "label" }, "최근"), " ", latest.value ? `${latest.title} → ${latest.value}` : latest.title)), box);
 }
 
 /* ---------- one task ---------- */
@@ -3174,6 +3207,15 @@ function putAround(box, parts) {
 
 /* ---------- the screen ---------- */
 
+/** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
+function keepList(id, same, active) {
+  const spots = () => [$(id).querySelector(".steps-list"), ...$(id).querySelectorAll("a, button, summary")];
+  const at = same ? $(id)?.querySelector(".steps-list").scrollTop : 0, on = same && active?.closest(`#${id}`) ? spots().indexOf(active) : -1;
+  return () => {
+    if (at && $(id)) $(id).querySelector(".steps-list").scrollTop = at;
+    if (on >= 0 && $(id)) spots()[on]?.focus({ preventScroll: true });
+  };
+}
 function draw(force = false) {
   const r = route(), same = shown === r.key;
   if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
@@ -3233,7 +3275,7 @@ function draw(force = false) {
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
     ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
   const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
-  const spots = () => [$("steps").querySelector(".steps-list"), ...$("steps").querySelectorAll(spot)], step = same && active?.closest("#steps") ? spots().indexOf(active) : -1, stepsAt = same ? $("steps")?.querySelector(".steps-list").scrollTop : 0;
+  const lists = ["steps", "context"].map((id) => keepList(id, same, active));
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
   const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
@@ -3256,8 +3298,7 @@ function draw(force = false) {
   if (same && active && !key && active.closest(".chats, .page")) sameIn(main, active)?.focus({ preventScroll: true });
   if (low && $("drop")) $("drop").scrollTop = low;
   if (nth >= 0) $("under")?.querySelectorAll(spot)[nth]?.focus({ preventScroll: true });
-  if (stepsAt && $("steps")) $("steps").querySelector(".steps-list").scrollTop = stepsAt;
-  if (step >= 0 && $("steps")) spots()[step]?.focus({ preventScroll: true });
+  for (const put of lists) put();
   const lost = boxes.filter((b) => !main.querySelector(`[data-key="${CSS.escape(b.dataset.key)}"]`));
   for (const b of lost) drafts.delete(b.dataset.key);
   if (lost.length) keepUnsent([...unsent, ...lost.map((b) => ({ text: b.value.trim(), why: refusals.get(b.dataset.key) || "쓰는 동안 상황이 바뀌어 보내지 않았습니다.", to: b.dataset.to || null }))]);

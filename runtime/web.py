@@ -562,7 +562,7 @@ class Web:
         self.looks = looks  # looks.py: what the owner set on the screen
         self.version = version if version is not None else VersionRegistry.from_launch(environ={}, clock=clock)
         self.chats, self.wrote = chats, wrote
-        self.history_turn = asyncio.Semaphore(1)  # can later share the read-load turn queue
+        self.history_turn = asyncio.Semaphore(1)  # one look_back of the screens at a time; where reads take turns (turns.py), this is one of them
         self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
@@ -851,12 +851,17 @@ class Web:
                     await asyncio.wait_for(self.history_turn.acquire(), timeout=0.75)
                 except TimeoutError:
                     return JSONResponse({'message': '조회가 밀려 있습니다. 잠시 뒤 다시 시도해 주세요.'}, 503, HEADERS | {'Retry-After': '1'})
+                reading = None
                 try:
                     if not self._logged_in(request):
                         return say({'message': '다시 로그인해 주세요.'}, 401)
-                    out = await run_in_threadpool(latency.queued(call))
+                    reading = asyncio.ensure_future(run_in_threadpool(latency.queued(call)))
                 finally:
-                    self.history_turn.release()
+                    if reading is None:  # nothing was started, so nothing else will give the turn back
+                        self.history_turn.release()
+                # The turn ends when the reading does, not when whoever asked is gone: a thread cannot be called back.
+                reading.add_done_callback(lambda done: (self.history_turn.release(), done.cancelled() or done.exception()))
+                out = await asyncio.shield(reading)
             else:
                 out = await run_in_threadpool(latency.queued(call))
         except Refused as e:

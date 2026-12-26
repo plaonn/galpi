@@ -30,6 +30,7 @@ from files import registration
 import mcp_contract
 from hooks import Hooks
 import latency
+import look_back as history
 from looks import Looks, look_registrations
 from oauth import OAuth, load
 from store import Refused, Store
@@ -288,8 +289,10 @@ def build(store, hooks, chats):
         message: Annotated[int | None, Field(strict=True, description="이 대화에서 볼 메시지 번호")] = None,
         cursor: Annotated[str | None, Field(description="같은 조회의 이어보기 표식")] = None,
     ) -> dict:
-        """내 대화에 남은 선택·답·결과나 원문을 읽습니다. 기록은 지금의 허락이 아니며 뒤에 다른 말이 있을 수 있습니다. 읽음 표시는 바꾸지 않습니다."""
-        import look_back as history
+        """내 대화 하나에 남은 것을 읽습니다. 세 가지로 씁니다: chat만 주면 고른 선택·답한 질문·끝난 작업, query를 주면 원문에서 낱말 찾기,
+        message를 주면 그 말과 앞뒤 말. 0건이거나 못 찾아도 정한 적이 없었다는 뜻은 아닙니다(다른 낱말로 말했거나 다른 갈래일 수 있습니다).
+        상위 갈래는 parent.chat으로 따로 읽습니다. 항목의 message는 그 말 자체이고 near는 그때 대화를 읽을 자리입니다.
+        기록은 지금의 허락이 아니며 뒤에 다른 말이 있을 수 있습니다. 읽음 표시는 바꾸지 않으며, 아직 받지 않은 말은 찾아보지 않고 unread에 수만 적습니다."""
         return history.lookup(chats.s, chat, me(ctx), query, message, cursor)
 
     @mcp.tool(annotations=ENDS_ONCE)

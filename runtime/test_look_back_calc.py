@@ -1,14 +1,12 @@
 """Synthetic projection checks; no external state."""
-from contextlib import closing
-
-from look_back import settled
+from look_back import lookup
 from test_chat import ChatCase
 
 
 class Settled(ChatCase):
     def project(self):
-        with closing(self.s._connect()) as db:
-            return settled(db, int(self.home['elm'].split('-')[1]))
+        page = lookup(self.s, self.home['elm'])
+        return page['settled'], {item['id']: item for item in page['items']}
 
     def test_selected_decision_only_and_later_title(self):
         task = self.take()['id']
@@ -17,9 +15,8 @@ class Settled(ChatCase):
         self.c.propose('elm', task, '형식', ['A', 'B'], '', '합성 이유')
         self.c.decide('D-2', 'B')
         self.c.propose('elm', task, '다른 제목', ['A', 'B'], '', '합성 이유')
-        counts, rows = self.project()
+        counts, by_id = self.project()
         self.assertEqual(counts['decisions'], 2)
-        by_id = {item['id']: item for _, _, item in rows}
         self.assertEqual(by_id['D-1']['value'], 'A')
         self.assertEqual(by_id['D-1']['same_title_later'], 'D-2')
         self.assertEqual(by_id['D-1']['source'], '사용자가 선택')

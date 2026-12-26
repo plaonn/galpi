@@ -1,5 +1,10 @@
 """Synthetic checks for conversation history discovery."""
 
+from contextlib import closing
+import json
+import threading
+from unittest import mock
+
 from test_chat import ChatCase
 from store import Refused
 
@@ -174,3 +179,434 @@ class Lookup(ChatCase):
         self.s.record_answer('elm', q2, '여기')
         passed = next(x for x in self.lookup()['items'] if x['id'] == q2)
         self.assertEqual(passed['source'], '비서가 옮긴 답')
+
+
+class Seen(ChatCase):
+    """The same history through each way in: the tool's lookup, the read of a conversation and the user's screen. All made up."""
+
+    def look(self, chat, who=None, **more):
+        from look_back import lookup
+        return lookup(self.s, chat, who, **more)
+
+    def items(self, chat, who=None):
+        found, cursor = [], None
+        while True:
+            page = self.look(chat, who, cursor=cursor)
+            found += page['items']
+            cursor = page.get('cursor')
+            if not cursor:
+                return found
+
+    def filler(self, chat, count, text='합성 보통말', sender='elm'):
+        ident = int(chat.split('-')[1])
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN')
+            db.executemany('INSERT INTO messages(chat,sender,text,at,handled_at) VALUES(?,?,?,?,?)',
+                           ((ident, sender, text, self.now, self.now) for _ in range(count)))
+            db.execute('COMMIT')
+
+    def counted(self, chat):
+        """The counts of one conversation, which are the same wherever they are told."""
+        listed = self.look(chat, 'elm')
+        self.filler(chat, 12)  # so that the read leaves something out and says what was chosen before
+        self.assertEqual(self.c.read(chat, me='elm')['earlier']['settled'], listed['settled'])
+        self.assertEqual(self.c.show(chat)['context']['counts'], listed['settled'])
+        self.assertEqual(len(self.items(chat, 'elm')), sum(listed['settled'].values()))
+        return listed['settled']
+
+    def move(self, task, to):
+        about = self.c.about(task)
+        self.c.shift(task, to, about['chat'], self.s.get(task)['turn'], about['chat_move'])
+        self.now += 60
+
+    def chosen(self, task, title, choice='가', advice=''):
+        card = self.c.propose('elm', task, title, ['가', '나', *([advice] if advice else [])], advice, '합성 이유')['decision']['id']
+        self.c.decide(card, choice)
+        self.now += 60
+        return card
+
+
+class Moved(Seen):
+    def test_what_was_made_before_a_move_stays_and_each_is_listed_once(self):
+        a, b = self.home['elm'], self.c.open('elm', '옮겨 갈 갈래')['id']
+        first = self.take('첫 일을 해 줘')['id']
+        early = self.chosen(first, '앞의 형식')
+        question = self.c.contact('elm', 'question', '시간', '언제?', first)['contact']
+        self.c.answer(question, '여섯 시')
+        self.c.reply('elm', a, [self.c.read(a, me='elm')['waiting'][-1]['id']], '확인했어요', 'answered')
+        self.s.done('elm', first, 1, 'completed', '옮기기 전 결과', ['근거'])
+        self.c.act(first, 2, 'return', '합계도 넣어 줘')  # handed back: the result written here is not what it ends with
+        self.c.reply('elm', a, [self.c.read(a, me='elm')['waiting'][-1]['id']], '고칠게요', 'answered')
+        self.move(first, b)
+        late = self.chosen(first, '뒤의 형식')
+        self.c.act(first, self.s.get(first)['turn'], 'stop')
+
+        second = self.take('둘째 일을 해 줘')['id']
+        self.move(second, b)
+        self.c.act(second, self.s.get(second)['turn'], 'stop')  # ended with no result of the assistant's
+
+        third = self.take('셋째 일을 해 줘')['id']
+        self.s.done('elm', third, 1, 'completed', '검수받은 결과', ['근거'])
+        self.c.act(third, 2, 'accept')
+
+        here, there = self.items(a), self.items(b)
+        self.assertEqual(sorted(x['id'] for x in here), sorted([early, question, third]))
+        self.assertEqual(sorted(x['id'] for x in there), sorted([late, first, second]))
+        got = {x['id']: x for x in here + there}
+        self.assertEqual((got[first]['value'], got[first]['source'], got[first]['task_result']), ('', '사용자가 끝냄', 'cancelled'))
+        self.assertEqual((got[second]['value'], got[second]['source'], got[second]['task_result']), ('', '사용자가 끝냄', 'cancelled'))
+        self.assertEqual((got[third]['value'], got[third]['task_result']), ('검수받은 결과', 'accepted'))
+        self.assertEqual(self.counted(a), {'decisions': 1, 'answers': 1, 'ended_tasks': 1})
+        self.assertEqual(self.counted(b), {'decisions': 1, 'answers': 0, 'ended_tasks': 2})
+
+    def test_a_result_taken_back_before_the_user_stops_is_not_shown_as_the_result(self):
+        task = self.take()['id']
+        self.s.done('elm', task, 1, 'completed', '거둘 결과', ['근거'])
+        self.c.withdraw_request('elm', task, '더 확인할 것이 있음', 2, '다시 확인', self.at(100))
+        self.c.act(task, self.s.get(task)['turn'], 'stop')
+        item = self.items(self.home['elm'])[0]
+        self.assertEqual((item['value'], item['source'], item['task_result']), ('', '사용자가 끝냄', 'cancelled'))
+
+
+class OnlyReading(Seen):
+    def test_looking_changes_no_table_and_no_permission_review_or_task(self):
+        from look_back import summary
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.chosen(task, '형식')
+        other = self.take('다른 일')['id']
+        self.s.done('elm', other, 1, 'completed', '끝', ['근거'])
+        question = self.c.contact('elm', 'question', '시간', '언제?', task)['contact']
+        self.c.answer(question, '여섯 시')
+        self.c.propose('elm', task, '배포', ['한다', '안 한다'], '', '합성 이유', 'permission')
+        self.c.say(chat, '검수 없이 배포까지 허락함', cards=[])
+
+        def state():
+            record = self.c.about(task)
+            return (self.rows(), record['review_terms'], record.get('unresolved'), self.s.get(task)['state'],
+                    self.s.inbox('elm'), self.c.state()['mine'])
+
+        with closing(self.s._connect()) as db:
+            said = db.execute("SELECT MIN(id) FROM messages WHERE chat=? AND sender='elm'", (int(chat.split('-')[1]),)).fetchone()[0]
+        before = state()
+        for who in ('elm', None):
+            self.look(chat, who)
+            self.assertEqual(bool(self.look(chat, who, query='허락')['unread']), bool(who))
+            self.assertEqual(self.look(chat, who, message=said)['message']['from'], 'elm')
+        with closing(self.s._connect()) as db:
+            summary(db, int(chat.split('-')[1]))
+        self.assertEqual(state(), before)
+
+
+class Access(Seen):
+    def test_another_assistant_and_no_such_number_read_as_in_read_chat(self):
+        with self.assertRaises(Refused) as read:
+            self.c.read(self.home['lark'], me='elm')
+        for ref in (self.home['lark'], 'H-9999'):
+            with self.assertRaises(Refused) as looked:
+                self.look(ref, 'elm')
+            self.assertEqual(str(looked.exception), str(read.exception))
+
+    def test_numbers_and_cursors_of_elsewhere_are_refused(self):
+        a, b = self.home['elm'], self.c.open('elm', '다른 갈래')['id']
+        self.c.say(a, '합성 첫 갈래 말')
+        first = self.c.read(a, me='elm')['waiting'][-1]['id']
+        for i in range(11):
+            self.c.say(b, f'합성 둘째 갈래 {i}')
+        self.c.read(b, me='elm')
+        with self.assertRaisesRegex(Refused, '볼 수 있는 메시지가 아닙니다'):
+            self.look(b, 'elm', message=first)
+        cursor = self.look(b, 'elm', query='합성')['cursor']
+        for chat, who, more in ((a, 'elm', {'query': '합성'}), (b, None, {'query': '합성'}), (b, 'elm', {}), (b, 'elm', {'message': first})):
+            with self.assertRaisesRegex(Refused, 'cursor'):
+                self.look(chat, who, cursor=cursor, **more)
+
+    def test_after_succession_the_old_conversation_stays_the_old_assistants(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        early = self.chosen(task, '형식')
+        done = self.take('끝낸 일')['id']
+        self.s.done('elm', done, 1, 'completed', '끝', ['근거'])
+        self.c.act(done, 2, 'accept')
+        self.assertEqual({x['id'] for x in self.items(chat, 'elm')}, {early, done})
+        with self.assertRaisesRegex(Refused, '읽을 수 있는'):
+            self.look(chat, 'lark')
+        self.s.succeed('elm', 'elm', 'lark', '“가비서가 이어받아”')
+        heir = self.home['lark']
+        self.c.read(heir, me='lark')  # a write, which lets the open task follow its assistant
+        with self.assertRaisesRegex(Refused, '읽을 수 있는'):
+            self.look(chat, 'lark')
+        self.assertEqual([x['id'] for x in self.items(chat, 'elm')], [done])
+        # The open task's choice now belongs where the task does, as on the screen. Nothing said there is the talk of that time.
+        came = self.items(heir, 'lark')
+        self.assertEqual([x['id'] for x in came], [early])
+        self.assertNotIn('near', came[0])
+        self.assertIsNone(came[0]['message'])
+        self.c.say(heir, '이어받은 뒤의 말')
+        self.assertNotIn('near', self.items(heir, None)[0])
+
+    def test_nothing_around_is_pointed_at_when_the_task_left_and_came_back(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.now += 60
+        self.s.reassign('elm', task, 'lark', '넘김', '요약')
+        self.now += 60
+        card = self.c.propose('lark', task, '거기서 고른 것', ['가', '나'], '', '합성 이유')['decision']['id']
+        self.now += 60
+        self.c.decide(card, '가')
+        self.now += 60
+        self.s.reassign('lark', task, 'elm', '되돌림', '요약')
+        self.c.say(chat, '관계없는 합성 말')
+        item = next(x for x in self.items(chat) if x['id'] == card)
+        self.assertNotIn('near', item)
+        self.assertIsNone(item['message'])
+
+    def test_a_reminder_of_the_same_turn_leaves_the_way_to_the_talk(self):
+        task = self.s.create_task('elm', '맡긴 일', '목적', '끝', 'lark', True)['task']['id']
+        self.now += 60
+        self.c.say(self.home['lark'], '합성 말')
+        card = self.c.propose('lark', task, '형식', ['가', '나'], '', '합성 이유')['decision']['id']
+        self.c.decide(card, '가')
+        self.now += 60
+        self.s.nudge('elm', task, self.s.get(task)['turn'], '합성 재촉')
+        self.assertIn('near', self.items(self.home['lark'])[0])
+
+    def test_an_unread_message_cannot_be_tried_out_word_by_word(self):
+        chat = self.home['elm']
+        self.c.say(chat, '합성 암호 7391', cards=[])
+        hit, miss = self.look(chat, 'elm', query='7391'), self.look(chat, 'elm', query='0000')
+        self.assertEqual(hit, miss)
+        self.assertEqual((hit['unread'], hit['scanned'], hit['scanned_chars'], hit['messages']), (1, 1, 0, []))
+
+    def test_only_what_was_chosen_is_listed_not_what_the_assistant_offered(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.chosen(task, '고른 것', '가', advice='비서만 권한 안')
+        gone = self.c.propose('elm', task, '거둔 것', ['거둔 안', '다른 안'], '', '합성 이유')['decision']['id']
+        self.c.withdraw('elm', gone, '합성')
+        self.c.propose('elm', task, '아직 안 고른 것', ['열린 안', '다른 안'], '', '합성 이유')
+        q = self.c.contact('elm', 'question', '시간', '비서가 떠본 시각 안', task)['contact']
+        self.c.answer(q, '여섯 시')
+        self.c.read(chat, me='elm')
+        told = json.dumps(self.items(chat, 'elm'), ensure_ascii=False)
+        self.assertIn('여섯 시', told)
+        for offered in ('비서만 권한 안', '거둔 안', '열린 안', '비서가 떠본', '합성 이유'):
+            self.assertNotIn(offered, told)
+
+    def test_an_answer_not_yet_received_is_neither_shown_nor_pointed_at(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        q = self.c.contact('elm', 'question', '시간', '언제?', task)['contact']
+        self.c.answer(q, '아직 못 받은 여섯 시')
+        item = self.items(chat, 'elm')[0]
+        self.assertEqual((item['value'], item['message'], item['unread']), ('', None, True))
+        self.assertNotIn('아직 못 받은', json.dumps(item, ensure_ascii=False))
+        self.assertEqual(self.look(chat, 'elm', message=item['near'])['message']['from'], 'elm')
+        mine = self.items(chat)[0]
+        self.assertEqual(mine['value'], '아직 못 받은 여섯 시')
+        self.assertIsNotNone(mine['message'])
+        self.assertNotIn('near', mine)
+
+    def test_a_choice_points_at_the_talk_apart_from_a_message_that_says_it(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.chosen(task, '형식')
+        self.c.read(chat, me='elm')
+        for who in ('elm', None):
+            item = self.items(chat, who)[0]
+            self.assertIsNone(item['message'])
+            around = self.look(chat, who, message=item['near'])
+            self.assertEqual(around['message']['id'], item['near'])
+
+
+class Above(Seen):
+    def test_only_the_parent_is_named_and_none_of_what_it_says(self):
+        from contextlib import closing
+        base = self.home['elm']
+        self.c.say(base, '상위의 비밀 아닌 합성 본문')
+        self.assertIsNone(self.look(base, 'elm')['parent'])
+        child = self.c.open('elm', '아래 갈래')['id']
+        self.assertEqual(self.look(child, 'elm')['parent'], {'chat': base, 'title': '기본 대화', 'archived': False, 'has_parent': False})
+        self.c.say(child, '아래 갈래의 합성 본문')
+        self.c.reply('elm', child, [self.c.read(child, me='elm')['waiting'][-1]['id']], '확인했어요', 'answered')
+        grandchild = self.c.start('elm', '두 단계 아래', parent=child)['id']
+        up = self.look(grandchild, 'elm')['parent']
+        self.assertEqual((up['chat'], up['title'], up['has_parent']), (child, '아래 갈래', True))
+        for found in (self.look(grandchild, 'elm'), self.look(grandchild), self.look(grandchild, 'elm', query='합성')):
+            told = json.dumps(found, ensure_ascii=False)
+            self.assertNotIn('비밀 아닌', told)
+            self.assertNotIn('아래 갈래의 합성', told)
+        self.c.change('user', child, archived=True, anyway=True)
+        self.assertTrue(self.look(grandchild, 'elm')['parent']['archived'])
+        beside = self.c.open('elm', '옆 갈래')['id']
+        moved = self.c.move(grandchild, beside, child, 0)
+        self.assertTrue(moved['changed'])
+        self.assertEqual(self.look(grandchild, 'elm')['parent']['chat'], beside)
+        with closing(self.s._connect()) as db:  # a parent of another assistant's: number only
+            db.execute('UPDATE chats SET parent=? WHERE id=?', (int(self.home['lark'].split('-')[1]), int(grandchild.split('-')[1])))
+        up = self.look(grandchild, 'elm')['parent']
+        self.assertEqual(up, {'chat': self.home['lark'], 'archived': False, 'has_parent': False})
+
+
+class Load(Seen):
+    def statements(self, call):
+        said, connect = [], self.s._connect
+
+        def traced():
+            db = connect()
+            db.set_trace_callback(said.append)
+            return db
+        with mock.patch.object(self.s, '_connect', traced):
+            call()
+        return len(said)
+
+    def grow(self, decisions, tasks):
+        """Much that belongs to other conversations."""
+        with closing(self.s._connect()) as db:
+            db.execute('BEGIN')
+            other = int(self.home['lark'].split('-')[1])
+            for i in range(tasks):
+                ident = db.execute("INSERT INTO tasks(title,goal,done_when,requester,worker,review,state,result,turn,created_at,closed_at,chat)"
+                                   " VALUES(?,'g','d','user','lark',0,'closed','completed',1,?,?,?)", (f'남의 일 {i}', self.now, self.now, other)).lastrowid
+            db.executemany("INSERT INTO decisions(task,actor,title,options,advice,reason,at,choice,decided_at) VALUES(?,'lark',?,'[]','','r',?,'가',?)",
+                           ((ident, f'남의 결정 {i}', self.now, self.now) for i in range(decisions)))
+            db.execute('COMMIT')
+
+    def test_what_others_hold_adds_no_statement_and_details_stay_within_a_page(self):
+        from look_back import counts, summary
+        chat = self.home['elm']
+        ident = int(chat.split('-')[1])
+        task = self.take()['id']
+        for i in range(21):
+            self.chosen(task, f'형식 {i}')
+        calls = {'count': lambda f: self.peek(lambda db: counts(db, ident)), 'line': lambda f: self.peek(lambda db: summary(db, ident)),
+                 'page': lambda f: self.look(chat, 'elm')}
+        small = {name: self.statements(lambda: call(None)) for name, call in calls.items()}
+        self.grow(5000, 3000)
+        self.assertEqual({name: self.statements(lambda: call(None)) for name, call in calls.items()}, small)
+        for i in range(60):
+            self.chosen(task, f'더 {i}')
+        self.assertEqual({name: self.statements(lambda: call(None)) for name, call in calls.items()}, small)
+        self.assertEqual(self.look(chat, 'elm')['total'], 81)
+        self.assertLess(small['count'], 8)
+        self.assertLess(small['line'], 9)
+
+    def peek(self, work):
+        with closing(self.s._connect()) as db:
+            return work(db)
+
+    def test_the_messages_around_one_are_found_without_reading_the_conversation(self):
+        chat = self.home['elm']
+        self.filler(chat, 10)
+
+        def steps():
+            count, connect = [0], self.s._connect
+
+            def watched():
+                db = connect()
+                db.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 10)
+                return db
+            with mock.patch.object(self.s, '_connect', watched):
+                found = self.look(chat, 'elm', message=5)
+            self.assertEqual(len(found['neighbors']), 3)
+            return count[0]
+        small = steps()
+        self.filler(chat, 5000, '합성 긴 말 ' * 200)
+        self.assertLess(steps(), small * 3 + 20)
+
+    def test_a_long_reply_chain_is_counted_up_to_a_bound_and_read_once(self):
+        chat, parent = self.home['elm'], None
+        for i in range(260):
+            self.c.say(chat, f'이어지는 말 {i}', reply_to=parent)
+            with closing(self.s._connect()) as db:
+                parent = db.execute('SELECT MAX(id) FROM messages').fetchone()[0]
+        asked, connect = [], self.s._connect
+
+        def traced():
+            db = connect()
+            db.set_trace_callback(lambda said: asked.append(said) if 'FROM reply_edges r' in said else None)
+            return db
+        with mock.patch.object(self.s, '_connect', traced):
+            waiting = self.c.read(chat, me='elm')['waiting']
+        self.assertEqual((waiting[-1]['chain']['total'], waiting[-1]['chain']['at_least']), (200, True))
+        self.assertEqual((waiting[200]['chain']['total'], 'at_least' in waiting[200]['chain']), (200, False))
+        self.assertLessEqual(len(asked), 260)
+        self.assertIn(f'chat="{chat}", message={waiting[-1]["id"]}', waiting[-1]['chain']['next'])
+        branch = self.c.start('elm', message=parent)['id']
+        started = self.c.read(branch)['started_from']
+        self.assertEqual((started['chain']['total'], 'at_least' in started['chain']), (259, False))
+
+    def test_search_reads_whole_messages_from_one_cursor_within_all_three_limits(self):
+        chat = self.home['elm']
+        with self.assertRaisesRegex(Refused, '너무 깁니다'):
+            self.c.say(chat, '가' * 20001)  # the longest a message can be is far below what one search reads
+        self.filler(chat, 5)
+        one = self.statements(lambda: self.look(chat, query='없는말'))
+        self.filler(chat, 300)
+        self.assertEqual(self.statements(lambda: self.look(chat, query='없는말')), one)
+        long = '머리낱말 ' + '가 ' * 9990 + '꼬리낱말'
+        self.filler(chat, 45, long)
+        ids, cursor, pages = [], None, 0
+        while True:
+            page = self.look(chat, query='머리낱말 꼬리낱말', cursor=cursor)
+            pages += 1
+            self.assertLessEqual(page['scanned_chars'], 600000)
+            self.assertLessEqual(len(page['messages']), 10)
+            ids += [m['id'] for m in page['messages']]
+            cursor = page.get('cursor')
+            if not cursor:
+                break
+        self.assertEqual((len(ids), len(set(ids)), pages >= 5), (45, 45, True))
+        page = self.look(chat, query='없는말')  # nothing matches, so only the characters end the page
+        self.assertEqual((page['messages'], page['searched_to_start']), ([], False))
+        self.assertTrue(500000 < page['scanned_chars'] <= 600000, page['scanned_chars'])
+
+
+class Together(Seen):
+    def test_one_lookup_is_one_moment_while_another_writes(self):
+        import look_back
+        chat = self.home['elm']
+        task = self.take()['id']
+        self.chosen(task, '먼저')
+        items = look_back._items
+
+        def writes_first(db, *args):
+            self.chosen(task, '읽는 사이')  # committed while the reader is in the middle of its answer
+            return items(db, *args)
+        with mock.patch.object(look_back, '_items', writes_first):
+            seen = self.look(chat, 'elm')
+        self.assertEqual((seen['total'], [x['title'] for x in seen['items']]), (1, ['먼저']))
+        self.assertEqual(self.look(chat, 'elm')['total'], 2)
+
+    def test_many_lookups_over_many_writes_lose_none_and_fail_none(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        failed, seen, stop = [], [], threading.Event()
+
+        def read():
+            try:
+                while not stop.is_set():
+                    for more in ({}, {'query': '겹치는'}):
+                        page = self.look(chat, 'elm', **more)
+                        if 'items' in page:
+                            seen.append(page['total'])
+                            assert page['total'] == sum(page['settled'].values()) and len(page['items']) == min(20, page['total']), page
+            except Exception as error:  # told to the test below
+                failed.append(error)
+        readers = [threading.Thread(target=read) for _ in range(6)]
+        for t in readers:
+            t.start()
+        try:
+            for i in range(40):
+                self.c.say(chat, f'겹치는 말 {i}', cards=[])
+                card = self.c.propose('elm', task, f'겹침 {i}', ['가', '나'], '', '합성 이유')['decision']['id']
+                self.c.decide(card, '가')
+        finally:
+            stop.set()
+            for t in readers:
+                t.join(10)
+        self.assertEqual(failed, [])
+        self.assertTrue(seen)
+        self.assertEqual(self.look(chat)['total'], 40)
+        with closing(self.s._connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages WHERE text LIKE '겹치는 말 %'").fetchone()[0], 40)

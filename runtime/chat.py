@@ -49,8 +49,8 @@ from itertools import islice
 import json
 import re
 
-import look_back
 import contracts as ct
+import look_back
 import review as rv
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
@@ -167,6 +167,7 @@ DECIDED = "‘{}’은(는) 이렇게 정했어: {}"
 PLAIN = "요청한 내용을 마치고 결과를 보여줌"  # when nobody said what finished means
 WARNINGS = 10  # of its own warnings an assistant gets at once
 RECENT = 10  # already handled messages an assistant gets along with the waiting ones
+CHAIN = 200  # how far up the answered words of a waiting message are counted
 NEAR, BRIEF = 5, 300  # of what some words answered, this many come along unasked, and so much of each
 PAGE, PIECE, WHOLE = 10, 2000, 8000  # when more of it is asked for: so many at once, so much of each, so much of all
 
@@ -596,16 +597,22 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         db.executemany("INSERT INTO reply_edges(message,parent,position,owner) VALUES(?,?,?,?)",
                        [(message, m["id"], i, chat["who"]) for i, m in enumerate(parents) if not self._written(db, m)])
 
-    def _parents(self, db, m, owner):
-        return db.execute("SELECT p.* FROM reply_edges r JOIN messages p ON p.id=r.parent "
-                          "WHERE r.message=? AND r.owner=? AND p.chat=? AND p.sender IN (?,?) AND p.id<? ORDER BY r.position",
-                          (m["id"], owner, m["chat"], USER, owner, m["id"])).fetchall()
+    def _parents(self, db, m, owner, known=None):
+        """known: what was already asked in this call, message -> its parents, so that chains that share words are read once."""
+        if known is not None and m["id"] in known:
+            return known[m["id"]]
+        found = db.execute("SELECT p.* FROM reply_edges r JOIN messages p ON p.id=r.parent "
+                           "WHERE r.message=? AND r.owner=? AND p.chat=? AND p.sender IN (?,?) AND p.id<? ORDER BY r.position",
+                           (m["id"], owner, m["chat"], USER, owner, m["id"])).fetchall()
+        if known is not None:
+            known[m["id"]] = found
+        return found
 
-    def _above(self, db, m, owner):
+    def _above(self, db, m, owner, known=None):
         """Nearest first, each once. Follow only incoming context, never the other replies to these words. Edges and words stay as they are, so this does too."""
         seen, queue = {m["id"]}, [m]
         for node in queue:
-            for parent in self._parents(db, node, owner):
+            for parent in self._parents(db, node, owner, known):
                 if parent["id"] not in seen:
                     seen.add(parent["id"])
                     queue.append(parent)
@@ -629,19 +636,24 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         """How much was said in the conversation of a message since. Only the number: what it was stays there."""
         return db.execute("SELECT COUNT(*) FROM messages WHERE chat=? AND id>? AND sender<>?", (m["chat"], m["id"], SYSTEM)).fetchone()[0]
 
-    def _reply_view(self, db, m, owner, *, preview=False, visible=None, whole=False):
-        """whole: look all the way up and say what is left out."""
-        parents = self._parents(db, m, owner)
+    def _reply_view(self, db, m, owner, *, preview=False, visible=None, whole=False, most=None, known=None):
+        """whole: look all the way up and say what is left out. most: with it, stop counting there and say that there is more."""
+        parents = self._parents(db, m, owner, known)
         if not parents:
             return {}
         out = {"reply_to": [p["id"] for p in parents]}
         if preview:
             out["previews"] = [{"id": p["id"], "from": p["sender"], "text": p["text"][:120]} for p in parents]
         if visible is not None:
-            found = list(islice(self._above(db, m, owner), None if whole else NEAR))
+            limit = (most + 1 if most else None) if whole else NEAR  # one past `most` tells that there is more
+            found = list(islice(self._above(db, m, owner, known), limit))
+            more = bool(whole and most and len(found) > most)
+            found = found[:most] if more else found
             out["ancestors"] = [self._ancestor(p, visible) for p in found[:NEAR]]
             if whole:
                 out.update(self._left_out(found))
+            if more:  # total and chars are of those counted
+                out["chain"]["at_least"] = out["chain"]["cut"] = True
         return out
 
     def _reopen(self, db, chat):
@@ -1076,6 +1088,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             recent = db.execute("SELECT * FROM messages WHERE chat=? AND NOT (sender=? AND handled_at IS NULL) AND id<? ORDER BY id DESC LIMIT ?",
                                 (c["id"], USER, before or 1 << 60, RECENT)).fetchall()
             visible = {m["id"] for m in [*waiting, *recent]}
+            known = {}  # parents looked up for one waiting word serve the others
 
             def view(m):
                 v = self._with_files(db, me, mine, self._message(m) | self._link(db, m))
@@ -1085,9 +1098,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     v["receipt"] = {"event": received["event"], "contract": received["contract"]}
                 if me in (None, c["who"]):
                     waiting_word = m["sender"] == USER and m["handled_at"] is None
-                    v.update(self._reply_view(db, m, c["who"], visible=visible if waiting_word else None, whole=waiting_word))
+                    v.update(self._reply_view(db, m, c["who"], visible=visible if waiting_word else None, whole=waiting_word,
+                                              most=CHAIN if waiting_word else None, known=known))
                     if waiting_word and "chain" in v:
-                        v["chain"]["next"] = f"이 대화의 앞선 답장은 look_back(chat=…, message={m['id']})으로 찾아보세요."
+                        v["chain"]["next"] = f"이 대화의 앞선 답장은 look_back(chat=\"H-{c['id']}\", message={m['id']})부터 reply_to를 따라 읽으세요."
                 if me == c["who"] and m["sender"] == USER:
                     v.update(self._registered_from(db, m))
                 return v
@@ -1127,8 +1141,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     missing = db.execute("SELECT COUNT(*) n, SUM(sender=?) users, MIN(at) first FROM messages WHERE chat=? AND id<? AND NOT (sender=? AND handled_at IS NULL)",
                                          (USER, c["id"], recent[-1]["id"], USER)).fetchone()
                     if missing['n']:
-                        counts, _ = look_back.settled(db, c['id'])
-                        out['earlier'] = {'messages': missing['n'], 'from_user': missing['users'], 'first_at': stamp(missing['first']), 'settled': counts,
+                        out['earlier'] = {'messages': missing['n'], 'from_user': missing['users'], 'first_at': stamp(missing['first']),
+                                          'settled': look_back.counts(db, c['id']),
                                           'next': '전에 정한 것에 기대거나 바꾸는 답이면 look_back으로 먼저 찾아보세요. 거기 없다고 정한 것이 없었던 것은 아닙니다.'}
             return out | ({"tasks": tasks} if tasks else {}) | ({"talked_about": rest | {"next": TALKED}} if rest else {}) | ({"asked_back": ASKED_BACK} if any(m["about"] for m in waiting) else {}) | {"waiting": [view(m) for m in waiting], "recent": [view(m) for m in reversed(recent)]}
 
@@ -3532,7 +3546,6 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     word.update(self._reply_view(db, m, c["who"], visible=()))
                 return word
             on, staged = self._files_shown(db, now, c["id"])
-            context_counts, context_rows = look_back.settled(db, c['id'])
             return {"now": stamp(now), "chat": self._place_of(db, c) | {"read": c["read"]}, "moves": self._moves(db, c["id"]), "questions": open_questions,
                     "start": origin(start) if start else None,
                     "first": origin(first) if first and not (start and start["id"] == first["id"]) else None,  # where it started before it was moved
@@ -3546,7 +3559,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "cards": self._cards_view(db, c["id"]),  # what waits for the user here; new words name which of them they end
                     "messages": self._messages_view(db, now, c, rows, on),
                     "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()},
-                    "context": {"counts": context_counts, "recent": [row[2] for row in context_rows[:3]]}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
+                    "context": look_back.summary(db, c["id"])} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
 
         return self._run(work)
 
