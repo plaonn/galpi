@@ -107,7 +107,8 @@ class SyntheticContracts(unittest.TestCase):
 class InboxBackwardCompatibility(unittest.TestCase):
     def setUp(self):
         self.server = build(None, FakeHooks(), FakeChats())
-        self.inbox = self.server._tool_manager.get_tool("inbox").fn
+        inbox = self.server._tool_manager.get_tool("inbox").fn
+        self.inbox = lambda ctx: asyncio.run(inbox(ctx))  # a registered tool is awaited: it runs on a thread
         self.ctx = ctx_for("me-1")
 
     def test_existing_keys_unchanged_and_contract_is_additive(self):
@@ -143,9 +144,9 @@ class InboxBackwardCompatibility(unittest.TestCase):
         drifted_inbox = drifted_server._tool_manager.get_tool("inbox").fn
 
         with patch.object(mcp_contract, "inbox_contract", wraps=mcp_contract.inbox_contract) as spy:
-            first = drifted_inbox(self.ctx)
+            first = asyncio.run(drifted_inbox(self.ctx))
             first["tool_contract"]["tool_names"].append("mutated-by-caller")
-            second = drifted_inbox(self.ctx)
+            second = asyncio.run(drifted_inbox(self.ctx))
 
         self.assertEqual(spy.call_count, 1)
         self.assertNotEqual(first["tool_contract"]["digest"], PINNED_TOOL_CONTRACT_DIGEST)

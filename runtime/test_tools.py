@@ -66,7 +66,7 @@ class World:
         run = self.mcp._tool_manager.get_tool(name).fn
         if "ctx" in inspect.signature(run).parameters:
             args["ctx"] = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(scope={"assistant": me, "registration": f"the registration of {me}"})))
-        return run(**args)
+        return asyncio.run(run(**args))  # a registered tool is awaited: it runs on a thread
 
     def file(self):
         with closing(self.store._connect()) as db:
