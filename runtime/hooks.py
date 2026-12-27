@@ -35,7 +35,7 @@ MOST = 20  # subscriptions per assistant
 TICK = 60
 WRAP = 1000  # the number starts over here; only a difference from the last one means anything
 UNREACHABLE = (OSError, http.client.HTTPException, UnicodeError)
-HANDED = "('요청','끝냄','다시 맡김','승계')"
+HANDED = recovery.HANDED
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subs(

@@ -184,9 +184,11 @@ LINK = re.compile(r"https?://[^\s<>\"'`]+|\b[TMWC]-\d+\b")
 RESULT = {"completed": "완료", "not_completed": "끝내지 못함", "accepted": "검수 후 완료", "returned": "고쳐 달라고 함", "cancelled": "취소"}
 LABEL = {
     "text": "내용", "summary": "상황", "evidence": "근거", "reason": "이유", "outcome": "결과", "to": "받는 비서", "from": "넘긴 비서",
-    "next_action": "다음 행동", "next_check": "다음 확인", "user_quote": "사용자 발언", "note": "메모", "until": "종료 예정", "run": "실행",
+    "next_action": "다음 행동", "next_check": "다음 확인", "user_quote": "사용자 발언", "source": "출처", "note": "메모", "until": "종료 예정", "run": "실행",
     "about": "주제", "check": "확인할 것", "accept_if": "수락 기준", "repeat_reason": "다시 알린 이유", "contact": "질문·알림", "title": "제목", "body": "본문", "tags": "태그", "version": "버전",
 }
+SOURCE = {"web_ui": "사용자 화면"}
+HIDDEN_DETAIL = {"once", "basis", "still_run_by_retired", "requester_only"}
 
 
 def rich(text):
@@ -369,6 +371,8 @@ def walk(r):
             label = {"completed": "결과", "not_completed": "끝내지 못함", "accepted": "검수 완료", "returned": "고쳐 달라고 함", "cancelled": "취소"}[e["outcome"]]
         elif kind == "승계":
             actor = e["from"]
+            if e.get("requester_only"):
+                label = "검수만 승계"
         out.append((e, label, actor, e["to"] if kind in ("다시 맡김", "승계") and e["to"] != actor else None))
     return out
 
@@ -381,7 +385,8 @@ def flow(r):
             got = i
         elif e["action"] == "끝냄":
             taken[i], got = got, None
-        elif e["action"] == "다시 맡김" or e["action"] == "승계" and got is not None and e["from"] == moves[got][2]:
+        elif e["action"] in ("다시 맡김", "종료 보고로 이어 씀") or (
+                e["action"] == "승계" and not e.get("requester_only") and got is not None and e["from"] == moves[got][2]):
             got = None  # that turn never finished, so its receipt stays an entry of its own
     if r["state"] == "open":
         taken[len(moves)] = got
@@ -397,8 +402,14 @@ def flow(r):
         return f'<div class="turn {kind(name)}{css}">{icon}<span>{head}</span><time>{time}</time><div class="said">{said}</div></div>'
 
     def extras(e):
-        return "".join(f'<p class="dim">{LABEL[k]}: {rich(", ".join(map(str, e[k])) if isinstance(e[k], list) else e[k])}</p>'
-                       for k in ("check", "accept_if", "evidence", "user_quote", "contact", "next_action") if e.get(k))
+        def shown(k):
+            v = e[k]
+            if k == "source":
+                return SOURCE.get(v, v)
+            return ", ".join(map(str, v)) if isinstance(v, list) else v
+
+        return "".join(f'<p class="dim">{LABEL[k]}: {rich(shown(k))}</p>'
+                       for k in ("check", "accept_if", "evidence", "user_quote", "source", "contact", "next_action") if e.get(k))
 
     def said_in(e, *keys):  # the card above already shows the current summary
         return "\n".join(dict.fromkeys(e[k] for k in keys if e.get(k) and e[k] != r["summary"]))
@@ -537,9 +548,9 @@ def detail(ref, r, o):
     for e in reversed(r["history"]):
         rows = []
         for key, value in e.items():
-            if key in ("at", "actor", "action"):
+            if key in ("at", "actor", "action") or (e["action"] == "승계" and key in HIDDEN_DETAIL):
                 continue
-            value = RESULT.get(value, value) if key == "outcome" else value
+            value = RESULT.get(value, value) if key == "outcome" else SOURCE.get(value, value) if key == "source" else value
             if key in ("next_check", "until"):
                 rows.append((LABEL[key], when(value)))
             else:
@@ -798,7 +809,10 @@ class Web:
         calls = {
             ("GET", "state", 1): lambda: (again[1] if again else self._list_of_all(mark)) | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
-                "looks": self.looks.shown() if self.looks else {}},
+                "looks": self.looks.shown() if self.looks else {},
+                "succession_counts": self.store.succession_counts() if self.store else {}},
+            ("GET", "succession", 2): lambda: self.store.succession_preview(what[1]),
+            ("POST", "succession", 1): lambda: self._succeed(data),
             ("GET", "looks", 1): lambda: {"looks": self.looks.settings()},
             ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
@@ -842,7 +856,7 @@ class Web:
         call = calls.get((request.method, what[0], len(what)))
         if not call and request.method == "GET" and what == ["version", "history"]:
             call = lambda: self._version_history(request.query_params)
-        if not call or what[0] == "looks" and not self.looks:
+        if not call or what[0] == "looks" and not self.looks or what[0] == "succession" and not self.store:
             return say({"message": "없는 주소입니다."}, 404)
         mark = again = None
         try:
@@ -906,6 +920,19 @@ class Web:
         if type(value) is not int:
             raise ValueError
         return value
+
+    def _succeed(self, data):
+        allowed = {"retired", "successor", "basis", "once"}
+        if set(data) != allowed or not all(isinstance(data[k], str) for k in allowed):
+            raise ValueError("invalid succession request")
+        return self.store.succeed(
+            USER,
+            data["retired"],
+            data["successor"],
+            basis=data["basis"],
+            once=data["once"],
+            source="web_ui",
+        )
 
     def _version_history(self, params):
         raw_limit = params.get("limit")

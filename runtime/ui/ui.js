@@ -1572,16 +1572,141 @@ function hiddenGroup(names, current, who) {
   (open ? names : names.filter((n) => n === here)).map(who));
 }
 
+let whoReturn = null, succeedToken = 0;
 /** Where the assistant is listed, and nothing else about it. Only the user can change that, and only here. */
 function whoMenu(name) {
-  const hidden = state.hidden.includes(name);
+  const hidden = state.hidden.includes(name), movable = state.succession_counts?.[name] || 0;
+  if (dialog.open) dialog.close();
+  succeedToken += 1;
+  const token = succeedToken;
+  whoReturn = name;
   dialog.className = "";
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, name),
     h("button", { type: "button", onclick: (e) => send(e.currentTarget, () => api(`hide/${encodeURIComponent(name)}`, { hidden: !hidden }), () => dialog.close()) },
       h("b", {}, hidden ? "다시 보이기" : "숨기기"),
       h("small", {}, hidden ? "원래 자리로 되돌려요." : "목록 아래 ‘숨긴 비서’에 접어 둬요. 연결, 작업, 알림은 그대로이고, 직접 되돌릴 때까지 숨겨져요.")),
+    movable > 0 && h("button", { type: "button", "data-succeed": name, onclick: (e) => openSuccession(e.currentTarget, name, token) },
+      h("b", {}, "다른 비서에게 일 넘기기"),
+      h("small", {}, `열린 작업·메모·추적 요청 ${movable}건을 확인하고 다른 비서에게 승계해요.`)),
     button("닫기", () => dialog.close())));
   dialog.showModal();
+}
+
+async function openSuccession(trigger, name, token) {
+  if (trigger?.disabled) return;
+  if (trigger) trigger.disabled = true;
+  try {
+    const preview = await api(`succession/${encodeURIComponent(name)}`);
+    if (token !== succeedToken || !dialog.open) return;
+    if (!preview.counts?.total) {
+      toast("옮길 열린 작업, 메모, 추적 요청이 없어요.");
+      dialog.close();
+      refresh(true);
+      return;
+    }
+    renderSuccession(preview);
+  } catch (err) {
+    if (token === succeedToken && dialog.open) toast(err.told ? err.message : "목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
+
+function renderSuccession(preview, preferredTarget = "", refusal = "") {
+  const { retired, connected, candidates, basis, tasks, memos, watches, still_run_by_retired: running, counts } = preview;
+  const onceByTarget = new Map();
+  const listGroup = (label, items, textOf) => items.length > 0 && h("div", { class: "succeed-group" },
+    h("h3", {}, `${label} (${items.length}건)`),
+    h("ul", {}, items.map((x) => h("li", {}, textOf(x)))));
+  const summaryPair = h("p", { class: "succeed-pair" });
+  const updatePair = (to) => {
+    summaryPair.replaceChildren(
+      h("span", {}, "넘기는 비서 "), h("b", {}, retired),
+      h("span", { "aria-hidden": "true" }, " → "),
+      h("span", {}, "받는 비서 "), h("b", {}, to || "없음"),
+    );
+  };
+  const initialTarget = candidates.includes(preferredTarget) ? preferredTarget : (candidates[0] || "");
+  updatePair(initialTarget);
+  const notice = h("p", { class: "succeed-error", role: "alert", tabIndex: -1, hidden: !refusal }, refusal);
+  const showRefusal = (message) => {
+    notice.textContent = message;
+    notice.hidden = false;
+    notice.scrollTop = 0;
+    notice.focus({ preventScroll: true });
+    notice.scrollIntoView({ block: "nearest" });
+  };
+
+  const body = [
+    h("h2", { id: "dialog-title" }, `${retired}의 일 넘기기`),
+    notice,
+    connected
+      ? h("p", { class: "succeed-warn" }, `아직 연결된 비서예요. ${retired}의 연결이 끊어지지는 않으며, 지금 옮긴 뒤에도 새 대화나 작업을 계속 맡길 수 있어요.`)
+      : h("p", { class: "dim" }, `${retired}은(는) 지금 연결이 끊긴 비서예요.`),
+    h("p", { class: "dim" }, "대화 자체와 비서 연결은 그대로 남아요. 넘겨받은 비서가 옛 대화 원문을 새로 볼 수 있게 되지는 않아요."),
+    summaryPair,
+    candidates.length > 0
+      ? (() => {
+        const fs = choices("받는 비서", candidates, initialTarget);
+        fs.addEventListener("change", () => { notice.hidden = true; updatePair(chosen()); });
+        return fs;
+      })()
+      : h("p", { class: "succeed-warn" }, "넘겨받을 수 있는 등록된 비서가 없어요. 먼저 다른 비서를 연결해 주세요."),
+    h("div", { class: "succeed-list" },
+      h("p", { class: "succeed-counts" }, `옮길 항목 총 ${counts.total}건 · 열린 작업 ${counts.tasks} · 메모 ${counts.memos} · 추적 요청 ${counts.watches}`),
+      listGroup("열린 작업", tasks, (t) => `${t.id} · ${t.title} (차례 ${t.turn})` +
+        (t.requester_only ? ` · 검수만 넘겨요. 담당은 ${t.worker} 그대로예요.` : "")),
+      listGroup("메모", memos, (m) => `${m.id} · ${m.title}`),
+      listGroup("추적 요청", watches, (w) => `${w.id} · ${w.title}${w.needs_review ? " · 종료 보고 검수 필요" : ""}`)),
+    running.length > 0 && h("div", { class: "succeed-stay" },
+      h("h3", {}, `옮겨지지 않는 항목 · 지금 돌리는 추적 (${running.length}건)`),
+      h("p", { class: "dim" }, `${retired}이(가) 직접 돌리는 추적은 자동으로 옮겨지지 않아요.`),
+      h("ul", {}, running.map((w) => h("li", {}, `${w.id} · ${w.title}`)))),
+  ];
+
+  succeedToken += 1;
+  const token = succeedToken;
+  whoReturn = retired;
+  dialog.className = "succeed-dialog";
+  if (candidates.length === 0) {
+    dialog.replaceChildren(h("div", { class: "menu" }, ...body, button("닫기", () => dialog.close())));
+  } else {
+    const go = h("button", { class: "btn primary", type: "submit" }, "확인하고 넘기기");
+    dialog.replaceChildren(h("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const successor = chosen();
+        if (!onceByTarget.has(successor)) onceByTarget.set(successor, newOnce());
+        const once = onceByTarget.get(successor);
+        if (go.disabled) return;
+        go.disabled = true;
+        try {
+          const out = await api("succession", { retired, successor, basis, once });
+          if (token === succeedToken && dialog.open) dialog.close();
+          toast(`${retired}의 항목 ${out.moved.length}건을 ${successor}에게 넘겼어요.`);
+          await refresh(true);
+        } catch (err) {
+          const message = err.told ? err.message : "연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+          if (token !== succeedToken || !dialog.open) return;
+          showRefusal(message);
+          if (err.told) {
+            refresh(true);
+            try {
+              const fresh = await api(`succession/${encodeURIComponent(retired)}`);
+              if (token !== succeedToken || !dialog.open) return;
+              if (!fresh.counts?.total) { dialog.close(); toast(message); }
+              else if (fresh.basis !== basis || !fresh.candidates.includes(successor)) renderSuccession(fresh, chosen(), message);
+            } catch { /* keep the refusal visible even if the preview cannot reload */ }
+          }
+        } finally {
+          go.disabled = false;
+        }
+      },
+    }, ...body, h("div", { class: "buttons end" }, button("취소", () => dialog.close()), go)));
+  }
+  if (!dialog.open) dialog.showModal();
+  if (refusal) showRefusal(refusal);
+  else (dialog.querySelector("input[name=who]:checked") || dialog.querySelector("button"))?.focus({ preventScroll: true });
 }
 
 const fresh = (c) => c?.unread > 0 && h("span", { class: "unread", "aria-label": `읽지 않은 메시지 ${c.unread}개` }, String(c.unread));
@@ -2141,9 +2266,17 @@ function openTask(id) {
 }
 dialog.addEventListener("close", () => {
   dialog.className = "";
+  succeedToken += 1;
   const back = menuReturn;
   menuReturn = null;
   if (back) main.querySelector(`[data-file-menu="${CSS.escape(back)}"]`)?.focus({ preventScroll: true });
+  const backWho = whoReturn;
+  whoReturn = null;
+  if (backWho) {
+    const root = state?.chats?.find((c) => c.who === backWho && c.base);
+    const el = root && inList("more", root.id);
+    if (el?.checkVisibility()) el.focus({ preventScroll: true });
+  }
 });
 dialog.addEventListener("click", (e) => {
   if (e.target.closest('a[href^="#"]')) dialog.close(); // a link to another screen is not followed behind the dialog
@@ -2447,7 +2580,7 @@ function taskScreen(t) {
   ];
   const rows = [...t.history].reverse().map((e) => {
     const again = e.action === "다시 맡김" && e.actor === "user" && e.from === e.to;
-    const text = e.action === "검수 다시 요청" && e.actor === "user" ? "새 카드로 다시 검수하기로 했어요" : e.action === "응답 만료" ? `${e.request === "consent" ? "보고 동의 요청이" : "검수 요청이"} 답 없이 끝났어요` : e.action === "다시 엶" && e.actor !== "user" ? "사용자가 한 말에 따라 이어서 고치기로 했어요" : e.declined ? "검수로 받겠다고 했어요" : e.replacement ? "다른 작업으로 대체했어요" : e.reported ? "보고를 받은 뒤 다시 고쳐 달라고 했어요" : e.report_message ? "검수 없이 보고하고 끝냈어요" : e.action === "끝냄" ? END[e.outcome] : again ? "소식을 물었어요" : e.text?.startsWith(ASKED) ? "골라 달라고 했어요" : e.action === "사용자의 답" && e.actor !== "user" ? (e.corrects ? "전한 내 답을 고쳤어요" : "내 답을 전했어요") : MOVE[e.action] || e.action, who = ["내 일로 바꿈", "응답 만료"].includes(e.action) ? "" : e.actor === "user" ? "내가" : e.actor === "system" ? "자동으로" : josa(e.actor, "이", "가");
+    const text = e.action === "검수 다시 요청" && e.actor === "user" ? "새 카드로 다시 검수하기로 했어요" : e.action === "승계" && e.actor === "user" ? `${e.from}의 ${e.requester_only ? "검수만" : "일을"} ${e.to}에게 넘겼어요` : e.action === "응답 만료" ? `${e.request === "consent" ? "보고 동의 요청이" : "검수 요청이"} 답 없이 끝났어요` : e.action === "다시 엶" && e.actor !== "user" ? "사용자가 한 말에 따라 이어서 고치기로 했어요" : e.declined ? "검수로 받겠다고 했어요" : e.replacement ? "다른 작업으로 대체했어요" : e.reported ? "보고를 받은 뒤 다시 고쳐 달라고 했어요" : e.report_message ? "검수 없이 보고하고 끝냈어요" : e.action === "끝냄" ? END[e.outcome] : again ? "소식을 물었어요" : e.text?.startsWith(ASKED) ? "골라 달라고 했어요" : e.action === "사용자의 답" && e.actor !== "user" ? (e.corrects ? "전한 내 답을 고쳤어요" : "내 답을 전했어요") : MOVE[e.action] || e.action, who = ["내 일로 바꿈", "응답 만료"].includes(e.action) ? "" : e.actor === "user" ? "내가" : e.actor === "system" ? "자동으로" : josa(e.actor, "이", "가");
     const said = e.action === "검수 다시 요청" && e.actor === "user" ? "" : e.action === "보고 동의" ? GRANTED[e.scope] : e.action === "대화 옮김" ? `${nameOf(chat(e.from)) || e.from} → ${nameOf(chat(e.to)) || e.to}` : again || (e.action === "끝냄" && e.outcome === "accepted") ? "" : e.text?.startsWith(ASKED) ? e.text.slice(ASKED.length) : e.text || e.reason || (e.action === "요청" ? "" : e.summary) || "";
     const more = [e.check && `확인할 것: ${e.check.join(" / ")}`, e.accept_if && `수락 기준: ${e.accept_if}`, e.evidence?.length > 0 && `근거: ${e.evidence.join(", ")}`].filter(Boolean).map((x) => h("p", { class: "dim" }, x));
     const long = e.contract || said.length > 90 || said.includes("\n") || more.length > 0;

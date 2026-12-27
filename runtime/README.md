@@ -91,6 +91,18 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
+## Assistant succession
+
+Transferring an assistant's open tasks, memos and watch requests to another registered assistant is a logged-in user screen action only, reached from the assistant menu (`⋯`) when that assistant has at least one movable item (including disconnected assistants). Before confirming, the screen shows both assistants, the movable items, any watches still run by the retiring assistant (not transferred), an active-connection warning when the assistant is still registered, and that conversations and registrations stay untouched. Execution validates a server-computed snapshot `basis` and request `once` token inside one SQLite transaction, records append-only `승계` events with `actor="user"` and `source="web_ui"`, and adds no tables or columns.
+
+A succession cannot make a current or former worker the requester of a task that requires a check or awaits a decision. The server reads the task history across reassignments and successive transfers. A refusal stops the whole transfer. The confirmation dialog shows the reason and affected IDs so the user can pick another assistant. On ordinary tasks the requester may still take over the work, as with `reassign`. The user's own reviews stay with the user.
+
+An active watch requires separate review if requested up front, if a lookup failure remains unresolved, or if there is an uncovered interval. The preview and transfer check this against the active run, including any open repair that will become its report. A healthy watch without a review requirement may still pass to its runner. Ending without a single successful lookup also requires review. A repair that becomes the end report keeps its ID and history and starts a new worker turn, so an old repair decision cannot accept the report.
+
+If a later failure makes review mandatory, `done` leaves the task open whenever the requester ran the watch or worked on the task. No replacement is chosen automatically. The user can transfer the requester's responsibilities from the assistant menu to an eligible registered assistant. When the same assistant holds both roles on such a task, the preview explicitly says that only review moves for that item. The event records `requester_only`, the worker stays assigned, and the worker can submit for the new requester's review. The rest of the previewed items move together as usual. With no eligible assistant, the task stays open.
+
+The MCP `succeed` tool keeps its name and arguments for older clients, is annotated read-only/idempotent, makes no state change, and refuses with instructions to use the web assistant menu. Existing `승계` events from earlier versions remain readable unchanged. Earlier server binaries (such as `375c1b8`) can open a database containing new `승계` events without schema or rendering errors, but rolling back to an earlier binary re-exposes the old MCP `succeed` write path.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.
