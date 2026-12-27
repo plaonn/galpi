@@ -412,6 +412,11 @@ class Store:
         allowed = ("completed", "not_completed") if t["role"] == "worker" else ("accepted", "returned", "cancelled")
         if outcome not in allowed:
             raise Refused(f"이 차례({t['role']})의 outcome은 {' / '.join(allowed)} 중 하나입니다.")
+        # A clean run may have acquired a gap after a legitimate handover. Never choose a
+        # substitute, or let a reassignment make the runner a judge of the same report.
+        if t["run"] and t["review"] and self._has_worked(db, t, t["requester"]):
+            raise Refused(f"{ref}은(는) 추적 결과를 별도로 검수해야 합니다. 사용자가 갈피 화면의 {t['requester']} 비서 메뉴에서 "
+                          "이 일을 맡지 않은 다른 비서에게 검수를 넘긴 뒤 다시 시도해 주세요.")
         db.execute("UPDATE tasks SET summary=? WHERE id=?", (summary, t["id"]))
         # Bind a review to subsequent messages even within the same second.
         boundary = review_boundary(db, t) if review_boundary and t["requester"] == USER and t["role"] == "worker" else None
@@ -444,6 +449,8 @@ class Store:
                 raise Refused("지금 차례인 비서나 요청자만 다시 맡길 수 있습니다.")
             if to == t["holder"] and t["role"] == "worker":
                 raise Refused(f"이미 {to}의 차례입니다.")
+            if t["run"] and t["review"] and to == t["requester"]:
+                raise Refused("검수가 필요한 추적 작업은 검수할 비서에게 맡길 수 없습니다.")
             db.execute("UPDATE tasks SET worker=?,summary=? WHERE id=?", (to, summary, t["id"]))
             self._log(db, now, me, f"T-{t['id']}", "다시 맡김", t["turn"], **{"from": t["holder"]}, to=to, reason=reason, summary=summary)
             self._give(db, now, t, to, "worker", t["next_action"] if t["role"] == "worker" else "")
@@ -654,14 +661,20 @@ class Store:
             cls.__new__(cls)._settle(db, now, only_runs=pre_runs)
             db.execute("DELETE FROM recovery_runs")
 
+    @staticmethod
+    def _report_status(r, at, review, *, ending=False):
+        """Use the same review trigger at handover and at run end. A first check is
+        still possible while a new run is within its allowance, never after it ends."""
+        gaps, last = json.loads(r["gaps"]), r["last_ok"] or r["started_at"]
+        if (ending and r["last_ok"] is None) or at - last > r["allowed_gap"]:
+            gaps.append([last, at])
+        return gaps, bool(review or gaps or r["last_error"])
+
     def _end_run(self, db, now, r, end, reason, actor):
         """The run end and its report task are written together, so no run can end without a follow-up."""
         w = db.execute("SELECT * FROM watches WHERE id=?", (r["watch"],)).fetchone()
-        gaps, last = json.loads(r["gaps"]), r["last_ok"] or r["started_at"]
-        if r["last_ok"] is None or end - last > r["allowed_gap"]:
-            gaps.append([last, end])
+        gaps, review = self._report_status(r, end, w["review"], ending=True)
         db.execute("UPDATE runs SET ended_at=?,end_reason=?,gaps=? WHERE id=?", (end, reason, json.dumps(gaps), r["id"]))
-        problem = bool(gaps or r["last_error"])
         lines = [f"실행 종료: {stamp(end)} ({reason})", f"마지막 성공: {stamp(r['last_ok']) or '없음'}"]
         if gaps:
             lines.append("미확인 구간: " + ", ".join(f"{stamp(a)} ~ {stamp(b)}" for a, b in gaps) + ". 이 구간은 ‘변경 없음’으로 보고할 수 없습니다.")
@@ -671,13 +684,16 @@ class Store:
         self._log(db, now, actor, f"W-{w['id']}", "실행 종료", run=f"R-{r['id']}", reason=reason, summary=summary)
         failure = self._open_failure(db, r["id"])
         if failure:  # same problem: keep one open task
+            review = review or failure["role"] == "reviewer"
             db.execute("UPDATE tasks SET summary=?,review=?,done_when=? WHERE id=?",
-                       (summary, int(problem or w["review"]), "추적 결과와 미확인 구간을 남김", failure["id"]))
+                       (summary, int(review), "추적 결과와 미확인 구간을 남김", failure["id"]))
+            # The repair's outstanding ack, submission or judgment cannot cover a new report.
+            self._give(db, now, failure, failure["worker"], "worker", "결과를 정리해 done")
             self._log(db, now, actor, f"T-{failure['id']}", "종료 보고로 이어 씀", failure["turn"], summary=summary)
             return failure["id"]
         return self._new_task(
             db, now, actor, f"추적 종료 보고: {w['title']}"[:200], f"W-{w['id']} ‘{w['condition']}’ 추적의 결과 보고",
-            "추적 결과(변경 없음 포함)와 미확인 구간을 남김", w["requester"], r["owner"], problem or bool(w["review"]),
+            "추적 결과(변경 없음 포함)와 미확인 구간을 남김", w["requester"], r["owner"], review,
             next_action="결과를 정리해 done", summary=summary, run=r["id"], cause="end",
         )
 
@@ -896,13 +912,31 @@ class Store:
 
     # succession
 
-    def _succession_snapshot(self, db, retired):
-        tasks = db.execute(
-            "SELECT * FROM tasks WHERE state='open' AND ? IN (requester,worker,holder) ORDER BY id",
-            (retired,),
-        ).fetchall()
+    def _succession_snapshot(self, db, retired, now):
+        tasks = []
         memos = db.execute("SELECT * FROM memos WHERE owner=? ORDER BY id", (retired,)).fetchall()
-        watches = db.execute("SELECT * FROM watches WHERE requester=? ORDER BY id", (retired,)).fetchall()
+        watches = []
+        pending = set()
+        for w in db.execute(
+            "SELECT w.id,w.title,w.review,w.requester,r.id AS run_id,r.owner,r.gaps,r.last_error,r.last_ok,r.started_at,r.until,r.allowed_gap"
+            " FROM watches w LEFT JOIN runs r ON r.watch=w.id AND r.ended_at IS NULL"
+            " WHERE w.requester=?1 OR r.id IN (SELECT run FROM tasks WHERE state='open' AND worker=?1 AND cause LIKE 'failure:%')"
+            " ORDER BY w.id", (retired,),
+        ):
+            needs_review = False
+            if w["run_id"] is not None:
+                _, needs_review = self._report_status(w, min(now, w["until"]), w["review"], ending=now >= w["until"])
+                if needs_review:
+                    pending.add(w["run_id"])
+            if w["requester"] == retired:
+                watches.append(dict(w, needs_review=needs_review))
+        # An open repair becomes the report on the same task ID. If the two roles
+        # already coincide, the user must explicitly see that only review will move.
+        for t in db.execute("SELECT * FROM tasks WHERE state='open' AND ? IN (requester,worker,holder) ORDER BY id", (retired,)):
+            checked = bool(t["review"] or t["role"] == "reviewer"
+                           or (t["run"] in pending and t["cause"].startswith("failure:")))
+            requester_only = bool(t["run"] and checked and t["requester"] == t["worker"])
+            tasks.append(dict(t, checked=checked, requester_only=requester_only))
         running = db.execute(
             "SELECT r.id AS run_id, r.watch, w.title FROM runs r JOIN watches w ON w.id=r.watch"
             " WHERE r.owner=? AND r.ended_at IS NULL ORDER BY r.watch",
@@ -910,12 +944,13 @@ class Store:
         ).fetchall()
         connected = retired in self.members()
         payload = {
-            "v": 1,
+            "v": 2,
             "retired": retired,
             "connected": connected,
-            "tasks": [[t["id"], t["title"], t["requester"], t["worker"], t["holder"], t["role"], t["turn"], t["acked_at"] is not None] for t in tasks],
+            "tasks": [[t["id"], t["title"], t["requester"], t["worker"], t["holder"], t["role"], t["turn"],
+                       t["acked_at"] is not None, t["checked"], t["requester_only"]] for t in tasks],
             "memos": [[m["id"], m["title"], m["owner"], m["version"]] for m in memos],
-            "watches": [[w["id"], w["title"], w["requester"]] for w in watches],
+            "watches": [[w["id"], w["title"], w["run_id"], w["owner"], w["needs_review"]] for w in watches],
             "running": [[r["watch"], r["run_id"], r["title"]] for r in running],
         }
         basis = hashlib.sha256(
@@ -949,7 +984,7 @@ class Store:
             raise Refused("사용자의 일은 넘길 수 없습니다.")
 
         def work(db, now):
-            tasks, memos, watches, running, connected, basis = self._succession_snapshot(db, retired)
+            tasks, memos, watches, running, connected, basis = self._succession_snapshot(db, retired, now)
             candidates = sorted(name for name in self.members() if name not in (retired, USER))
             return {
                 "retired": retired,
@@ -960,11 +995,12 @@ class Store:
                     {
                         "id": f"T-{t['id']}", "title": t["title"], "turn": t["turn"],
                         "requester": t["requester"], "worker": t["worker"], "holder": t["holder"], "role": t["role"],
+                        "requester_only": t["requester_only"],
                     }
                     for t in tasks
                 ],
                 "memos": [{"id": f"M-{m['id']}", "title": m["title"], "version": m["version"]} for m in memos],
-                "watches": [{"id": f"W-{w['id']}", "title": w["title"]} for w in watches],
+                "watches": [{"id": f"W-{w['id']}", "title": w["title"], "needs_review": w["needs_review"]} for w in watches],
                 "still_run_by_retired": [{"id": f"W-{r['watch']}", "title": r["title"]} for r in running],
                 "counts": {
                     "tasks": len(tasks),
@@ -979,23 +1015,25 @@ class Store:
 
     def _has_worked(self, db, t, who):
         """Has this assistant been the one doing the task, now or ever? Read from its history: successions move the names on the task."""
+        if t["worker"] == who or (t["run"] and db.execute(
+                "SELECT 1 FROM runs WHERE id=? AND owner=?", (t["run"], who)).fetchone()):
+            return True
         worker = None
         for e in db.execute("SELECT action,data FROM events WHERE ref=? ORDER BY id", (f"T-{t['id']}",)):
             d = json.loads(e["data"])
-            if e["action"] in ("요청", "다시 맡김") or e["action"] == "승계" and d.get("from") == worker:
+            if e["action"] in ("요청", "다시 맡김") or (e["action"] == "승계" and not d.get("requester_only") and d.get("from") == worker):
                 worker = d.get("to")
                 if worker == who:
                     return True
-        return t["worker"] == who
+        return False
 
-    def _self_checked(self, db, tasks, retired, successor):
-        """What a succession would leave the successor checking after doing it itself. It may take over work (as `reassign` to the asker
-        already does), but it does not get the asker's place on work it has done while a check or a decision hangs on it."""
+    def _self_checked(self, db, tasks, watches, retired, successor):
+        """Only watch reports require separation in both directions. Ordinary work
+        still permits the asker to take over from the worker."""
         out = [f"T-{t['id']}" for t in tasks
-               if (t["review"] or t["role"] == "reviewer") and t["requester"] == retired and self._has_worked(db, t, successor)]
-        return out + [f"W-{w['id']}" for w in db.execute(
-            "SELECT w.id FROM watches w JOIN runs r ON r.watch=w.id AND r.ended_at IS NULL"
-            " WHERE w.review AND w.requester=? AND r.owner=? ORDER BY w.id", (retired, successor))]
+               if t["checked"] and ((t["requester"] == retired and self._has_worked(db, t, successor))
+                                    or (t["run"] and t["worker"] == retired and t["requester"] == successor))]
+        return out + [f"W-{w['id']}" for w in watches if w["needs_review"] and w["owner"] == successor]
 
     def succeed(self, me, retired, successor, user_quote=None, *, basis=None, once=None, source=None):
         if me != USER or source != SUCCESSION_SOURCE:
@@ -1032,15 +1070,15 @@ class Store:
                     "basis": basis,
                 }
             self._member(successor)
-            tasks, memos, watches, running, _, current_basis = self._succession_snapshot(db, retired)
+            tasks, memos, watches, running, _, current_basis = self._succession_snapshot(db, retired, now)
+            own = self._self_checked(db, tasks, watches, retired, successor)
+            if own:
+                raise Refused(f"{', '.join(own)}에서 {successor}이(가) 스스로 검수하게 되어 아무것도 넘기지 않았습니다. "
+                              "다른 비서를 받는 비서로 골라 주세요. 고를 비서가 없으면 새 비서를 먼저 연결해 주세요.")
             if current_basis != basis:
                 raise Refused("그 사이 옮길 목록이 바뀌었습니다. 목록을 다시 확인한 뒤 시도해 주세요.")
             if not (tasks or memos or watches):
                 raise Refused("옮길 열린 작업, 메모, 추적 요청이 없습니다.")
-            own = self._self_checked(db, tasks, retired, successor)
-            if own:
-                raise Refused(f"{successor}이(가) 자기가 맡았던 일을 스스로 검수하게 되는 항목이 있어 아무것도 넘기지 않았습니다: {', '.join(own)}. "
-                              "다른 비서를 받는 비서로 골라 주세요. 고를 비서가 없으면 새 비서를 먼저 연결해 주세요.")
             still_running = [f"W-{r['watch']}" for r in running]
             moved = []
             for t in tasks:
@@ -1048,13 +1086,14 @@ class Store:
                 db.execute(
                     "UPDATE tasks SET requester=CASE requester WHEN ? THEN ? ELSE requester END,"
                     "worker=CASE worker WHEN ? THEN ? ELSE worker END WHERE id=?",
-                    (retired, successor, retired, successor, t["id"]),
+                    (retired, successor, retired, t["worker"] if t["requester_only"] else successor, t["id"]),
                 )
-                if t["holder"] == retired:
+                if t["holder"] == retired and (not t["requester_only"] or t["role"] == "reviewer"):
                     self._give(db, now, t, successor, t["role"], t["next_action"])
                 self._log(
                     db, now, USER, ref, "승계", t["turn"],
                     **{"from": retired}, to=successor, source=SUCCESSION_SOURCE,
+                    requester_only=t["requester_only"] or None,
                     once=once, basis=basis, still_run_by_retired=still_running,
                 )
                 moved.append(ref)

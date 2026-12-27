@@ -381,6 +381,176 @@ class SuccessionKeepsDoerAndCheckerApart(unittest.TestCase):
         self.assertEqual((task["requester"], task["holder"], task["role"]), (USER, USER, "reviewer"))
 
 
+class WatchReview(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = NOW
+        self.s = Store(Path(folder.name) / "synthetic.db", lambda: {"elm", "lark", "spruce", "ash"}, lambda: self.now)
+        self.c = Chats(self.s)
+        self.c.state()
+        self.w = self.s.start_watch("lark", "합성 추적", "예시", "변경", 60, _at(10), requester="elm")["watch"]["id"]
+        self.s.report_check("lark", self.w, True)
+
+    def move(self, old, new, once=ONE, basis=None):
+        return self.s.succeed(USER, old, new, basis=basis or self.s.succession_preview(old)["basis"], once=once, source="web_ui")
+
+    def test_failure_after_preview_invalidates_it_and_blocks_a_fresh_self_transfer(self):
+        basis = self.s.succession_preview("elm")["basis"]
+        self.s.report_check("lark", self.w, False, "실패")
+        before = _dump(self.s)
+        with self.assertRaisesRegex(Refused, "목록"):
+            self.move("elm", "spruce", basis=basis)
+        with self.assertRaisesRegex(Refused, self.w):
+            self.move("elm", "lark")
+        self.assertEqual(before, _dump(self.s))
+        self.s.report_check("lark", self.w, True)
+        self.move("elm", "lark")
+        t = self.s.end_watch("lark", self.w, "정상 종료")["end_report"]
+        self.assertFalse(t["review"])
+        self.assertEqual(self.c.done("lark", t["id"], t["turn"], "completed", "정상")["task"]["state"], "closed")
+
+    def test_unseen_interval_guards_run_owner_and_reassigned_repair_worker(self):
+        self.now += 3 * 3600
+        out = self.s.report_check("lark", self.w, True)["watch"]
+        self.assertTrue(out["run"]["unseen"])
+        task, = out["open_tasks"]
+        self.s.reassign("lark", task, "spruce", "합성", "복구")
+        with self.assertRaisesRegex(Refused, self.w):
+            self.move("elm", "lark")
+        with self.assertRaisesRegex(Refused, task):
+            self.move("elm", "spruce")
+        with self.assertRaisesRegex(Refused, task):
+            self.move("spruce", "elm")
+        self.move("elm", "ash")
+        t = self.s.end_watch("lark", self.w, "종료")["end_report"]
+        self.assertEqual(t["id"], task)
+        with self.assertRaisesRegex(Refused, task):
+            self.move("ash", "lark", TWO)
+        x = self.c.done("spruce", task, t["turn"], "completed", "결과")["task"]
+        self.assertEqual((x["holder"], x["role"]), ("ash", "reviewer"))
+
+    def test_failure_racing_handover_never_allows_an_unchecked_report(self):
+        preview = self.s.succession_preview("elm")
+        gate = threading.Barrier(2)
+
+        def transfer():
+            gate.wait()
+            try:
+                self.move("elm", "lark", basis=preview["basis"])
+                return True
+            except Refused as err:
+                self.assertIn(self.w, str(err))
+                return False
+
+        with ThreadPoolExecutor(1) as pool:
+            moved = pool.submit(transfer)
+            gate.wait()
+            self.s.report_check("lark", self.w, False, "실패")
+        t = self.s.end_watch("lark", self.w, "종료")["end_report"]
+        self.assertEqual(t["requester"], "lark" if moved.result() else "elm")
+        self.assertTrue(t["review"])
+        if moved.result():
+            with self.assertRaises(Refused):
+                self.c.done("lark", t["id"], t["turn"], "completed", "결과")
+        else:
+            self.c.done("lark", t["id"], t["turn"], "completed", "결과")
+            self.assertEqual(self.s.get(t["id"])["role"], "reviewer")
+        self.assertEqual(self.s.get(t["id"])["state"], "open")
+
+    def test_repair_done_racing_run_end_cannot_close_the_report(self):
+        self.move("elm", "lark")
+        self.now += 3 * 3600
+        self.s.settle()
+        repair, = self.s.get(self.w)["open_tasks"]
+        gate = threading.Barrier(2)
+
+        def finish_repair():
+            gate.wait()
+            try:
+                self.s.done("lark", repair, 1, "completed", "복구")
+                return True
+            except Refused:
+                return False
+
+        with ThreadPoolExecutor(1) as pool:
+            completed = pool.submit(finish_repair)
+            gate.wait()
+            report = self.s.end_watch("lark", self.w, "종료")["end_report"]
+        self.assertEqual(report["id"] != repair, completed.result())
+        self.assertTrue(report["review"])
+        self.assertEqual(self.s.get(self.w)["open_tasks"], [report["id"]])
+        with self.assertRaisesRegex(Refused, report["id"]):
+            self.c.done("lark", report["id"], report["turn"], "completed", "보고")
+
+    def test_reassign_does_not_turn_the_runner_into_an_independent_reviewer(self):
+        self.move("elm", "lark")
+        self.s.report_check("lark", self.w, False, "실패")
+        task = self.s.end_watch("lark", self.w, "종료")["end_report"]["id"]
+        t = self.s.reassign("lark", task, "spruce", "합성", "조치")
+        with self.assertRaisesRegex(Refused, task):
+            self.c.done("spruce", task, t["turn"], "completed", "보고")
+        with self.assertRaises(Refused):
+            self.s.reassign("spruce", task, "lark", "합성", "조치")
+        self.move("lark", "ash", TWO)
+        x = self.c.done("spruce", task, t["turn"], "completed", "보고")["task"]
+        self.assertEqual((x["holder"], x["role"]), ("ash", "reviewer"))
+
+    def test_expiry_promotes_the_same_repair_and_requires_a_user_selected_reviewer(self):
+        original = self.move("elm", "lark")
+        self.now += 3 * 3600
+        task, = self.s.report_check("lark", self.w, True)["watch"]["open_tasks"]
+        old = self.s.get(task)
+        stale = self.s.succession_preview("lark")["basis"]
+        self.now += 8 * 3600
+        self.s.settle()
+        t = self.s.get(task)
+        self.assertTrue(t["review"])
+        self.assertGreater(t["turn"], old["turn"])
+        before = _dump(self.s)
+        self.assertEqual(self.move("elm", "lark", basis=original["basis"]), original)
+        with self.assertRaises(Refused):
+            self.move("lark", "spruce", TWO, stale)
+        for outcome in ("completed", "not_completed"):
+            with self.assertRaisesRegex(Refused, task):
+                self.c.done("lark", task, t["turn"], outcome, "보고")
+        self.assertEqual(before, _dump(self.s))
+        self.move("lark", "spruce", TWO)
+        result = self.c.done("lark", task, t["turn"], "completed", "보고")["task"]
+        self.assertEqual((result["holder"], result["role"]), ("spruce", "reviewer"))
+        self.assertTrue(self.s.get(task)["history"][-2]["requester_only"])
+        self.move("spruce", "ash", "3" * 32)
+        self.move("ash", "spruce", "4" * 32)  # checking alone was never doing
+        self.assertEqual(self.c.done("spruce", task, self.s.get(task)["turn"], "accepted", "확인")["task"]["result"], "accepted")
+
+    def test_new_run_does_not_replace_the_old_runner_in_the_review_check(self):
+        self.s.report_check("lark", self.w, False, "실패")
+        self.s.start_watch("spruce", "합성 추적", "예시", "변경", 60, _at(12), take_over_reason="이어받음")
+        w = self.s.get(self.w)
+        self.assertEqual(w["run"]["owner"], "spruce")
+        prior, = w["open_tasks"]
+        t = self.s.reassign("lark", prior, "ash", "합성", "보고")
+        with self.assertRaisesRegex(Refused, prior):
+            self.move("elm", "lark")
+        self.move("elm", "spruce")
+        check = self.c.done("ash", prior, t["turn"], "completed", "이전 실행 보고")["task"]
+        self.assertEqual((check["role"], check["holder"]), ("reviewer", "spruce"))
+
+    def test_old_repair_judgment_cannot_accept_a_new_report(self):
+        self.now += 3 * 3600
+        self.s.settle()
+        task, = self.s.get(self.w)["open_tasks"]
+        prior = self.c.done("lark", task, 1, "not_completed", "복구 실패")["task"]
+        self.assertEqual(prior["role"], "reviewer")
+        self.now += 8 * 3600
+        self.s.settle()
+        t = self.s.get(task)
+        self.assertEqual((t["holder"], t["role"]), ("lark", "worker"))
+        with self.assertRaises(Refused):
+            self.c.done("elm", task, prior["turn"], "accepted", "이전 판단")
+        self.assertTrue(any(r["id"] == int(task[2:]) for r in Hooks(self.s, "https://galpi.example")._news("lark")))
+
+
 class SuccessionBoundariesAndCompat(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -600,6 +770,42 @@ class SuccessionLiveMCPAndWeb(unittest.TestCase):
                 db.execute("SELECT COUNT(*) FROM contacts").fetchone()[0],
             )
 
+    def test_watch_failure_after_legitimate_succession_needs_explicit_review(self):
+        client = self.browser()
+
+        def call(name, **args):
+            res = self.call_mcp("lark", name, **args)
+            self.assertFalse(res.isError, res.content)
+            return res.structuredContent or json.loads(res.content[0].text)
+
+        def move(old, new, once):
+            preview = client.get("/api/succession/" + old).json()
+            body = dict(retired=old, successor=new, basis=preview["basis"], once=once)
+            result = client.post("/api/succession", headers={"Origin": self.url}, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(client.post("/api/succession", headers={"Origin": self.url}, json=body).json(), result.json())
+            return preview
+
+        w = call("start_watch", title="합성", target="예시", condition="변경", every_minutes=60,
+                 until=datetime.fromtimestamp(time.time() + 3600, timezone.utc).isoformat(), requester="elm")["watch"]["id"]
+        call("report_check", watch=w, ok=True)
+        move("elm", "lark", "5" * 32)
+        call("report_check", watch=w, ok=False, note="실패")
+        t = call("end_watch", watch=w, reason="종료")["end_report"]
+        self.assertTrue(t["review"])
+        args = dict(task=t["id"], turn=t["turn"], outcome="completed", summary="합성 결과")
+        denied = self.call_mcp("lark", "done", **args)
+        self.assertTrue(denied.isError)
+        self.assertIn(t["id"], denied.content[0].text)
+        preview = move("lark", "spruce", "6" * 32)
+        self.assertTrue(next(x for x in preview["tasks"] if x["id"] == t["id"])["requester_only"])
+        sent = call("done", **args)["task"]
+        self.assertEqual((sent["worker"], sent["holder"], sent["role"]), ("lark", "spruce", "reviewer"))
+        decision = dict(task=t["id"], turn=sent["turn"], outcome="accepted", summary="확인")
+        self.assertTrue(self.call_mcp("lark", "done", **decision).isError)
+        self.assertFalse(self.call_mcp("spruce", "done", **decision).isError)
+        self.assertEqual(call("get_record", ref=t["id"])["result"], "accepted")
+
     def test_mcp_succeed_refuses_any_quote_and_any_caller_with_zero_state_and_event_change(self):
         client = self.browser()
         chats = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
@@ -766,6 +972,55 @@ class SuccessionUI(Page):
             page.goto(self.url + f"#task/{t}")
             page.locator(".history", has_text="내가 lark의 일을 elm에게 넘겼어요").wait_for()
             self.assertEqual(errors, [])
+        finally:
+            ctx.close()
+
+    def test_mobile_refusal_is_readable_in_the_modal_and_another_choice_works(self):
+        self.c.state()
+        t = self.s.create_task("elm", "검수 분리", "목적", "완료", "lark", review=True)["task"]["id"]
+        ctx, page, errors = self.open_chats(390)
+        try:
+            page.set_viewport_size({"width": 390, "height": 720})
+            page.locator('.who-more[aria-label="elm 더보기"]:visible').tap()
+            page.locator('#dialog button[data-succeed="elm"]').tap()
+            page.locator('#dialog button[type="submit"]').tap()
+            notice = page.locator('#dialog [role="alert"]')
+            notice.wait_for(timeout=3000)
+            self.assertIn("스스로 검수", notice.inner_text())
+            self.assertIn(t, notice.inner_text())
+            self.assertTrue(notice.evaluate("""el => {
+                const r = el.getBoundingClientRect();
+                return r.top >= 0 && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1
+                  && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }"""))
+            self.assertEqual(self.s.get(t)["requester"], "elm")
+            page.locator('#dialog label', has_text="spruce").tap()
+            page.locator('#dialog button[type="submit"]').tap()
+            page.locator('#dialog').wait_for(state="hidden")
+            self.assertEqual(self.s.get(t)["requester"], "spruce")
+            self.assertFalse(errors)
+        finally:
+            ctx.close()
+
+    def test_review_only_transfer_is_shown_before_confirmation(self):
+        self.c.state()
+        end = datetime.fromtimestamp(time.time() + 3600, timezone.utc)
+        w = self.s.start_watch("lark", "합성", "예시", "변경", 60, end)["watch"]["id"]
+        t = self.s.end_watch("lark", w, "조회 전 종료")["end_report"]
+        self.assertTrue(t["review"])
+        ctx, page, errors = self.open_chats(390)
+        try:
+            page.locator('.who-more[aria-label="lark 더보기"]:visible').tap()
+            page.locator('#dialog button[data-succeed="lark"]').tap()
+            item = page.locator("#dialog li", has_text=t["id"])
+            self.assertIn("검수만 넘겨요. 담당은 lark 그대로", item.inner_text())
+            page.locator('#dialog button[type="submit"]').tap()
+            page.locator('#dialog').wait_for(state="hidden")
+            after = self.s.get(t["id"])
+            self.assertEqual((after["worker"], after["requester"], after["holder"]), ("lark", "elm", "lark"))
+            page.goto(self.url + f"#task/{t['id']}")
+            page.locator(".history", has_text="검수만 elm에게 넘겼어요").wait_for()
+            self.assertFalse(errors)
         finally:
             ctx.close()
 

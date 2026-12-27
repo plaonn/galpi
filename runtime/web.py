@@ -184,7 +184,7 @@ LABEL = {
     "about": "주제", "check": "확인할 것", "accept_if": "수락 기준", "repeat_reason": "다시 알린 이유", "contact": "질문·알림", "title": "제목", "body": "본문", "tags": "태그", "version": "버전",
 }
 SOURCE = {"web_ui": "사용자 화면"}
-HIDDEN_DETAIL = {"once", "basis", "still_run_by_retired"}
+HIDDEN_DETAIL = {"once", "basis", "still_run_by_retired", "requester_only"}
 
 
 def rich(text):
@@ -367,6 +367,8 @@ def walk(r):
             label = {"completed": "결과", "not_completed": "끝내지 못함", "accepted": "검수 완료", "returned": "고쳐 달라고 함", "cancelled": "취소"}[e["outcome"]]
         elif kind == "승계":
             actor = e["from"]
+            if e.get("requester_only"):
+                label = "검수만 승계"
         out.append((e, label, actor, e["to"] if kind in ("다시 맡김", "승계") and e["to"] != actor else None))
     return out
 
@@ -379,7 +381,8 @@ def flow(r):
             got = i
         elif e["action"] == "끝냄":
             taken[i], got = got, None
-        elif e["action"] == "다시 맡김" or e["action"] == "승계" and got is not None and e["from"] == moves[got][2]:
+        elif e["action"] in ("다시 맡김", "종료 보고로 이어 씀") or (
+                e["action"] == "승계" and not e.get("requester_only") and got is not None and e["from"] == moves[got][2]):
             got = None  # that turn never finished, so its receipt stays an entry of its own
     if r["state"] == "open":
         taken[len(moves)] = got
