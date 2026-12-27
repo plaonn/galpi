@@ -106,25 +106,50 @@ class HistoryIntegration(Permissions):
             keys = _found(db, int(self.h[2:]))
             db.set_trace_callback(statements.append)
             _items(db, int(self.h[2:]), keys, 'elm', 0)
-        queries = [s for s in statements if 'SELECT task,at,text FROM messages WHERE chat=' in s]
+        queries = [s for s in statements if 'SELECT at,text FROM messages WHERE chat=' in s]
         self.assertEqual(len(queries), 1)
 
-    def test_same_second_other_task_or_text_does_not_hide_choice(self):
+    def test_only_the_users_unread_notice_of_that_second_hides_a_choice(self):
         t = self.work()
         d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
         self.c.decide(d, '직접 입력')
         self.c.read(self.h, me='elm')
         other = self.work('다른 일')
+        notice = '‘합성 선택’은(는) 이렇게 정했어: 직접 입력'
         with closing(self.s._connect()) as db:
             decided = db.execute('SELECT decided_at FROM decisions WHERE id=?', (int(d[2:]),)).fetchone()[0]
-            db.executemany('INSERT INTO messages(chat,sender,text,at,task) VALUES(?,?,?,?,?)', [
-                (int(self.h[2:]), 'user', '‘합성 선택’은(는) 이렇게 정했어: 직접 입력', decided, int(other[2:])),
-                (int(self.h[2:]), 'user', '같은 시각의 다른 사용자 말', decided, int(t[2:])),
-            ])
-            db.commit()
+
+        def said(sender, text, at, task):
+            with closing(self.s._connect()) as db:
+                db.execute('INSERT INTO messages(chat,sender,text,at,task) VALUES(?,?,?,?,?)', (int(self.h[2:]), sender, text, at, int(task[2:])))
+
+        def seen():
+            item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+            return item['value'], item.get('unread', False)
+
+        said('user', '같은 시각의 다른 사용자 말', decided, t)
+        said('elm', notice, decided, t)  # the same words, not said for the user
+        said('user', notice, decided + 1, t)  # the same words, of another second
+        self.assertEqual(seen(), ('직접 입력', False))
+        said('user', notice, decided, other)  # which task it is of does not tell: it can change under a notice
+        self.assertEqual(seen(), ('', True))
+        self.c.read(self.h, me='elm')
+        self.assertEqual(seen(), ('직접 입력', False))
+
+    def test_a_notice_made_into_work_before_it_was_received_still_hides_the_choice(self):
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
+        self.c.decide(d, '직접 입력')
+        notice = self.c.show(self.h)['messages'][-1]
+        self.assertEqual(notice['text'], '‘합성 선택’은(는) 이렇게 정했어: 직접 입력')
+        made = self.c.give_message(notice['id'])['task']  # ‘작업으로 맡기기’ on the screen
+        self.assertNotEqual(made, t)
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
-        self.assertEqual(item['value'], '직접 입력')
-        self.assertNotIn('unread', item)
+        self.assertEqual((item['value'], item.get('unread', False)), ('', True))
+        self.c.say(self.h, '이어지는 합성 말', cards=[])
+        self.c.read(self.h, me='elm')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual((item['value'], item.get('unread', False)), ('직접 입력', False))
 
     def test_requester_only_succession_does_not_hide_talk(self):
         t = self.work()

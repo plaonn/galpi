@@ -1,7 +1,8 @@
 """Synthetic checks for conversation history discovery."""
 
-from contextlib import closing
+from contextlib import closing, suppress
 import json
+import sqlite3
 import threading
 from unittest import mock
 
@@ -499,16 +500,35 @@ class Above(Seen):
 
 
 class Load(Seen):
-    def statements(self, call):
-        said, connect = [], self.s._connect
+    def watched(self, call, watch, stop):
+        """`call`, with `watch` on every connection it borrows to look: a lookup reads on the one the store keeps, not on one opened for it."""
+        borrow, lent = self.s.reader.borrow, []
 
-        def traced():
-            db = connect()
-            db.set_trace_callback(said.append)
+        def borrowed():
+            db = borrow()
+            watch(db)
+            lent.append(db)
             return db
-        with mock.patch.object(self.s, '_connect', traced):
-            call()
+        with mock.patch.object(self.s.reader, 'borrow', borrowed):
+            try:
+                call()
+            finally:
+                for db in lent:
+                    with suppress(sqlite3.ProgrammingError):  # one opened for that call alone is closed by now
+                        stop(db)
+
+    def statements(self, call):
+        said = []
+        self.watched(call, lambda db: db.set_trace_callback(said.append), lambda db: db.set_trace_callback(None))
+        self.assertGreater(len(said), 0, 'nothing was watched')
         return len(said)
+
+    def vm_steps(self, call):
+        count = [0]
+        self.watched(call, lambda db: db.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 10),
+                     lambda db: db.set_progress_handler(None, 0))
+        self.assertGreater(count[0], 0, 'nothing was watched')
+        return count[0]
 
     def grow(self, decisions, tasks):
         """Much that belongs to other conversations."""
@@ -544,7 +564,7 @@ class Load(Seen):
         self.assertLess(small['line'], 9)
 
     def peek(self, work):
-        with closing(self.s._connect()) as db:
+        with closing(self.s.reader.borrow()) as db:
             return work(db)
 
     def test_the_messages_around_one_are_found_without_reading_the_conversation(self):
@@ -552,30 +572,13 @@ class Load(Seen):
         self.filler(chat, 10)
 
         def steps():
-            count, connect = [0], self.s._connect
-
-            def watched():
-                db = connect()
-                db.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 10)
-                return db
-            with mock.patch.object(self.s, '_connect', watched):
-                found = self.look(chat, 'elm', message=5)
+            found = {}
+            count = self.vm_steps(lambda: found.update(self.look(chat, 'elm', message=5)))
             self.assertEqual(len(found['neighbors']), 3)
-            return count[0]
+            return count
         small = steps()
         self.filler(chat, 5000, '합성 긴 말 ' * 200)
         self.assertLess(steps(), small * 3 + 20)
-
-    def vm_steps(self, call):
-        count, connect = [0], self.s._connect
-
-        def watched():
-            db = connect()
-            db.set_progress_handler(lambda: count.__setitem__(0, count[0] + 1), 10)
-            return db
-        with mock.patch.object(self.s, '_connect', watched):
-            call()
-        return count[0]
 
     def test_no_part_of_a_lookup_grows_with_the_length_of_the_conversation(self):
         from look_back import counts, summary
@@ -670,6 +673,7 @@ class Load(Seen):
             return db
         with mock.patch.object(self.s, '_connect', traced):
             waiting = self.c.read(chat, me='elm')['waiting']
+        self.assertGreater(len(asked), 0, 'nothing was watched')  # a read that writes opens a connection of its own
         self.assertEqual((waiting[-1]['chain']['total'], waiting[-1]['chain']['at_least']), (200, True))
         self.assertEqual((waiting[200]['chain']['total'], 'at_least' in waiting[200]['chain']), (200, False))
         self.assertLessEqual(len(asked), 260)

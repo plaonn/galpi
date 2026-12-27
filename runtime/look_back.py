@@ -263,7 +263,7 @@ def _decisions(db, ids):
         if item['permission_question']:
             item['effect'] = effects.get(f"D-{d['id']}")
         if d['choice'] not in json.loads(d['options']):
-            item['_choice_key'] = (d['task'], d['decided_at'], DECIDED.format(d['title'], d['choice']))
+            item['_notice'] = (d['decided_at'], DECIDED.format(d['title'], d['choice']))  # not the task: the user can make one of the notice
         out[d["id"]] = item, data.get("messages_through")
     return out
 
@@ -330,12 +330,9 @@ def _items(db, chat, keys, me, upto):
     for _, letter, ident in keys:
         of[letter].append(ident)
     decisions = _decisions(db, of["D"]) if of["D"] else {}
-    choices = {item['_choice_key'] for item, _ in decisions.values() if '_choice_key' in item}
-    unread_choices = set()
-    if me is not None and choices:
-        unread_choices = {(r['task'], r['at'], r['text']) for r in db.execute(
-            "SELECT task,at,text FROM messages WHERE chat=? AND id>? AND sender=? AND task IN (SELECT value FROM json_each(?))",
-            (chat, upto, USER, _list({key[0] for key in choices})))}
+    unread = set()  # what was said for the user past the read mark, read once for all the choices that are no option of their card
+    if me is not None and any('_notice' in item for item, _ in decisions.values()):
+        unread = {(r['at'], r['text']) for r in db.execute("SELECT at,text FROM messages WHERE chat=? AND id>? AND sender=?", (chat, upto, USER))}
     answers = _answers(db, chat, of["C"]) if of["C"] else {}
     tasks = _tasks(db, chat, of["T"]) if of["T"] else {}
     after = _later_words(db, chat) if keys else None
@@ -346,7 +343,7 @@ def _items(db, chat, keys, me, upto):
         asked = written = None
         if letter == "D":
             item, boundary = decisions[ident]
-            if '_choice_key' in item and item.pop('_choice_key') in unread_choices:
+            if item.pop('_notice', None) in unread:
                 item |= {'value': '', 'cut': False, 'unread': True}
         elif letter == "C":
             item, boundary, asked = answers[ident]
