@@ -15,9 +15,9 @@ from server import StepChange, build
 from store import Refused, Store
 
 NOW = 1_800_000_000
-READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_steps", "list_attachments", "read_attachment"}
-DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
-ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
+READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_steps", "list_attachments", "read_attachment", "succeed"}
+DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
+ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
 AGAIN = {"new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
 
 
@@ -43,7 +43,7 @@ class World:
         self.call("report_check", watch="W-1", ok=True)
         self.asked = self.call("contact_user", kind="question", about="색 고르기", text="무슨 색?")["contact"]
         self.side, self.other = (self.call("open_chat", title=t)["id"] for t in ("곁", "딴 곳"))
-        self.call("propose_decision", task=self.mine, title="색", options=["가", "나"], reason="r")
+        self.call("propose_decision", task=self.mine, title="색", options=["가", "나"], reason="r", kind="choice")
         self.placed = self.chats.give("elm", "자리를 옮길 일")["task"]
         self.placed_msg = self.chats.show("H-1")["messages"][-1]["id"]
         self.shown = self.chats.give("elm", "보여 준 일")["task"]
@@ -66,7 +66,7 @@ class World:
         run = self.mcp._tool_manager.get_tool(name).fn
         if "ctx" in inspect.signature(run).parameters:
             args["ctx"] = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(scope={"assistant": me, "registration": f"the registration of {me}"})))
-        return run(**args)
+        return asyncio.run(run(**args))  # a registered tool is awaited: it runs on a thread
 
     def file(self):
         with closing(self.store._connect()) as db:
@@ -122,7 +122,11 @@ class Hints(unittest.TestCase):
             before = w.file()
             for name in READ:
                 for args in w.examples()[name]:
-                    w.call(name, **args)
+                    if name == "succeed":
+                        with self.assertRaisesRegex(Refused, "비서 메뉴"):
+                            w.call(name, **args)
+                    else:
+                        w.call(name, **args)
                     self.assertEqual(w.file(), before, (name, args, later))
         w.store.settle()
         self.assertNotEqual(w.file(), before)  # there was something to settle, and reading left it alone

@@ -3,6 +3,7 @@
 N1 to N13 in the names are the scenarios agreed for this; what has no number guards something beside them."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
@@ -216,6 +217,116 @@ class Waiting(CardCase):
         counts = [int(v.split(".")[1]) for v in seen[0]]
         self.assertEqual(counts, sorted(counts))
         print(f"\n  200 writes followed by 8 askers in {time.monotonic() - began:.2f} s, {sum(map(len, seen)) - 8} answers", file=sys.stderr)
+
+    def test_the_reads_of_many_screens_go_one_at_a_time_and_a_write_goes_beside_them(self):
+        ordered, on, most, inside, go = self.c._ordered_chats, [], [], threading.Event(), threading.Event()
+
+        def slow(db):
+            on.append(1)
+            most.append(len(on))
+            inside.set()
+            go.wait(10)
+            on.pop()
+            return ordered(db)
+
+        with mock.patch.object(self.c, "_ordered_chats", slow), ThreadPoolExecutor(8) as pool:
+            asked = [pool.submit(self.get, "/api/state") for _ in range(6)]
+            self.assertTrue(inside.wait(5))
+            began = time.monotonic()
+            said = self.post(f"/api/say/{self.h}", {"text": "그동안"})
+            took = time.monotonic() - began
+            go.set()
+            answers = [a.result() for a in asked]
+        self.assertEqual(said.status_code, 200)
+        self.assertLess(took, 2)
+        self.assertEqual([a.status_code for a in answers], [200] * 6)
+        self.assertEqual(max(most), 1)
+
+    def test_who_gets_no_turn_is_told_when_to_ask_again_and_the_next_is_served(self):
+        self.web.turns.patience = 0.05
+        ordered, inside, go = self.c._ordered_chats, threading.Event(), threading.Event()
+
+        def slow(db):
+            inside.set()
+            go.wait(10)
+            return ordered(db)
+
+        with mock.patch.object(self.c, "_ordered_chats", slow), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.get, "/api/state")
+            self.assertTrue(inside.wait(5))
+            late = self.get(f"/api/chats/{self.h}")
+            self.assertEqual((late.status_code, late.headers["retry-after"]), (503, "5"))
+            self.assertNotIn("x-mark", late.headers)
+            self.assertEqual(httpx.get(self.url + "/api/state").status_code, 401)  # whoever is not logged in is not even in the line
+            go.set()
+            self.assertEqual(first.result().status_code, 200)
+        self.assertEqual(self.get("/api/chats/H-999").status_code, 404)
+        self.assertEqual(self.get(f"/api/chats/{self.h}").status_code, 200)
+        self.assertEqual((self.web.turns.running, self.web.turns.line), (0, {}))
+
+    def test_a_session_that_ends_while_it_waits_is_told_nothing(self):
+        ordered, inside, go = self.c._ordered_chats, threading.Event(), threading.Event()
+
+        def slow(db):
+            inside.set()
+            go.wait(10)
+            return ordered(db)
+
+        with mock.patch.object(self.c, "_ordered_chats", slow), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.get, "/api/state")
+            self.assertTrue(inside.wait(5))
+            second = pool.submit(self.get, f"/api/chats/{self.h}")
+            eventually(self, 1, lambda: len(self.web.turns.line))
+            self.ahead = 400 * 86400
+            go.set()
+            self.assertEqual(first.result().status_code, 200)
+            self.assertEqual(second.result().status_code, 401)
+
+    def test_one_list_is_made_for_all_who_ask_while_it_is_still_so(self):
+        made, state = [], self.c.state
+        counted = mock.patch.object(self.c, "state", lambda: made.append(1) or state())
+        self.s.clock = lambda: self.now  # it stands still
+        with counted, ThreadPoolExecutor(8) as pool:
+            answers = list(pool.map(lambda _: self.get("/api/state"), range(8)))
+            self.assertEqual({a.status_code for a in answers}, {200})
+            self.assertEqual(len({a.headers["etag"] for a in answers} | {a.headers["x-mark"] for a in answers}), 2)
+            self.assertEqual(len(made), 1)
+
+            self.c.say(self.h, "새로 쓴 말")  # written: the very next one has it
+            after = self.get("/api/state")
+            self.assertEqual((len(made), after.headers["x-mark"]), (2, self.s.changes.version()))
+            self.assertNotEqual(after.headers["etag"], answers[0].headers["etag"])
+            self.assertEqual(next(c for c in after.json()["chats"] if c["id"] == self.h)["last"]["text"], "새로 쓴 말")
+            self.assertEqual(self.get("/api/state", **{"If-None-Match": after.headers["etag"]}).status_code, 304)
+            self.assertEqual(len(made), 2)
+
+            self.assertEqual(httpx.get(self.url + "/api/state").status_code, 401)  # let in first, whatever is kept
+            self.names = {*self.names, "fern"}
+            self.assertIn("fern", self.get("/api/state").json()["assistants"])
+            self.names = self.names - {"fern"}
+            self.assertNotIn("fern", self.get("/api/state").json()["assistants"])
+            made.clear()
+            self.assertEqual((self.get("/api/state").status_code, len(made)), (200, 0))
+            self.now += 60  # another minute, and later still what is late
+            self.assertNotEqual(self.get("/api/state").json()["now"], after.json()["now"])
+            self.assertEqual(len(made), 1)
+            self.ahead = 400 * 86400
+            self.assertEqual(self.get("/api/state").status_code, 401)
+
+    def test_a_list_read_while_something_was_written_is_not_kept(self):
+        self.s.clock = lambda: self.now
+        ordered = self.c._ordered_chats
+
+        def overtaken(db):
+            out = ordered(db)
+            with mock.patch.object(self.c, "_ordered_chats", ordered):
+                self.c.say(self.h, "읽는 사이에 쓴 말")
+            return out
+
+        with mock.patch.object(self.c, "_ordered_chats", overtaken):
+            old = self.get("/api/state")
+        self.assertNotEqual(old.headers["x-mark"], self.s.changes.version())
+        self.assertEqual(next(c for c in self.get("/api/state").json()["chats"] if c["id"] == self.h)["last"]["text"], "읽는 사이에 쓴 말")
 
     def test_n5_a_version_from_before_a_restart_is_answered_at_once(self):
         self.c.say(self.h, "안녕")
@@ -637,6 +748,109 @@ class Screen(test_ui.Page):
         self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=new] .badge').inner_text(), f"새 글 {min(unread, 99)}")
         texts = page.locator(".messages li.message .bubble").all_inner_texts()
         self.assertEqual([t for t in texts if t.startswith("갱신")], here)
+
+    # how often a slow server is asked. The page's clock is moved by hand; what it asks is counted where it leaves the page
+
+    def timed(self, *, hears=True):
+        self.branch = self.below("H-1", "딴 갈래")
+        self.c.say("H-1", "답을 기다리는 말")  # asked for every 3 s while nothing can be heard
+        context = self.browser.new_context(viewport={"width": 1440, "height": 850})
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(15000)
+        page.clock.install()
+        if not hears:
+            page.route("**/api/wait*", lambda r: r.fulfill(status=404))
+        page.goto(self.url + "#chat/H-1")
+        self.box(page).wait_for()
+        page.clock.run_for(1500)
+        self.until(True, lambda: page.evaluate("asking === 0"))
+        held, gone = [], []
+        page.on("requestfailed", lambda r: gone.append(r.url) if r.url.endswith("/api/state") else None)
+        page.route("**/api/state", held.append)
+        return page, held, gone
+
+    def asked(self, page, held, n):
+        self.until(n, lambda: (page.wait_for_timeout(20), len(held))[1])
+
+    def test_an_answer_on_its_way_is_not_asked_for_again_and_is_given_up_after_a_minute(self):
+        page, held, gone = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        for _ in range(11):
+            page.clock.run_for(5000)
+        page.wait_for_timeout(200)
+        self.assertEqual((len(held), gone), (1, []))  # three by now before this
+        page.clock.run_for(6000)
+        self.asked(page, held, 2)
+        self.until(1, lambda: (page.wait_for_timeout(20), len(gone))[1])  # the first is taken back: never two on their way
+        held[-1].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+
+    def test_after_a_slow_answer_the_screen_rests_three_times_as_long_but_not_from_the_user(self):
+        page, held, _ = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        page.clock.run_for(4000)
+        held[0].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        page.clock.run_for(10_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)  # it would be 3 s
+        page.evaluate("(id) => { location.hash = `#chat/${id}`; }", self.branch)  # what the user opens is asked for at once
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        page.clock.run_for(11_000)
+        self.asked(page, held, 3)
+
+    def test_a_server_that_asks_to_be_left_alone_is_and_what_is_shown_stays(self):
+        page, held, _ = self.timed(hears=False)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        held[0].fulfill(status=503, headers={"Retry-After": "30"}, json={"message": "밀려 있습니다."})
+        self.until(True, lambda: page.evaluate("document.body.classList.contains('offline')"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+        page.clock.run_for(28_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)
+        page.clock.run_for(3000)
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.until(False, lambda: page.evaluate("document.body.classList.contains('offline')"))
+
+    def test_when_one_half_of_an_answer_fails_the_other_is_not_left_running(self):
+        page, held, _ = self.timed(hears=False)
+        details, gone = [], []
+        page.on("requestfailed", lambda r: gone.append(r.url) if "/api/chats/" in r.url else None)
+        page.route("**/api/chats/*", details.append)
+        page.clock.run_for(4000)
+        self.asked(page, held, 1)
+        self.asked(page, details, 1)
+        held[0].fulfill(status=503, headers={"Retry-After": "5"}, json={"message": "밀려 있습니다."})
+        self.until(1, lambda: (page.wait_for_timeout(20), len(gone))[1])
+        self.until(0, lambda: page.evaluate("asking"))
+        self.assertEqual(self.shown(page, "답을 기다리는 말").count(), 1)
+        page.clock.run_for(6000)
+        self.asked(page, details, 2)
+
+    def test_news_waits_for_the_rest_and_is_not_lost(self):
+        page, held, _ = self.timed()
+        self.until(True, lambda: (page.clock.run_for(500), page.evaluate("hearing"))[1])
+        self.tell("느린 때 온 말")
+        self.until(1, lambda: (page.clock.run_for(500), len(held))[1])
+        page.clock.run_for(5000)
+        held[0].continue_()
+        self.until(0, lambda: page.evaluate("asking"))
+        self.tell("쉬는 동안 온 말")
+        page.clock.run_for(10_000)
+        page.wait_for_timeout(200)
+        self.assertEqual(len(held), 1)
+        page.clock.run_for(8000)
+        self.asked(page, held, 2)
+        held[1].continue_()
+        self.shown(page, "쉬는 동안 온 말").wait_for()
 
     def test_a_server_that_gives_no_mark_is_never_waited_on(self):
         context = self.browser.new_context()

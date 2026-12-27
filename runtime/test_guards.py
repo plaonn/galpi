@@ -160,7 +160,7 @@ class Arguments(unittest.TestCase):
         task = ok("create_task", dict(title="example", goal="goal", done_when="done", worker="elm",
                                       next_check="2099-01-01T09:00:00Z"))["task"]["id"]
         permission = dict(question, about="permission", asks="permission", ref=task)
-        choice = dict(task=task, title="x", options=["a", "b"], reason="why", kind="permission")
+        choice = dict(task=task, title="x", options=["a", "b"], reason="why", kind="permission", effects=["grant", "deny"])
         self.assertTrue(bell.is_set())
         bell.clear()
         step = dict(do="add", text="example")

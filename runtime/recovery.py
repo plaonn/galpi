@@ -23,7 +23,7 @@ import sqlite3
 import time
 
 
-HANDED = "('요청','끝냄','다시 맡김','승계')"
+HANDED = "('요청','끝냄','다시 맡김','승계','종료 보고로 이어 씀')"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recovery_state(
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS recovery_notice(
  decided_at INTEGER,
  link_status TEXT NOT NULL DEFAULT 'pending',
  link_at INTEGER,
+ gone TEXT NOT NULL DEFAULT '[]',
  tries INTEGER NOT NULL DEFAULT 0,
  due INTEGER
 );
@@ -104,6 +105,7 @@ def _ensure_columns(db):
         ("decided_at", "INTEGER"),
         ("link_status", "TEXT NOT NULL DEFAULT 'pending'"),
         ("link_at", "INTEGER"),
+        ("gone", "TEXT NOT NULL DEFAULT '[]'"),
         ("tries", "INTEGER NOT NULL DEFAULT 0"),
         ("due", "INTEGER"),
     ):
@@ -269,6 +271,8 @@ def prepare_restore(
                     " SELECT s.who,o.ref,o.turn,o.reason FROM outbox o JOIN subs s ON s.id=o.sub"
                 )
                 db.execute("UPDATE outbox SET due=NULL WHERE due IS NOT NULL")
+                if "reminders" in tables:
+                    db.execute("UPDATE reminders SET due=NULL WHERE due IS NOT NULL")
 
             for who in sorted(actors):
                 db.execute(

@@ -18,11 +18,18 @@ WAITS = ("open", "asking")  # a decision nobody made yet
 AGAIN = "검수 다시 요청"  # a new card for the same result
 AIMED = "카드 지정"  # on a message: the cards it ended, when that is known
 KINDS = ("choice", "permission")
+EFFECTS = ("grant", "deny")  # what a button of a permission card does; only the user's press of one permits or refuses
+NO_KIND = "kind를 적어 주세요. 실행·공개·비용·삭제처럼 허락이 필요하면 permission(effects도 적기), 허락과 관계없는 선택이면 choice입니다."
+NO_EFFECTS = ("권한을 묻는 결정에는 effects를 적어 주세요. options와 같은 순서로, 고르면 허락이면 grant, 허락하지 않는 것이면 deny입니다. "
+              "도구 정의에 effects가 없으면 contact_user(kind=question, asks=permission, ref=T-번호)로 물으세요. 그 질문에는 사용자가 누를 ‘허용’·‘허용하지 않음’ 버튼이 붙습니다.")
 OVER = "사용자가 새 메시지를 보내 이 요청은 답 없이 끝났습니다. 답이나 승인이 아닙니다."
 TOO_LATE = "새 메시지를 보낸 뒤라 이 요청은 끝났습니다. {}은 기록하지 않았습니다. 아직 필요하면 비서가 새 카드로 다시 묻습니다."
-UNSETTLED = ("사용자가 답하지 않은 요청이 남아 있습니다: {}. 아직 답이 필요하면 새 카드로 다시 물으세요(결정은 withdraw_decision에 options, 질문은 contact_user에 replaces). "
+UNSETTLED = ("사용자가 {} 요청이 남아 있습니다: {}. 아직 답이 필요하면 새 카드로 다시 물으세요(결정은 withdraw_decision에 options, 질문은 contact_user에 replaces). "
              "필요 없어졌으면 withdraw_decision이나 withdraw_request로 거두세요. 권한을 물은 것이거나 종류를 적지 않은 것은 그 일을 실행하지 않았을 때만 no_action=true로 거둘 수 있습니다. "
              "대화의 말, record_answer, 전달 실패, 만료, 거두기는 권한이 되지 않습니다.")
+DENIED = " ‘허용하지 않음’은 답이 끝난 것이라 다시 묻지 않아도 되지만 권한은 아닙니다. 그 일을 실행하지 않고 withdraw_decision이나 withdraw_request에 no_action=true로 남기세요."
+NOT_PRESSED = ("사용자가 아직 누르지 않은 권한 카드가 남아 있어 완료로 끝낼 수 없습니다: {}. 글로 온 말은 허락도 거절도 아니니 버튼을 누를 때까지 기다리세요. "
+               "필요 없어졌으면 withdraw_decision이나 withdraw_request로 거두고, 그 일을 실행하지 않았을 때만 no_action=true를 적으세요.")
 SETTLE = "이 요청들은 사용자가 답하지 않고 이야기를 이어 가서 끝났습니다. 답, 선택, 승인으로 여기지 마세요. 먼저 그 말에 답하고, 아직 필요하면 새 카드로 다시 묻고 필요 없으면 거두세요."
 UNREAD = "그 사이 사용자가 한 말이 있어 다시 묻지 않았습니다. read_chat으로 읽고 다시 정해 주세요."
 
@@ -153,37 +160,84 @@ class Cards:
             ref = f"D-{before[0]}" if before and before[0] else data.get("replaces")
         return None if unknown else said
 
+    def _effects(self, db, ref):
+        """What each button of this card does: written on the card as it is made. None for a card that says nothing of it."""
+        e = self._event(db, ref, CARD)
+        return json.loads(e["data"]).get("effects") if e else None
+
+    def _decided_effect(self, db, ref):
+        """"grant" or "deny" of the button the user pressed, as that press recorded it. None where the press says nothing of it: older code takes
+        a choice on a card with effects without showing them, and such a choice permits nothing."""
+        e = db.execute("SELECT data FROM events WHERE ref=(SELECT 'T-'||task FROM decisions WHERE id=?) AND actor=? AND action='결정' AND json_extract(data,'$.decision')=? ORDER BY id DESC LIMIT 1",
+                       (number(ref, "D"), USER, ref)).fetchone()
+        return json.loads(e["data"]).get("effect") if e else None
+
+    def _questions(self, db, name):
+        """The questions of a work. One whose number older code stored as typed counts only if it asked for a permission."""
+        return [q for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' ORDER BY id", (name,)).fetchall()
+                if q["ref"] == name or self._kind(db, f"C-{q['id']}") == "permission"]
+
     def _unresolved(self, db, t, hard=False):
         """What was asked for this work and never got an answer of the user, though no card waits any more. Of what was asked before the work last ended only a
         permission is left, or what nobody said was none: accepting the result and opening the work again answers no permission.
+        A card with effects is answered by its grant alone: its refusal stays, as "denied", until it is said that nothing was done.
         hard: only what nobody took back since the user talked on, and what was said to be a permission."""
         # A failed child can be closed and still block its parent. Only a
         # previous lifetime (closed before this turn) ends that check.
         name, out = f"T-{t['id']}", []
-        for d in db.execute("SELECT * FROM decisions WHERE task=? AND choice IS NULL AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.replaces=decisions.id) ORDER BY id", (t["id"],)).fetchall():
+        # a permission card nobody pressed before the work closed: it cannot be pressed any more, and nobody permitted anything
+        left_open = lambda ref: t["state"] == "closed" and self._kind(db, ref) == "permission"
+        for d in db.execute("SELECT * FROM decisions WHERE task=? AND NOT EXISTS(SELECT 1 FROM decisions n WHERE n.replaces=decisions.id) ORDER BY id", (t["id"],)).fetchall():
             before = ended_after(db, name, d["at"], f"D-{d['id']}", t["turn"])
-            if d["gone_at"] or before:
-                out.append((f"D-{d['id']}", d["title"], bool(d["gone_at"]), before))
-        for q in db.execute("SELECT * FROM contacts WHERE ref=? AND kind='question' ORDER BY id", (name,)).fetchall():
+            if d["choice"] is not None:
+                effect = self._decided_effect(db, f"D-{d['id']}")
+                if effect != "grant" and self._effects(db, f"D-{d['id']}"):
+                    out.append((f"D-{d['id']}", d["title"], False, before, effect))
+            elif d["gone_at"] or before or left_open(f"D-{d['id']}"):
+                out.append((f"D-{d['id']}", d["title"], bool(d["gone_at"]), before, None))
+        for q in self._questions(db, name):
             before = ended_after(db, name, q["at"], f"C-{q['id']}", t["turn"])
-            if q["status"] == "open" and not q["gone_at"] and not before or q["status"] == "answered" and self.s._answerer(db, q) == USER or self._event(db, f"C-{q['id']}", SUCCEEDED):
+            answered = q["status"] == "answered" and self.s._answerer(db, q) == USER
+            effect = self.s._effect(db, q) if answered else None
+            if q["status"] == "open" and not q["gone_at"] and not before and not left_open(f"C-{q['id']}") or self._event(db, f"C-{q['id']}", SUCCEEDED):
                 continue
-            out.append((f"C-{q['id']}", q["about"], q["status"] == "open", before))
+            if answered and (effect == "grant" or not effect and not self._effects(db, f"C-{q['id']}")):
+                continue  # granted, or answered in words on a card that never had buttons
+            out.append((f"C-{q['id']}", q["about"], q["status"] == "open", before, effect))
         left = []
-        for ref, title, gone, before in out:
+        for ref, title, gone, before, effect in out:
             if self._event(db, ref, NOT_DONE):
                 continue
             kind, over = self._kind(db, ref), gone and self.s._ended_card(db, ref)
             if kind in ("choice", "answer") and (before or not over) or hard and kind != "permission" and not over:
                 continue
-            left.append({"id": ref, "title": title, "kind": kind or "unknown", "status": "expired" if over else "no_answer"})
+            left.append({"id": ref, "title": title, "kind": kind or "unknown", "status": "denied" if effect == "deny" else "expired" if over else "no_answer"})
         return left
 
-    def _settled_first(self, db, t, hard=False):
-        below = db.execute("WITH RECURSIVE b(id) AS (SELECT id FROM tasks WHERE parent=? UNION SELECT t.id FROM tasks t JOIN b ON t.parent=b.id) SELECT tasks.* FROM b JOIN tasks USING(id)", (t["id"],)).fetchall()
-        left = self._unresolved(db, t, hard) + [x for c in below for x in self._unresolved(db, c, True)]
+    def _descendants(self, db, t):
+        return db.execute("WITH RECURSIVE b(id) AS (SELECT id FROM tasks WHERE parent=? UNION SELECT t.id FROM tasks t JOIN b ON t.parent=b.id) SELECT tasks.* FROM b JOIN tasks USING(id)", (t["id"],)).fetchall()
+
+    def _unresolved_below(self, db, t):
+        return [x for c in self._descendants(db, t) for x in self._unresolved(db, c, True)]
+
+    def _not_pressed(self, db, t):
+        """The permission cards still waiting, of this work and of all below it, however far down and whatever became of the work in between."""
+        waiting = []
+        for x in [t, *self._descendants(db, t)]:
+            waiting += [d["id"] for d in self._decisions(db, x["id"]) if d["status"] in WAITS and d["permission"]]
+            waiting += [f"C-{q['id']}" for q in self._questions(db, f"T-{x['id']}")
+                        if q["status"] == "open" and not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
+        return waiting
+
+    def _settled_first(self, db, t, hard=False, permissions=False):
+        """permissions: only what was said to be a permission."""
+        left = [x for x in self._unresolved(db, t, hard) + self._unresolved_below(db, t) if not permissions or x["kind"] == "permission"]
         if left:
-            raise Refused(UNSETTLED.format(", ".join(f"{x['id']} ‘{x['title']}’" for x in left)))
+            denied = [x for x in left if x["status"] == "denied"]
+            raise Refused(UNSETTLED.format("허용하지 않은" if len(denied) == len(left) else "답하지 않은",
+                                           ", ".join(f"{x['id']} ‘{x['title']}’" + (" (허용하지 않음)" if x in denied else "") for x in left)) + (DENIED if denied else ""))
+        if waiting := self._not_pressed(db, t):
+            raise Refused(NOT_PRESSED.format(", ".join(waiting)))
 
     def _not_done(self, db, now, me, ref, why):
         """The assistant states that what was asked about was not done. Said once; it permits nothing."""
@@ -192,8 +246,9 @@ class Cards:
         self.s._log(db, now, me, ref, NOT_DONE, text=why)
         return True
 
-    def _after(self, db, now, me, new, old, kind, why):
-        """The new card says what it is and which one it came after, and why; the old one, that there is a new one."""
+    def _after(self, db, now, me, new, old, kind, why, effects=None, stated=False):
+        """The new card says what it is and which one it came after, and why; the old one, that there is a new one. effects: of a decision, one for each
+        option. A question for a permission always has the two the screen's buttons give. stated: an assistant's tool made it, which has to say them."""
         ended = old and self._event(db, old, EXPIRED)
         link = {"replaces": old, "why": why, "message": json.loads(ended["data"])["message"] if ended else None} if old else {}
         if old:
@@ -203,8 +258,14 @@ class Cards:
             else:
                 kind = inherited  # an unspecified asking stays unspecified
             self.s._log(db, now, me, old, SUCCEEDED, new=new)
+        if new.startswith("C-"):
+            effects = list(EFFECTS) if kind == "permission" else None
+        elif effects and kind != "permission":
+            raise Refused("effects는 kind=permission인 결정에만 적습니다. 허락과 관계없는 선택에는 비워 두세요.")
+        elif stated and kind == "permission" and not effects:
+            raise Refused(NO_EFFECTS)
         if kind or old or new.startswith("D-"):
-            self.s._log(db, now, me, new, CARD, kind=kind, messages_through=message_boundary(db), **link)
+            self.s._log(db, now, me, new, CARD, kind=kind, messages_through=message_boundary(db), effects=effects, **link)
 
     def _came_after(self, db, ref):
         """{"replaces": the card before this one, "why", "message": the words that ended that one}, or nothing."""

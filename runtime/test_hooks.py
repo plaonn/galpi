@@ -89,9 +89,10 @@ class Events(HooksCase):
     def test_refresh_keeps_one_subscription_and_signs_with_both_keys_for_a_day(self):
         first = self.ask("subscribe")["result"]["id"]
         self.assertEqual(self.ask("subscribe", secret=NEXT)["result"]["id"], first)
-        self.task("elm")
+        ref = self.task("elm")["id"]
         self.assertEqual(len(self.told()), 1)
         self.assertEqual(len(self.sent[0][1]["webhook-signature"].split()), 2)
+        self.s.ack("elm", ref, 1, self.at(48))  # no outstanding work to remind about tomorrow
         self.now += DAY + 1
         self.task("elm", title="다음 날")
         self.assertEqual(len(self.told()), 1)
@@ -107,7 +108,8 @@ class Events(HooksCase):
             ids.add(self.sent[0][0]["eventId"])
             self.assertEqual(self.told(), [])
             self.now += wait
-        self.assertEqual((self.told(), len(ids)), ([], 1))
+        self.assertEqual((self.told(), len(ids)), ([("assigned", "T-1")], 1))
+        self.assertNotIn(self.sent[0][0]["eventId"], ids)  # the exhausted delivery never returns
 
     def test_a_turn_taken_meanwhile_is_not_retried(self):
         self.ask("subscribe")
@@ -122,10 +124,10 @@ class Events(HooksCase):
         self.ask("subscribe")
         self.status = 410
         self.task("elm")
-        self.told()
+        self.assertEqual(self.told(), [("assigned", "T-1")])
         self.status = 200
-        self.task("elm", title="2")
-        self.assertEqual(self.told(), [])
+        second = self.task("elm", title="2")["id"]
+        self.assertEqual(self.told(), [("assigned", second)])
         self.now += 1
         self.ask("subscribe")
         self.assertEqual((self.ask("unsubscribe")["result"], self.ask("unsubscribe")["result"]), ({}, {}))

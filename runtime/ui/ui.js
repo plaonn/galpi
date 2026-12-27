@@ -121,22 +121,46 @@ const sproutButton = (c, css) => h("button", { class: css, type: "button", title
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
 function toLogin() {
+  answers.clear(); // what was read in that session goes with it
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
 }
-const answers = new Map(), ANSWERS = 8; // question -> { tag, text }: the last answer to each, in this page's memory only
+// question -> { tag, text, had }: the last answer to each, in this page's memory only, the one used last at the end. By size and not by number: a long
+// conversation is a hundred times a short one. had: what the user had written by then where it would show, see writtenAt.
+const answers = new Map(), ROOM = () => (phone.matches ? 4e6 : 16e6); // bytes, at two for a letter
+function keepAnswer(path, answer) {
+  answers.delete(path);
+  answers.set(path, answer);
+  let size = 0;
+  for (const a of answers.values()) size += 2 * a.text.length;
+  for (const [old, a] of answers) {
+    if (size <= ROOM() || old === path) break;
+    answers.delete(old);
+    size -= 2 * a.text.length;
+  }
+}
+const writes = new Map(); // conversation, or "" for any -> how often the user's writing there began or ended
+/** What the user writes in a conversation shows there; from any other screen it may show anywhere. What was only read is no writing. */
+function noteWrite(path) {
+  if (path.startsWith("seen/")) return;
+  const r = route(), to = /^\w+\/(H-\d+)$/.exec(path)?.[1];
+  for (const id of new Set([r.screen === "chat" ? r.id : "", to ?? (r.screen === "chat" ? r.id : "")])) writes.set(id, (writes.get(id) ?? 0) + 1);
+}
+const writtenAt = (id) => `${writes.get("") ?? 0}.${writes.get(id) ?? 0}`;
+const chatPath = (r) => `chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`;
 const READ_AT = Symbol("mark"); // on an answer: the version of the records it was read at (X-Mark)
 let underway = 0, wroteAt = 0, answeredWrites = 0; // writes under way, when the last one began, and how many the user's doing has had answered
 async function api(path, body, signal) {
   const had = body === undefined ? answers.get(path) : null, write = body !== undefined;
-  if (write) { underway += 1; wroteAt = Date.now(); }
+  if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
+  const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
-    if (write) { underway -= 1; if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
+    if (write) { underway -= 1; noteWrite(path); if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
   if (r.status === 401) return toLogin();
   const read = r.headers.get("X-Mark"), marked = (data) => (read ? Object.assign(data, { [READ_AT]: read }) : data);
@@ -146,6 +170,7 @@ async function api(path, body, signal) {
     if (shownAt === before) { shownAt = after; if (latest === before) latest = after; }
   }
   if (r.status === 304 && had) { // nothing but the time has changed
+    keepAnswer(path, { ...had, had: before });
     const same = JSON.parse(had.text), now = r.headers.get("X-Now");
     return marked(now ? { ...same, now } : same);
   }
@@ -153,13 +178,10 @@ async function api(path, body, signal) {
   let data = {};
   try { data = JSON.parse(text); } catch { /* no words then */ }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
-  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left });
+  if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
+  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
   const tag = body === undefined && r.headers.get("ETag");
-  if (tag) {
-    answers.delete(path);
-    answers.set(path, { tag, text });
-    if (answers.size > ANSWERS) answers.delete(answers.keys().next().value);
-  }
+  if (tag) keepAnswer(path, { tag, text, had: before });
   return marked(data);
 }
 
@@ -777,36 +799,52 @@ const wordsAt = ({ chat: id = current?.chat?.id, message }) => message && id && 
 /** Why this card is here once more, and the way to the one before it. */
 const cameAfter = (x) => x.came_after && h("p", { class: "dim" }, "앞선 요청이 답 없이 끝나서 새로 물었어요", wordsAt(x.came_after));
 /** What was asked and never answered: it stays open until a new card is answered or the assistant takes it back. */
-const unresolvedLine = (t) => t.state === "open" && t.unresolved?.length > 0 && h("div", { class: "unresolved" }, h("p", {}, h("span", { class: "label" }, "답을 받지 못한 것"), " ", t.unresolved.map((x) => `‘${x.title}’${x.kind === "permission" ? " (권한)" : ""}`).join(", ")),
-  h("p", { class: "dim" }, "답이나 승인으로 치지 않아요. 비서가 새로 묻거나 거둘 때까지 남아 있어요."));
+const unresolvedLine = (t) => {
+  if (t.state !== "open" || !t.unresolved?.length) return false;
+  const line = (label, list, note) => list.length > 0 && [h("p", {}, h("span", { class: "label" }, label), " ", list.map((x) => `‘${x.title}’${x.kind === "permission" && x.status !== "denied" ? " (권한)" : ""}`).join(", ")), h("p", { class: "dim" }, note)];
+  return h("div", { class: "unresolved" }, line("답을 받지 못한 것", t.unresolved.filter((x) => x.status !== "denied"), "답이나 승인으로 치지 않아요. 비서가 새로 묻거나 거둘 때까지 남아 있어요."),
+    line("허용하지 않은 것", t.unresolved.filter((x) => x.status === "denied"), "비서가 실행하지 않았다고 남길 때까지 남아 있어요."));
+};
+/** What the button of a permission does, as the card says it. Kept apart from what an assistant recommends. */
+const EFFECT = { grant: "허용", deny: "허용하지 않음" };
+const effectMark = (effect) => effect && h("small", { class: `effect ${effect}` }, EFFECT[effect]);
+const NO_EFFECT = "허용 여부 구분 없음";
+/** Said after a choice wherever it is about to be made or was just made: what the choice does, for a permission. */
+const does = (d, choice) => (d.permission ? ` (${EFFECT[d.effects?.[d.options.indexOf(choice)]] || NO_EFFECT})` : "");
 /** Choosing, on what this screen shows. Where unanswered words may be about this decision or another one, the user says which. */
 async function decide(d, choice) {
   if (d.unsure && !d.talk) await new Promise((go, stay) => {
     const closed = () => { if (dialog.open) return; dialog.removeEventListener("close", closed); stay({ stayed: true }); };
-    openDialog("지금 정할까요?", "이대로 정하기", [h("p", {}, "비서가 아직 답하지 않은 말이 있어요. 이 결정 이야기였다면 답을 기다려 주세요."), h("p", { class: "goal" }, `${d.title}: ${choice}`)], async () => {}, go);
+    openDialog("지금 정할까요?", "이대로 정하기", [h("p", {}, "비서가 아직 답하지 않은 말이 있어요. 이 결정 이야기였다면 답을 기다려 주세요."), h("p", { class: "goal" }, `${d.title}: ${choice}${does(d, choice)}`)], async () => {}, go);
     dialog.addEventListener("close", closed);
   });
-  return api(`decide/${d.id}`, { choice, seen: d.upto, despite: [...(d.talk || []), ...(d.unsure || [])] });
+  // effect: what this screen showed beside the button, so that a card is not pressed without it
+  return api(`decide/${d.id}`, { choice, effect: d.effects?.[d.options.indexOf(choice)], seen: d.upto, despite: [...(d.talk || []), ...(d.unsure || [])] });
 }
 
 /** One decision: to be made, resting while the assistant answers what was asked back, or what became of it. */
 function decisionBox(d, t = null) { // t: in a conversation, the task it belongs to
   const top = [ofTask(t), h("h3", {}, d.title), prose(d.reason, "dim", "p")], to = `talk/${d.task}`, own = d.choice !== null && !d.options.includes(d.choice);
-  const list = (names) => h("ul", { class: "options" }, names.map((o) => h("li", { class: `option ${o === d.choice ? "chosen" : ""}` }, h("span", {}, o), o === d.choice && h("small", {}, "✓ 정함"))));
+  const mark = (o) => effectMark(d.effects?.[d.options.indexOf(o)]), unsaid = d.permission && !d.effects && h("p", { class: "dim noeffect" }, `${NO_EFFECT}: 이 카드는 무엇을 골라도 권한 근거가 아니에요.`);
+  const list = (names) => [h("ul", { class: "options" }, names.map((o) => h("li", { class: `option ${o === d.choice ? "chosen" : ""}` }, h("span", {}, o), mark(o), o === d.choice && h("small", {}, "✓ 정함")))), unsaid];
   if (d.status === "asking") return h("div", { class: "decide rests" }, top, list(d.options), asked(d));
   if (d.talk && !opened.has(still(d))) return h("div", { class: "decide rests" }, top, list(d.options), talking(d));
   if (d.status === "open") {
     top.push(cameAfter(d));
     if (d.talk || d.talked) top.push(h("p", { class: "dim" }, d.talk ? "아직 답을 기다리는 말이 있어요." : "이 카드 뒤에 대화가 더 있었어요."));
-    const choose = (choice) => (e) => send(e.currentTarget, () => decide(d, choice), () => toast(`‘${choice}’ 쪽으로 정하고 비서에게 전했어요.`));
+    const choose = (choice) => (e) => send(e.currentTarget, () => decide(d, choice), () => toast(`‘${choice}’${does(d, choice)} 쪽으로 정하고 비서에게 전했어요.`));
+    const ask = (label, placeholder, button) => [`ask/${d.id}`, label, { placeholder, label: button, to, work: (text) => api(`ask/${d.id}`, { text }), after: () => toast("물어봤어요. 답이 올 때까지 이 결정은 멈춰 둘게요.") }];
     return h("div", { class: "decide" }, top,
       h("div", { class: "options" }, d.options.map((o) => h("button", { class: `option ${o === d.advice ? "advised" : ""}`, type: "button", onclick: choose(o) },
-        h("span", {}, o), o === d.advice && h("small", {}, "추천")))),
-      linksOr([`decide/${d.id}`, "직접 쓰기", { placeholder: "직접 정하기", label: "이렇게 정하기", to, work: (choice) => decide(d, choice), after: () => toast("정하고 비서에게 전했어요.") }],
-        [`ask/${d.id}`, "고르기 전에 물어보기", { placeholder: "이 결정에 대해 물어볼 말", label: "물어보기", to, work: (text) => api(`ask/${d.id}`, { text }), after: () => toast("물어봤어요. 답이 올 때까지 이 결정은 멈춰 둘게요.") }]));
+        h("span", {}, o), mark(o), o === d.advice && h("small", { class: "advice" }, "추천")))),
+      unsaid,
+      d.permission && h("p", { class: "dim" }, "글로 쓴 말은 결정이 되지 않아요. 비서에게 전해지고, 답을 받은 뒤 버튼으로 정해요."),
+      d.permission ? linksOr(ask("직접 쓰기 · 물어보기", "직접 쓰거나 물어볼 말", "보내기"))
+        : linksOr([`decide/${d.id}`, "직접 쓰기", { placeholder: "직접 정하기", label: "이렇게 정하기", to, work: (choice) => decide(d, choice), after: () => toast("정하고 비서에게 전했어요.") }],
+          ask("고르기 전에 물어보기", "이 결정에 대해 물어볼 말", "물어보기")));
   }
   const over = d.status === "expired", gone = over || d.status === "withdrawn" || d.status === "replaced";
-  const line = [h("b", {}, d.title), h("span", {}, d.status === "made" ? `✓ ${d.choice}` : d.status === "ended" ? "정하지 않고 끝남" : d.status === "replaced" ? "새 카드로 바뀜" : over ? "답 없이 끝남" : "비서가 거둠")];
+  const line = [h("b", {}, d.title), h("span", {}, d.status === "made" ? `✓ ${d.choice}${d.permission ? ` · ${EFFECT[d.effect] || NO_EFFECT}` : ""}` : d.status === "ended" ? "정하지 않고 끝남" : d.status === "replaced" ? "새 카드로 바뀜" : over ? "답 없이 끝남" : "비서가 거둠")];
   return pastCard(`made/${d.id}`, line, gone ? "gone" : "", ofTask(t), prose(d.reason, "dim", "p"), list([...d.options, own && d.choice].filter(Boolean)),
     d.status === "ended" && h("p", { class: "dim" }, "정하지 않고 끝난 일이에요."),
     over && h("p", { class: "dim" }, "새 메시지를 보내서 답 없이 끝났어요. 고르거나 승인한 것이 아니에요. 아직 필요하면 비서가 새 카드로 다시 물어요."),
@@ -834,14 +872,26 @@ const goneQuestion = (q, t) => pastCard(`gone/${q.id}`, [h("b", {}, q.about), h(
 /** A question the user already answered: collapsed to its first line and the chosen answer; no buttons, nothing to answer again. */
 const answeredQuestion = (q, t) => {
   const title = String(q.text || "").split("\n").find((l) => l.trim()) || "질문";
-  return pastCard(`done/${q.id}`, [h("b", {}, title), h("span", {}, q.answer ? `답: ${q.answer}` : "답함")], "answered", ofTask(t), prose(q.text, "asks"),
-    q.answer ? labelled("답: ", q.answer) : h("p", { class: "dim" }, "답한 내용이 기록되지 않았어요."));
+  return pastCard(`done/${q.id}`, [h("b", {}, title), h("span", {}, `${q.permission && !q.effect ? `${NO_EFFECT} · ` : ""}${q.answer ? `답: ${q.answer}` : "답함"}`)], "answered", ofTask(t), prose(q.text, "asks"),
+    q.answer ? labelled("답: ", q.answer) : h("p", { class: "dim" }, "답한 내용이 기록되지 않았어요."),
+    q.permission && !q.effect && h("p", { class: "dim noeffect" }, `${NO_EFFECT}: 이 답은 권한 근거가 아니에요.`));
 };
 function questionBox(q, to) {
-  const key = `answer/${q.id}`;
-  return h("div", { class: "question" }, q.asking && h("p", { class: "dim" }, "되물은 말에 답을 기다리고 있어요. 지금 답해도 돼요."),
+  const key = `answer/${q.id}`, asking = q.asking && h("p", { class: "dim" }, "되물은 말에 답을 기다리고 있어요. 지금 답해도 돼요.");
+  const ask = (label, placeholder, button) => linksOr([`ask/${q.id}`, label, { placeholder, label: button, to, work: (text) => api(`ask/${q.id}`, { text }), after: () => toast(
+    // outside a conversation a question that was asked back about is not shown until the assistant replies
+    location.hash.startsWith("#chat/") ? "물어봤어요. 질문은 그대로 남아 있어요." : "물어봤어요. 질문은 남아 있고, 비서가 답하면 이 화면에 다시 보여요. 그동안은 대화에서 볼 수 있어요.") }]);
+  // a permission waits for the reply to what was asked back, as a decision does
+  if (q.permission && q.asking) return h("div", { class: "question" }, asked({ asking: q.asked_back }));
+  if (q.permission) return h("div", { class: "question" },
+    h("div", { class: "options" }, Object.entries(EFFECT).map(([effect, name]) => h("button", { class: "option", type: "button",
+      onclick: (e) => send(e.currentTarget, () => api(`answer/${q.id}`, { effect, card: true, seen: q.upto }), () => toast(`‘${name}’으로 답하고 ${q.by}에게 전했어요.`)) }, h("span", {}, name)))),
+    q.elsewhere && h("p", { class: "dim elsewhere" }, "이 질문 뒤에 이 작업의 다른 대화에서 비서가 한 말이 있어요", " · ", h("a", { class: "more", href: chatHash(q.elsewhere.chat, q.elsewhere.message) }, "보기 ›")),
+    h("p", { class: "dim" }, "글로 쓴 말은 답이 되지 않아요. 비서에게 전해지고, 버튼을 누를 때까지 질문은 남아요."),
+    ask("직접 쓰기 · 물어보기", "직접 쓰거나 물어볼 말", "보내기"));
+  return h("div", { class: "question" }, asking,
     writeForm({ key, css: "reply inline", rows: 1, placeholder: "이 질문에 답하기", label: "답하기", to, work: (text) => api(`answer/${q.id}`, { text, card: true }), after: () => toast(`${q.by}에게 답했어요.`) }),
-    linksOr([`ask/${q.id}`, "답하기 전에 물어보기", { placeholder: "이 질문에 대해 물어볼 말", label: "물어보기", to, work: (text) => api(`ask/${q.id}`, { text }), after: () => toast("물어봤어요. 질문은 그대로 남아 있어요.") }]));
+    ask("답하기 전에 물어보기", "이 질문에 대해 물어볼 말", "물어보기"));
 }
 
 const attestedReport = "비서가 보고한 결과예요. 갈피에서 외부 사실을 확인하거나 사용자가 수락한 기록은 없어요.";
@@ -1161,7 +1211,7 @@ function stuckCard(item) {
   return h("div", { class: "whole" }, h("blockquote", {}, h("small", {}, words ? item.who : m.asks_about ? "내가 되물은 말" : "나"), m.text),
     item.declared && h("p", { class: "dim" }, "비서는 남은 일이 없다고 했지만, 시각이나 할 일을 말해서 남겨 뒀어요."),
     h("div", { class: "buttons" },
-      !item.gone && !m.asks_about && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
+      !item.gone && !m.asks_about && !m.effect && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
       button("괜찮아요", (e) => send(e.currentTarget, () => api(`dismiss/${m.id}`, {})))),
     link("대화 보기", chatHash(item.chat, m.id)));
 }
@@ -1477,7 +1527,7 @@ function orderButtons(c) {
 /** Over a conversation that was put away, which can only be looked at. */
 function awayMenu(c) {
   dialog.className = "";
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c), leadButtons(c), button("닫기", () => dialog.close())));
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, c.title), going(c), current?.chat?.id === c.id && current.purpose && purposeButton(c), leadButtons(c), button("닫기", () => dialog.close())));
   dialog.showModal();
 }
 /** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
@@ -1550,16 +1600,141 @@ function hiddenGroup(names, current, who) {
   (open ? names : names.filter((n) => n === here)).map(who));
 }
 
+let whoReturn = null, succeedToken = 0;
 /** Where the assistant is listed, and nothing else about it. Only the user can change that, and only here. */
 function whoMenu(name) {
-  const hidden = state.hidden.includes(name);
+  const hidden = state.hidden.includes(name), movable = state.succession_counts?.[name] || 0;
+  if (dialog.open) dialog.close();
+  succeedToken += 1;
+  const token = succeedToken;
+  whoReturn = name;
   dialog.className = "";
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, name),
     h("button", { type: "button", onclick: (e) => send(e.currentTarget, () => api(`hide/${encodeURIComponent(name)}`, { hidden: !hidden }), () => dialog.close()) },
       h("b", {}, hidden ? "다시 보이기" : "숨기기"),
       h("small", {}, hidden ? "원래 자리로 되돌려요." : "목록 아래 ‘숨긴 비서’에 접어 둬요. 연결, 작업, 알림은 그대로이고, 직접 되돌릴 때까지 숨겨져요.")),
+    movable > 0 && h("button", { type: "button", "data-succeed": name, onclick: (e) => openSuccession(e.currentTarget, name, token) },
+      h("b", {}, "다른 비서에게 일 넘기기"),
+      h("small", {}, `열린 작업·메모·추적 요청 ${movable}건을 확인하고 다른 비서에게 승계해요.`)),
     button("닫기", () => dialog.close())));
   dialog.showModal();
+}
+
+async function openSuccession(trigger, name, token) {
+  if (trigger?.disabled) return;
+  if (trigger) trigger.disabled = true;
+  try {
+    const preview = await api(`succession/${encodeURIComponent(name)}`);
+    if (token !== succeedToken || !dialog.open) return;
+    if (!preview.counts?.total) {
+      toast("옮길 열린 작업, 메모, 추적 요청이 없어요.");
+      dialog.close();
+      refresh(true);
+      return;
+    }
+    renderSuccession(preview);
+  } catch (err) {
+    if (token === succeedToken && dialog.open) toast(err.told ? err.message : "목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
+
+function renderSuccession(preview, preferredTarget = "", refusal = "") {
+  const { retired, connected, candidates, basis, tasks, memos, watches, still_run_by_retired: running, counts } = preview;
+  const onceByTarget = new Map();
+  const listGroup = (label, items, textOf) => items.length > 0 && h("div", { class: "succeed-group" },
+    h("h3", {}, `${label} (${items.length}건)`),
+    h("ul", {}, items.map((x) => h("li", {}, textOf(x)))));
+  const summaryPair = h("p", { class: "succeed-pair" });
+  const updatePair = (to) => {
+    summaryPair.replaceChildren(
+      h("span", {}, "넘기는 비서 "), h("b", {}, retired),
+      h("span", { "aria-hidden": "true" }, " → "),
+      h("span", {}, "받는 비서 "), h("b", {}, to || "없음"),
+    );
+  };
+  const initialTarget = candidates.includes(preferredTarget) ? preferredTarget : (candidates[0] || "");
+  updatePair(initialTarget);
+  const notice = h("p", { class: "succeed-error", role: "alert", tabIndex: -1, hidden: !refusal }, refusal);
+  const showRefusal = (message) => {
+    notice.textContent = message;
+    notice.hidden = false;
+    notice.scrollTop = 0;
+    notice.focus({ preventScroll: true });
+    notice.scrollIntoView({ block: "nearest" });
+  };
+
+  const body = [
+    h("h2", { id: "dialog-title" }, `${retired}의 일 넘기기`),
+    notice,
+    connected
+      ? h("p", { class: "succeed-warn" }, `아직 연결된 비서예요. ${retired}의 연결이 끊어지지는 않으며, 지금 옮긴 뒤에도 새 대화나 작업을 계속 맡길 수 있어요.`)
+      : h("p", { class: "dim" }, `${retired}은(는) 지금 연결이 끊긴 비서예요.`),
+    h("p", { class: "dim" }, "대화 자체와 비서 연결은 그대로 남아요. 넘겨받은 비서가 옛 대화 원문을 새로 볼 수 있게 되지는 않아요."),
+    summaryPair,
+    candidates.length > 0
+      ? (() => {
+        const fs = choices("받는 비서", candidates, initialTarget);
+        fs.addEventListener("change", () => { notice.hidden = true; updatePair(chosen()); });
+        return fs;
+      })()
+      : h("p", { class: "succeed-warn" }, "넘겨받을 수 있는 등록된 비서가 없어요. 먼저 다른 비서를 연결해 주세요."),
+    h("div", { class: "succeed-list" },
+      h("p", { class: "succeed-counts" }, `옮길 항목 총 ${counts.total}건 · 열린 작업 ${counts.tasks} · 메모 ${counts.memos} · 추적 요청 ${counts.watches}`),
+      listGroup("열린 작업", tasks, (t) => `${t.id} · ${t.title} (차례 ${t.turn})` +
+        (t.requester_only ? ` · 검수만 넘겨요. 담당은 ${t.worker} 그대로예요.` : "")),
+      listGroup("메모", memos, (m) => `${m.id} · ${m.title}`),
+      listGroup("추적 요청", watches, (w) => `${w.id} · ${w.title}${w.needs_review ? " · 종료 보고 검수 필요" : ""}`)),
+    running.length > 0 && h("div", { class: "succeed-stay" },
+      h("h3", {}, `옮겨지지 않는 항목 · 지금 돌리는 추적 (${running.length}건)`),
+      h("p", { class: "dim" }, `${retired}이(가) 직접 돌리는 추적은 자동으로 옮겨지지 않아요.`),
+      h("ul", {}, running.map((w) => h("li", {}, `${w.id} · ${w.title}`)))),
+  ];
+
+  succeedToken += 1;
+  const token = succeedToken;
+  whoReturn = retired;
+  dialog.className = "succeed-dialog";
+  if (candidates.length === 0) {
+    dialog.replaceChildren(h("div", { class: "menu" }, ...body, button("닫기", () => dialog.close())));
+  } else {
+    const go = h("button", { class: "btn primary", type: "submit" }, "확인하고 넘기기");
+    dialog.replaceChildren(h("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const successor = chosen();
+        if (!onceByTarget.has(successor)) onceByTarget.set(successor, newOnce());
+        const once = onceByTarget.get(successor);
+        if (go.disabled) return;
+        go.disabled = true;
+        try {
+          const out = await api("succession", { retired, successor, basis, once });
+          if (token === succeedToken && dialog.open) dialog.close();
+          toast(`${retired}의 항목 ${out.moved.length}건을 ${successor}에게 넘겼어요.`);
+          await refresh(true);
+        } catch (err) {
+          const message = err.told ? err.message : "연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+          if (token !== succeedToken || !dialog.open) return;
+          showRefusal(message);
+          if (err.told) {
+            refresh(true);
+            try {
+              const fresh = await api(`succession/${encodeURIComponent(retired)}`);
+              if (token !== succeedToken || !dialog.open) return;
+              if (!fresh.counts?.total) { dialog.close(); toast(message); }
+              else if (fresh.basis !== basis || !fresh.candidates.includes(successor)) renderSuccession(fresh, chosen(), message);
+            } catch { /* keep the refusal visible even if the preview cannot reload */ }
+          }
+        } finally {
+          go.disabled = false;
+        }
+      },
+    }, ...body, h("div", { class: "buttons end" }, button("취소", () => dialog.close()), go)));
+  }
+  if (!dialog.open) dialog.showModal();
+  if (refusal) showRefusal(refusal);
+  else (dialog.querySelector("input[name=who]:checked") || dialog.querySelector("button"))?.focus({ preventScroll: true });
 }
 
 const fresh = (c) => c?.unread > 0 && h("span", { class: "unread", "aria-label": `읽지 않은 메시지 ${c.unread}개` }, String(c.unread));
@@ -2119,9 +2294,17 @@ function openTask(id) {
 }
 dialog.addEventListener("close", () => {
   dialog.className = "";
+  succeedToken += 1;
   const back = menuReturn;
   menuReturn = null;
   if (back) main.querySelector(`[data-file-menu="${CSS.escape(back)}"]`)?.focus({ preventScroll: true });
+  const backWho = whoReturn;
+  whoReturn = null;
+  if (backWho) {
+    const root = state?.chats?.find((c) => c.who === backWho && c.base);
+    const el = root && inList("more", root.id);
+    if (el?.checkVisibility()) el.focus({ preventScroll: true });
+  }
 });
 dialog.addEventListener("click", (e) => {
   if (e.target.closest('a[href^="#"]')) dialog.close(); // a link to another screen is not followed behind the dialog
@@ -2247,10 +2430,10 @@ function chatScreen(data, route) {
         writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, pasteFiles: c.id, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
-  const sub = above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳");
+  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     !grouped(data) && stepsBox(data),
@@ -2504,7 +2687,7 @@ function taskScreen(t) {
   ];
   const rows = [...t.history].reverse().map((e) => {
     const again = e.action === "다시 맡김" && e.actor === "user" && e.from === e.to;
-    const text = e.action === "검수 다시 요청" && e.actor === "user" ? "새 카드로 다시 검수하기로 했어요" : e.action === "응답 만료" ? `${e.request === "consent" ? "보고 동의 요청이" : "검수 요청이"} 답 없이 끝났어요` : e.action === "다시 엶" && e.actor !== "user" ? "사용자가 한 말에 따라 이어서 고치기로 했어요" : e.declined ? "검수로 받겠다고 했어요" : e.replacement ? "다른 작업으로 대체했어요" : e.reported ? "보고를 받은 뒤 다시 고쳐 달라고 했어요" : e.report_message ? "검수 없이 보고하고 끝냈어요" : e.action === "끝냄" ? END[e.outcome] : again ? "소식을 물었어요" : e.text?.startsWith(ASKED) ? "골라 달라고 했어요" : e.action === "사용자의 답" && e.actor !== "user" ? (e.corrects ? "전한 내 답을 고쳤어요" : "내 답을 전했어요") : MOVE[e.action] || e.action, who = ["내 일로 바꿈", "응답 만료"].includes(e.action) ? "" : e.actor === "user" ? "내가" : e.actor === "system" ? "자동으로" : josa(e.actor, "이", "가");
+    const text = e.action === "검수 다시 요청" && e.actor === "user" ? "새 카드로 다시 검수하기로 했어요" : e.action === "승계" && e.actor === "user" ? `${e.from}의 ${e.requester_only ? "검수만" : "일을"} ${e.to}에게 넘겼어요` : e.action === "응답 만료" ? `${e.request === "consent" ? "보고 동의 요청이" : "검수 요청이"} 답 없이 끝났어요` : e.action === "다시 엶" && e.actor !== "user" ? "사용자가 한 말에 따라 이어서 고치기로 했어요" : e.declined ? "검수로 받겠다고 했어요" : e.replacement ? "다른 작업으로 대체했어요" : e.reported ? "보고를 받은 뒤 다시 고쳐 달라고 했어요" : e.report_message ? "검수 없이 보고하고 끝냈어요" : e.action === "끝냄" ? END[e.outcome] : again ? "소식을 물었어요" : e.text?.startsWith(ASKED) ? "골라 달라고 했어요" : e.action === "사용자의 답" && e.actor !== "user" ? (e.corrects ? "전한 내 답을 고쳤어요" : "내 답을 전했어요") : MOVE[e.action] || e.action, who = ["내 일로 바꿈", "응답 만료"].includes(e.action) ? "" : e.actor === "user" ? "내가" : e.actor === "system" ? "자동으로" : josa(e.actor, "이", "가");
     const said = e.action === "검수 다시 요청" && e.actor === "user" ? "" : e.action === "보고 동의" ? GRANTED[e.scope] : e.action === "대화 옮김" ? `${nameOf(chat(e.from)) || e.from} → ${nameOf(chat(e.to)) || e.to}` : again || (e.action === "끝냄" && e.outcome === "accepted") ? "" : e.text?.startsWith(ASKED) ? e.text.slice(ASKED.length) : e.text || e.reason || (e.action === "요청" ? "" : e.summary) || "";
     const more = [e.check && `확인할 것: ${e.check.join(" / ")}`, e.accept_if && `수락 기준: ${e.accept_if}`, e.evidence?.length > 0 && `근거: ${e.evidence.join(", ")}`].filter(Boolean).map((x) => h("p", { class: "dim" }, x));
     const long = e.contract || said.length > 90 || said.includes("\n") || more.length > 0;
@@ -2887,9 +3070,65 @@ function branchDialog(who, m) {
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
-  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
+  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), purposeButton(c), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
     movable(c) && button("다른 대화 아래로 옮기기", () => graftDialog(c)), movable(c) && c.back && button("옮기기 전 자리로 되돌리기", () => { dialog.close(); moveBack(c.id, c.move); }), movesFold(c, current?.chat?.id === c.id && current.moves)],
     () => api(`chats/${c.id}`, { title: title.value }));
+}
+/* The purpose of a branch: one line on what it is for, to be read and nothing else. It comes only with the conversation itself, never with the lists. */
+const purposeDrafts = new Map(); // chat -> what was typed and not saved, with the version and words it was typed over
+const PURPOSE = "지향점";
+/** Only from the conversation on the screen: what was not received is never written over. */
+function purposeButton(c) {
+  if (current?.chat?.id !== c.id) return null;
+  const now = current.purpose;
+  return h("button", { class: "purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, c.archived ? PURPOSE : `${PURPOSE} (선택)`),
+    h("small", {}, now?.text || (now?.past.length ? "지금은 비어 있어요. 지난 것을 볼 수 있어요." : "이 갈래가 무엇을 향하는지 한 줄로 적어 둘 수 있어요.")));
+}
+function purposeDialog(c) {
+  if (current?.chat?.id !== c.id) return;
+  const none = { text: "", seen: 0, past: [] }, had = current.purpose || none, draft = purposeDrafts.get(c.id);
+  let over = had; // the one a save replaces: a later one is shown before it can be replaced
+  const tag = (who) => (who === "user" ? "내가" : josa(who, "이", "가"));
+  const source = (one) => one.source && h("button", { class: "link", type: "button", onclick: () => leadTo(one.source) }, "근거 말 보기 ›");
+  const notice = h("p", { class: "purpose-changed", role: "alert", hidden: true });
+  const tell = (now) => {
+    over = now;
+    notice.textContent = now.text ? `그 사이 ${tag(now.by)} 바꿨어요: “${now.text}” 다시 저장하면 쓴 글로 바꿔요.` : "그 사이 지워졌어요. 다시 저장하면 쓴 글로 적어요.";
+    notice.hidden = false;
+    if (by) by.hidden = now.seen !== had.seen; // who wrote the one shown before says nothing of the newer one
+  };
+  const by = had.text && h("div", { class: "purpose-by" }, h("p", { class: "dim" }, `${tag(had.by)} 적었어요 · ${moment(had.at)}`), source(had));
+  const past = had.past.length > 0 && fold(`purpose-past/${c.id}`, `지난 ${PURPOSE} ${had.past.length}${had.more ? "개 이상" : ""}`, h("ul", { class: "purpose-past" },
+    had.past.map((one) => h("li", {}, h("small", {}, `${one.by === "user" ? "나" : one.by} · ${moment(one.at)}`), h("p", { class: one.text ? "" : "dim" }, one.text || "지웠어요"), source(one)))),
+    had.more && h("p", { class: "dim" }, "더 오래된 것은 여기에 보이지 않아요."));
+  if (c.archived) { // what was put away is only looked at
+    dialog.className = "";
+    dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, PURPOSE), h("p", { class: "purpose-text" }, had.text || "비어 있어요."), by, past, button("닫기", () => dialog.close())));
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
+  const box = h("textarea", { rows: 3, maxLength: 200, "data-focus": true, "aria-describedby": "purpose-note", placeholder: "예: 봄까지 베란다에서 먹을 채소 키우기",
+    oninput: () => (box.value === over.text ? purposeDrafts.delete(c.id) : purposeDrafts.set(c.id, { text: box.value, over })) });
+  box.value = draft ? draft.text : had.text;
+  if (draft && draft.over.seen !== had.seen) tell(had);
+  openDialog(`${PURPOSE} (선택)`, "저장", [field(PURPOSE, box), notice, h("p", { class: "dim", id: "purpose-note" }, "갈래를 열면 이름 아래에 보여요. 참고하는 글일 뿐, 맡긴 일이나 허락, 완료 기준이 되지 않아요. 비우고 저장하면 지워져요."), by, past], async () => {
+    const text = box.value.split(/\s+/).filter(Boolean).join(" ");
+    if (text !== over.text) { // only a change is sent, with the version it was written over
+      try {
+        await api(`purpose/${c.id}`, { text, seen: over.seen });
+      } catch (err) {
+        if (err.told) {
+          const now = (await api(`chats/${c.id}`)).purpose || none;
+          if (now.seen !== over.seen) {
+            tell(now);
+            purposeDrafts.set(c.id, { text: box.value, over });
+          }
+        }
+        throw err;
+      }
+    }
+    purposeDrafts.delete(c.id);
+  });
 }
 /** Which guide goes along with this conversation by now, and the way to it. */
 function guideButton(c) {
@@ -3031,24 +3270,68 @@ function loadingScreen(r) {
     h("div", { class: "scroll" }, h("div", { class: "calm", role: "status", "aria-live": "polite" }, h("p", {}, "불러오는 중…")))];
 }
 
+/** What this page read of the conversation before, unless the user has written there since: then it would seem that those words were lost. */
+function remembered(r) {
+  if (r.screen !== "chat" || !state || !chat(r.id)) return null;
+  const kept = answers.get(chatPath(r));
+  if (!kept || kept.had !== writtenAt(r.id)) return null;
+  const data = JSON.parse(kept.text);
+  return data.chat?.id === r.id && data.messages?.length ? data : null;
+}
+/** Those words alone, while the server is asked how things are now. Whatever could be pressed, chosen or opened may be over by now, so none of it is here,
+ * nothing is told as read, and a file is only counted. */
+function earlyScreen(r, data) {
+  const c = chat(r.id), items = [];
+  let last = "";
+  for (const m of data.messages) {
+    if (m.from === "system") continue;
+    const label = day(new Date(m.at));
+    if (label !== last) items.push(h("li", { class: "day" }, label));
+    last = label;
+    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
+      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
+  }
+  for (const li of items) { // a link or a button to copy, which the words themselves can hold
+    for (const b of li.querySelectorAll("button")) b.remove();
+    for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+  }
+  return [head(nameOf(c), h("p", { role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요."), r.from ? taskHash(r.from) : cameFrom, avatar(c.who)),
+    h("div", { class: "scroll early", "data-early-of": r.key }, h("ol", { class: "messages" }, items))];
+}
+const earlyShown = (r) => main.querySelector(".scroll.early")?.dataset.earlyOf === r.key;
+/** Where the user has read to on it, if not at its end: [message, how far down], or [] at its very top, where the real one may begin with something else. */
+function earlyPlace(r) {
+  const box = earlyShown(r) && main.querySelector(".scroll.early");
+  if (!box || box.scrollHeight - box.clientHeight - box.scrollTop < 60) return null;
+  if (box.scrollTop < 1) return [];
+  const top = box.getBoundingClientRect().top, at = [...box.querySelectorAll("[data-early]")].find((el) => el.getBoundingClientRect().bottom > top);
+  return at ? [at.dataset.early, at.getBoundingClientRect().top] : null;
+}
+
 let sought = null; // the message a menu leads to, until it is on the screen
 let wrote = 0, known = 0; // what the user changed here, and how much of it was done before the state in the page was asked for
 let asking = 0, askedAt = 0; // requests under way, and when the last one began
+// What the screen asks for by itself is asked once at a time, and the longer the answer takes the longer it rests: asking a slow server more often makes it
+// slower for everybody. What the user has just done or opened is asked for at once all the same.
+const PATIENT = 60_000, REST = 3; // an answer is given up after so long; and so many times as long as it took the screen then rests, up to PATIENT
+let restUntil = 0, busyUntil = 0, takeBack = null; // takeBack: stops the last thing asked
+const resting = () => Date.now() < Math.max(restUntil, busyUntil);
 let newest = null; // the last one asked: one that was overtaken is done when that is, so what follows it never sees an old state
 const refresh = (force = false) => (newest = ask(force));
 let lent = null; // the question for everything that was asked because the server told of a write, while it is on its way: { all, answered, at }
 async function ask(force, heard = false) {
   const mine = ++turn, r = route(), had = wrote;
+  const began = Date.now(), mayStop = (takeBack = new AbortController());
   asking += 1;
-  askedAt = Date.now();
+  askedAt = began;
   try {
     // a screen gone to meanwhile takes that answer rather than ask the same again, unless the user has written something since
-    const all = !heard && lent?.answered === answeredWrites && Date.now() - lent.at < EVERY ? lent.all : api("state");
+    const all = !heard && lent?.answered === answeredWrites && Date.now() - lent.at < EVERY ? lent.all : api("state", undefined, mayStop.signal);
     if (heard) {
       lent = { all, answered: answeredWrites, at: Date.now() };
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
-    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(`chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`) : r.screen === "task" ? api(`tasks/${r.id}`) : null]);
+    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null]);
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
@@ -3071,15 +3354,28 @@ async function ask(force, heard = false) {
     if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
+    mayStop.abort(); // one of the two questions failed: the other is of no use alone and would go on beside the next ones
     if (route().key !== r.key) return;
     document.body.classList.add("offline");
     if (state && (shown === r.key || onScreen === r.key)) return;
+    if (earlyShown(r)) {
+      if (!err.status || err.status >= 500) return; // not reached, or too busy: what was read before stays, under the line that says so
+      answers.delete(chatPath(r)); // it may not be read any more
+    }
     if (state && isList(r)) { current = null; return draw(); } // what was there last, under the line that says so
     shown = onScreen = null;
     main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#now" }, "지금으로")));
   } finally {
     asking -= 1;
+    restUntil = Date.now() + Math.min(PATIENT, REST * (Date.now() - began));
   }
+}
+
+/** The last thing asked is given up for a new question, so that two of them are never on their way. */
+function askInstead() {
+  const old = takeBack;
+  refresh();
+  old?.abort();
 }
 
 /** Someone may be about to answer in the conversation on the screen. After an hour without an answer it is no longer about seconds. */
@@ -3119,7 +3415,7 @@ function allowed() {
 /** Told of something newer than what is on the screen: it is asked for, unless it may be on its way. Looked at again twice a second. */
 function heed() {
   if (!shownAt || latest === shownAt || document.visibilityState !== "visible") return;
-  if (asking || (underway && Date.now() - wroteAt < SOON)) return;
+  if (asking || resting() || (underway && Date.now() - wroteAt < SOON)) return;
   // a server started anew: the screen catches up at once, which is not the news that is spaced out
   if ((startOf(latest) !== startOf(shownAt) && Date.now() - heardAt >= GAP) || allowed()) { heardAt = Date.now(); newest = ask(false, true); }
 }
@@ -3247,7 +3543,11 @@ function draw(force = false) {
     document.body.classList.remove("beside");
     $("panel").hidden = true;
     $("panel").replaceChildren();
-    main.replaceChildren(...loadingScreen(r));
+    if (!earlyShown(r)) { // drawn once: the user may be reading in it
+      const before = remembered(r);
+      main.replaceChildren(...(before ? earlyScreen(r, before) : loadingScreen(r)));
+      if (before) main.querySelector(".scroll").scrollTop = main.querySelector(".scroll").scrollHeight;
+    }
     later = false;
     drawn = "";
     shown = onScreen = null;
@@ -3271,6 +3571,7 @@ function draw(force = false) {
   const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0, end = scroll ? scroll.scrollHeight - scroll.clientHeight - at < 60 : true;
   const top = scroll?.getBoundingClientRect().top, reading = same && !end && [...scroll.querySelectorAll("[data-message]")].find((m) => m.getBoundingClientRect().bottom > top), readAt = reading ? reading.getBoundingClientRect().top : 0;
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
+  const early = earlyPlace(r);
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
     ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
@@ -3319,6 +3620,9 @@ function draw(force = false) {
     if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
   }
   else if ((r.screen === "chats" || r.screen === "now") && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  if (early && !early.length && !r.message) body.scrollTop = 0;
+  const earlier = early?.length && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
+  if (earlier) body.scrollTop += earlier.getBoundingClientRect().top - early[1]; // goes on where the user was reading
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (box) {
@@ -3361,13 +3665,19 @@ addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen 
 });
 for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") { refresh(); listen(); return; }
+  if (document.visibilityState === "visible") {
+    if (asking && Date.now() - askedAt >= 2 * EVERY) askInstead(); // a phone that slept: that answer may never come
+    else if (!asking && Date.now() >= busyUntil) refresh();
+    listen();
+    return;
+  }
   question?.abort("hidden"); // a screen nobody looks at keeps no connection
   question = null;
 });
 setInterval(() => { // an answer still on its way gets time to arrive: asking again would throw it away
   if (document.visibilityState !== "visible") return;
-  if (Date.now() - askedAt >= (asking ? 2 * EVERY : hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
+  if (asking && Date.now() - askedAt >= PATIENT) askInstead();
+  else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
   if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && onScreen === route().key) draw();
