@@ -9,7 +9,7 @@ What to tell is derived from the tasks themselves, so the rules in store.py know
 
 import base64
 from concurrent.futures import Future, wait
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -174,7 +174,8 @@ _mine = threading.local()  # `held`: what this thread has reserved for its next 
 def reserved(url):
     """A place and a thread for one request to `url`, taken without waiting. Crowded means that neither is to be had.
 
-    The next `post` to `url` from this thread uses them. Leaving without one gives both back."""
+    The next `post` to `url` from this thread uses them. Leaving without one gives both back, also when interrupted.
+    Starting and ending the thread both wait, so this is not entered inside a write transaction."""
     flight, job = Flight(target(url).hostname), Future()
 
     def run():
@@ -189,25 +190,26 @@ def reserved(url):
             with _flights_lock:
                 _flights.discard(flight)
 
-    with _flights_lock:
-        if len(_flights) >= FLIGHTS or any(f.over and f.host == flight.host for f in _flights):
-            raise Crowded()
-        _flights.add(flight)  # the place is taken before the thread exists, so callers cannot overshoot
-    thread = threading.Thread(target=run, daemon=True)
+    thread, outer = threading.Thread(target=run, daemon=True), getattr(_mine, "held", None)
     try:
-        thread.start()
-    except RuntimeError:  # no memory for a thread
         with _flights_lock:
-            _flights.discard(flight)
-        raise Crowded() from None
-    outer, _mine.held = getattr(_mine, "held", None), (url, flight, job)
-    try:
+            if len(_flights) >= FLIGHTS or any(f.over and f.host == flight.host for f in _flights):
+                raise Crowded()
+            _flights.add(flight)  # the place is taken before the thread exists, so callers cannot overshoot
+        try:
+            thread.start()
+        except RuntimeError:  # no memory for a thread
+            raise Crowded() from None
+        _mine.held = url, flight, job
         yield
     finally:
         _mine.held = outer
-        if not job.done():  # never used
+        if not job.done():  # nothing was handed over: the place goes back here, and a thread that did come up ends at once
             job.set_result(None)
-            thread.join()
+            with _flights_lock:
+                _flights.discard(flight)
+            if thread.is_alive():
+                thread.join()
 
 
 def post(url, body, headers):
@@ -639,23 +641,28 @@ class Hooks:
         return db.execute("INSERT INTO reminders(id,sub,ref,reason,at,due) VALUES(?,?,?,?,?,?) RETURNING *",
                           (ident, s["id"], self._ref(db, first), first["reason"], now, now)).fetchone()
 
-    def _claim(self, sub, table, e, held):
+    def _outstanding(self, db, s, table, e):
+        """Is what this row would tell of still waiting?"""
+        if table == "reminders":
+            return any(row and row["reminder"] == e["id"] for _, _, row in self._entries(db, s))
+        return any(key == (e["ref"], e["turn"], e["reason"]) for key, _ in self._waiting(db, s, e["ref"]))
+
+    def _claim(self, sub, url, table, e):
+        """Reserve an attempt, if what was planned still holds. The request place was taken for `url`."""
         with self._write() as db:
             s = self._live(db, sub)
-            if not s:
+            if not s or s["url"] != url:
                 return
             if e is None:
                 e = self._group(db, s, self._now())
                 if not e:
                     return
-            elif table == "outbox" and not any(key == (e["ref"], e["turn"], e["reason"])
-                                                for key, _ in self._waiting(db, s, e["ref"])):
+            elif not self._outstanding(db, s, table, e):
                 return
             ref = e["ref"] if table == "reminders" else self._ref(db, e)
             now, tries = self._now(), e["tries"]
             # The last reservation is already terminal if the process dies or the result cannot be written.
             due = now + RETRY[tries] if tries < len(RETRY) else None
-            held.enter_context(reserved(s["url"]))  # before the claim: with no room, nothing is written
             won = db.execute(f"UPDATE {table} SET tries=tries+1,due=?,ended=? WHERE id=? AND tries=? AND due=?",
                              (due, now if due is None else None, e["id"], tries, e["due"]))
             if won.rowcount == 1:
@@ -681,12 +688,15 @@ class Hooks:
 
     def _deliver_one(self, sub):
         jobs = self._plan(sub)
-        start = time.monotonic()
+        known = jobs and self._do("SELECT url FROM subs WHERE id=?", sub)
+        if not known:
+            return
+        url, start = known[0]["url"], time.monotonic()
         for table, candidate in jobs:
             if time.monotonic() - start >= POST_LIMIT:
                 break  # yield the worker even if a slow peer keeps answering successfully
-            with ExitStack() as held:  # the place and thread for this send, given back however this ends
-                claim = self._claim(sub, table, candidate, held)
+            with reserved(url):  # taken before any write lock, and given back however this ends
+                claim = self._claim(sub, url, table, candidate)
                 if not claim:
                     continue
                 s, e, ref, due = claim
@@ -694,7 +704,7 @@ class Hooks:
                     # A reply or revocation may have committed while the group was being reserved.
                     with closing(self.store._connect()) as db:
                         s = self._live(db, sub)
-                        if not s or not any(row and row["reminder"] == e["id"] for _, _, row in self._entries(db, s)):
+                        if not s or not self._outstanding(db, s, table, e):
                             continue
                 try:
                     status = self._send(s, e["id"], e["reason"], ref, e["at"])
@@ -755,11 +765,18 @@ class Hooks:
                     subs.append(r)
         return row, item, gone, subs
 
-    def _claim_notice(self, who, held):
+    def _recovery_notice(self, who):
         with closing(self.store._connect()) as db:
             found = self._notice(db, who)
         if not found or found[1] and not found[3]:
             return  # waits, without a write lock, until it is read or somebody can take it
+        planned = found[3][0] if found[1] else None  # nothing left to point at: it is only marked, and nothing is reserved
+        with reserved(planned["url"]) if planned else nullcontext():
+            claim = self._claim_notice(who, planned)
+            if claim:
+                return self._send_notice(who, *claim)
+
+    def _claim_notice(self, who, planned):
         with self._write() as db:
             found = self._notice(db, who)  # decided again now that nobody else can write
             if not found:
@@ -769,10 +786,9 @@ class Hooks:
             if not item:
                 db.execute("UPDATE recovery_notice SET status='skipped',decided_at=? WHERE who=?", (now, who))
                 return
-            if not subs:
-                return
+            if not subs or not planned or (subs[0]["id"], subs[0]["url"]) != (planned["id"], planned["url"]):
+                return  # not whom the place was taken for: the next pass decides again
             s = subs[0]
-            held.enter_context(reserved(s["url"]))  # before 'sending': with no room, the notice waits as it was
             reason, ref, at = item
             same = row["event_id"] and (row["sub"], row["reason"], row["ref"]) == (s["id"], reason, ref)
             ident = row["event_id"] if same else "evt_" + secrets.token_hex(12)
@@ -780,12 +796,6 @@ class Hooks:
             db.execute("UPDATE recovery_notice SET status='sending',reason=?,ref=?,event_id=?,sub=?,decided_at=? WHERE who=?",
                        (reason, ref, ident, s["id"], now, who))
         return row, gone, s, ident, (reason, ref, at), now
-
-    def _recovery_notice(self, who):
-        with ExitStack() as held:
-            claim = self._claim_notice(who, held)
-            if claim:
-                return self._send_notice(who, *claim)
 
     def _send_notice(self, who, row, gone, s, ident, item, now):
         try:

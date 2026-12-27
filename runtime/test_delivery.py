@@ -1,7 +1,7 @@
 """Subscribed inbox events with synthetic clocks, callbacks and storage faults."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 import os
 from pathlib import Path
 import socket
@@ -16,7 +16,7 @@ from unittest.mock import patch
 import chat
 import hooks
 import recovery
-from hooks import DAY, RETRY, Hooks
+from hooks import DAY, LIFE, RETRY, Hooks
 from test_hooks import NEXT, URL, HooksCase
 from test_store import HOUR
 
@@ -575,6 +575,157 @@ class Delivery(HooksCase):
             self.assertEqual(self.told(), [])
         self.given_back(started, 1)
 
+    def check_writes_while_threads_wait(self):
+        """Another connection writes while a request thread is held at its start, or at its end; the pass sends once."""
+        made, waits, refused = [], [], []
+
+        def held(real, thread, *args):
+            if thread in made:
+                waits.append(real.__name__)
+                try:
+                    with closing(sqlite3.connect(self.path, timeout=0, isolation_level=None)) as writer:
+                        writer.execute("BEGIN IMMEDIATE")  # refused at once if the pass holds the write lock
+                        writer.execute("ROLLBACK")
+                except sqlite3.OperationalError as e:
+                    refused.append((real.__name__, str(e)))
+            return real(thread, *args)
+
+        start, join = threading.Thread.start, threading.Thread.join
+
+        def starting(thread):
+            if getattr(thread._target, "__qualname__", "") == "reserved.<locals>.run":
+                made.append(thread)
+            held(start, thread)
+
+        self.sent.clear()
+        with patch.object(threading.Thread, "start", starting), \
+                patch.object(threading.Thread, "join", lambda thread, *a: held(join, thread, *a)):
+            self.h.deliver()
+        self.assertEqual((waits[:1], refused, len(self.sent)), (["start"], [], 1))
+
+    def test_an_original_starts_its_thread_outside_the_write_lock(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        self.check_writes_while_threads_wait()
+        self.assertEqual(self.row(), (1, 1, 0))
+
+    def test_a_reminder_starts_its_thread_outside_the_write_lock(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        self.assertEqual(len(self.told()), 1)
+        self.now += HOUR
+        self.check_writes_while_threads_wait()
+        self.assertEqual(self.row("reminders"), (1, 1, 0))
+
+    def test_a_notice_starts_its_thread_outside_the_write_lock(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        self.restore()
+        self.check_writes_while_threads_wait()
+        self.assertEqual(self.notice(), "sent")
+
+    def overtaken(self, change, method="_claim"):
+        """A pass in which `change` happens once the place is taken and before the claim's transaction.
+        Returns what had been recorded by then."""
+        real, seen, places, started = getattr(self.h, method), [], [], self.requests()
+
+        def late(*args):
+            places.append(len(hooks._flights))
+            change()
+            seen.append(self.records())
+            return real(*args)
+
+        self.sent.clear()
+        with patch.object(self.h, method, late):
+            self.h.deliver()
+        self.assertEqual((places, hooks._flights), ([1], set()))
+        self.assertFalse(any(t.is_alive() for t in started))
+        return seen[0]
+
+    def changes(self, ref):
+        other = Hooks(self.s, "", self.receive)
+        return {"unsubscribed": lambda: self.ask("unsubscribe"),
+                "expired": lambda: setattr(self, "now", self.now + LIFE),
+                "handled": lambda: self.s.done("elm", ref, 1, "completed", "끝"),
+                "taken": other.deliver,
+                "moved": lambda: self.h._do("UPDATE subs SET url=?", URL + "moved")}
+
+    def test_a_claim_is_checked_again_after_the_place_is_taken(self):
+        for kind in ("original", "reminder", "reminder again"):
+            for what in ("unsubscribed", "expired", "handled", "taken", "moved"):
+                with self.subTest(kind=kind, what=what):
+                    self.setUp()
+                    self.real_post()
+                    self.ask("subscribe")
+                    ref = self.task("elm")["id"]
+                    if kind != "original":
+                        self.assertEqual(len(self.told()), 1)
+                        self.now += HOUR
+                    if kind == "reminder again":
+                        self.status = 500
+                        self.assertEqual(len(self.told()), 1)
+                        self.now += RETRY[0]
+                        self.status = 200
+                    found = self.overtaken(self.changes(ref)[what])
+                    self.assertEqual(self.records(), found)  # nothing written on top
+                    self.assertEqual(len(self.sent), int(what == "taken"))
+
+    def test_a_notice_is_decided_again_after_the_place_is_taken(self):
+        for what in ("unsubscribed", "expired", "handled", "taken", "moved", "another first"):
+            with self.subTest(what=what):
+                self.setUp()
+                self.real_post()
+                ids = {url: self.ask("subscribe", url=url)["result"]["id"] for url in (URL + "a", URL + "b")}
+                first, second = sorted(ids, key=ids.get)
+                self.ask("unsubscribe", url=first)
+                ref = self.task("elm")["id"]
+                self.restore()
+                changes = self.changes(ref) | {
+                    "unsubscribed": lambda: self.ask("unsubscribe", url=second),
+                    "another first": lambda: self.ask("subscribe", url=first)}
+                found = self.overtaken(changes[what], "_claim_notice")
+                self.assertEqual(len(self.sent), int(what == "taken"))
+                if what == "handled":
+                    self.assertEqual(self.notice(), "skipped")
+                else:
+                    self.assertEqual(self.records(), found)
+                if what == "another first":
+                    self.assertEqual(self.told(), [("assigned", ref)])
+                    self.assertEqual(self.sent[0][1]["X-MCP-Subscription-Id"], ids[first])
+
+    def test_nothing_to_send_takes_no_place(self):
+        self.real_post()
+        self.ask("subscribe")
+        started = self.requests()
+        self.h.deliver()
+        self.task("elm")
+        self.assertEqual(len(self.told()), 1)
+        self.h.deliver()
+        self.assertEqual(len(started), 1)
+
+    def test_a_notice_with_nothing_left_is_skipped_without_a_place(self):
+        self.real_post()
+        self.ask("subscribe")
+        ref = self.task("elm")["id"]
+        self.restore()
+        self.s.done("elm", ref, 1, "completed", "끝")
+        with patch.object(hooks, "FLIGHTS", 0):
+            self.h.deliver()
+        self.assertEqual(self.notice(), "skipped")
+
+    def test_a_notice_nobody_can_take_takes_no_place(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        self.restore()
+        self.ask("unsubscribe")
+        started = self.requests()
+        self.h.deliver()
+        self.assertEqual((started, self.notice()), ([], "pending"))
+
     def test_stuck_lookups_do_not_hold_back_a_healthy_subscription(self):
         for i in range(12):
             self.ask("subscribe", url=f"https://stuck{i}.example/")
@@ -605,6 +756,7 @@ class Delivery(HooksCase):
         with patch.object(hooks, "_https", lambda *a: (200, b"")):
             with patch.object(threading.Thread, "start", refusing("reserved.<locals>.run", 0)):
                 self.h.deliver()
+                self.assertEqual(self.ask("subscribe", url=URL + "x")["error"]["code"], -32015)  # as before: no answer
             self.assertEqual(self.row(), (0, 0, 1))
             self.assertEqual(hooks._flights, set())
             self.h.deliver()
@@ -686,9 +838,8 @@ class Delivery(HooksCase):
         sub = self.ask("subscribe")["result"]["id"]
         self.task("elm")
         stale, = self.h._plan(sub)
-        with ExitStack() as held:
-            _, e, _, due = self.h._claim(sub, *stale, held)
-            self.assertIsNone(self.h._claim(sub, *stale, held))
+        _, e, _, due = self.h._claim(sub, URL, *stale)
+        self.assertIsNone(self.h._claim(sub, URL, *stale))
         self.now = due
         self.status = 503
         self.assertEqual(len(self.told()), 1)
@@ -1168,6 +1319,26 @@ class Deadline(unittest.TestCase):
             self.assertTrue(wait_until(lambda: not hooks._flights), "a place was not given back")
             with self.assertRaises(ConnectionRefusedError):
                 self.post()
+
+    def test_an_interrupted_reservation_leaves_no_place_or_thread(self):
+        start = threading.Thread.start
+        for came_up in (True, False):
+            with self.subTest(came_up=came_up):
+                made = []
+
+                def interrupted(thread):
+                    made.append(thread)
+                    if came_up:
+                        start(thread)
+                    raise KeyboardInterrupt
+
+                with patch.object(threading.Thread, "start", interrupted), self.assertRaises(KeyboardInterrupt), hooks.reserved(URL):
+                    self.fail("nothing was to be reserved")
+                self.assertEqual(hooks._flights, set())
+                if not came_up:
+                    start(made[0])  # it may yet come up, and then it ends at once
+                made[0].join(2)
+                self.assertFalse(made[0].is_alive())
 
     def test_the_limit_is_counted_from_the_send_not_from_the_reservation(self):
         with patch.object(hooks, "_https", lambda url, body, headers, flight: (flight.left() and 200, b"")), hooks.reserved(URL):
