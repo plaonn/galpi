@@ -35,7 +35,7 @@ LIFE, SHORTEST, KEEP = 365 * DAY, 3600, 30 * DAY  # the longest life with an end
 NEVER = 1 << 40  # granted only when asked for; ends by unsubscribing or revoking the assistant
 RETRY = (30, 120, 600, 1800, 3600, 7200)
 POST_LIMIT = 10  # seconds for a whole request, name lookup included
-STRAYS = 8  # given up on and still running, at most; only a name lookup stays long
+FLIGHTS = 32  # request threads running at once, at most; only a name lookup outlives its deadline for long
 WORKERS = 3
 MOST = 20  # subscriptions per assistant
 TICK = 60
@@ -96,14 +96,15 @@ def target(url):
 
 
 class Crowded(TimeoutError):
-    """Too many earlier requests are still held by their name lookups. Nothing was sent."""
+    """No thread for this request, or an earlier one to its host is still stuck. Nothing was sent."""
 
 
 class Flight:
     """One request under a single deadline. Whoever waits may give up, and the connection goes with that."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, host):
         self.end, self.over, self.socket, self.lock = time.monotonic() + limit, False, None, threading.Lock()
+        self.host = host
 
     def left(self):
         left = self.end - time.monotonic()
@@ -164,20 +165,16 @@ def _https(url, body, headers, flight):
             return answer.status, answer.read(4096) if headers.get("webhook-id", "").startswith("msg_verification_") else b""
 
 
-_strays, _strays_lock = set(), threading.Lock()
+_flights, _flights_lock = set(), threading.Lock()  # the requests whose thread has not ended
 
 
 def post(url, body, headers):
     """`_https` within POST_LIMIT seconds.
 
     A socket timeout only bounds each read, so the request runs on a daemon thread and the caller stops waiting at the deadline.
-    A name lookup cannot be interrupted: its thread is left behind, and sends nothing afterwards."""
-    target(url)
-    with _strays_lock:
-        _strays.difference_update([t for t in _strays if not t.is_alive()])
-        if len(_strays) >= STRAYS:
-            raise Crowded()
-    flight, answer = Flight(POST_LIMIT), Future()
+    A name lookup cannot be interrupted: its thread is left behind, sends nothing afterwards, and until it ends
+    holds back further requests to that host only."""
+    flight, answer = Flight(POST_LIMIT, target(url).hostname), Future()
 
     def run():
         try:
@@ -186,9 +183,19 @@ def post(url, body, headers):
             answer.set_exception(e)
         finally:
             flight.close()
+            with _flights_lock:
+                _flights.discard(flight)
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
+    with _flights_lock:
+        if len(_flights) >= FLIGHTS or any(f.over and f.host == flight.host for f in _flights):
+            raise Crowded()
+        _flights.add(flight)  # the place is taken before the thread exists, so callers cannot overshoot
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError:  # no memory for a thread
+        with _flights_lock:
+            _flights.discard(flight)
+        raise Crowded() from None
     try:
         if not wait([answer], POST_LIMIT).done:
             raise TimeoutError()
@@ -196,8 +203,6 @@ def post(url, body, headers):
     finally:
         if not answer.done():
             flight.drop()
-            with _strays_lock:
-                _strays.add(thread)
 
 
 def signing_key(secret):
@@ -237,9 +242,16 @@ def spread(fn, items):
         except BaseException as e:
             broken.append(e)
 
-    workers = [threading.Thread(target=work, daemon=True) for _ in range(min(WORKERS, len(items)))]
-    for worker in workers:
-        worker.start()
+    workers = []
+    for _ in range(min(WORKERS, len(items))):
+        worker = threading.Thread(target=work, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:  # no memory for another: those already running do all of it
+            if not workers:
+                raise
+            break
+        workers.append(worker)
     for worker in workers:
         worker.join()
     if broken:
@@ -637,6 +649,13 @@ class Hooks:
                 db.execute(f"UPDATE {table} SET due=NULL,ended=? WHERE id=? AND tries=? AND due IS ?",
                            (self._now(), e["id"], e["tries"] + 1, due))
 
+    def _unclaim(self, table, e, due):
+        """Nothing was sent: undo this claim, unless the row has been claimed again since."""
+        with self._write() as db:
+            if not recovery.is_quarantined(db):
+                db.execute(f"UPDATE {table} SET tries=?,due=?,ended=NULL WHERE id=? AND tries=? AND due IS ?",
+                           (e["tries"], e["due"], e["id"], e["tries"] + 1, due))
+
     def _deliver_one(self, sub):
         jobs = self._plan(sub)
         start = time.monotonic()
@@ -655,6 +674,10 @@ class Hooks:
                         continue
             try:
                 status = self._send(s, e["id"], e["reason"], ref, e["at"])
+            except Crowded:
+                print("event held back", flush=True)
+                self._unclaim(table, e, due)
+                break
             except UNREACHABLE:
                 status = 0
             print(f"event status={status} try={e['tries'] + 1}", flush=True)
@@ -735,7 +758,10 @@ class Hooks:
                        (reason, ref, ident, s["id"], now, who))
         try:
             status = self._send(s, ident, reason, ref, at)
-        except (ConnectionRefusedError, socket.gaierror, Crowded):
+        except Crowded:  # nothing was sent: it waits as it was, with no retry used
+            self._do("UPDATE recovery_notice SET status=? WHERE who=? AND status='sending' AND event_id=?", row["status"], who, ident)
+            return
+        except (ConnectionRefusedError, socket.gaierror):
             status = 0  # nobody was there to take it
         except Exception:
             status = None  # it may have arrived: not sent twice

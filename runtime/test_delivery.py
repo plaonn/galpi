@@ -387,13 +387,184 @@ class Delivery(HooksCase):
                 self.s.done("elm", ref, 1, "completed", "끝")
                 self.h.forget("elm")
 
+    def row(self, table="outbox"):
+        """(attempts used, finished, no end time). A row not queued yet is a fresh one."""
+        rows = self.h._do(f"SELECT tries,due IS NULL,ended IS NULL FROM {table}")
+        return tuple(rows[0]) if rows else (0, 0, 1)
+
+    def held_back(self, table="outbox"):
+        """Passes over several retry intervals while no request can be made: the row must not move."""
+        before, status, down = self.row(table), self.status, set(self.h.down)
+        self.status = hooks.Crowded()
+        ids = set()
+        for delay in (*RETRY, HOUR):
+            self.assertEqual(len(self.told()), 1)
+            ids.add(self.sent[0][0]["eventId"])
+            self.assertEqual(self.row(table), before)
+            self.assertEqual(self.h.down, down)  # nothing is learned about the receiver
+            self.now += delay
+        self.status = status
+        ident, = ids
+        return ident
+
+    def test_a_held_back_attempt_costs_nothing(self):
+        self.ask("subscribe")
+        self.task("elm")
+        ident = self.held_back()
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual((self.sent[0][0]["eventId"], self.row()), (ident, (1, 1, 0)))
+
+    def test_a_held_back_last_attempt_is_not_ended(self):
+        self.ask("subscribe")
+        self.task("elm")
+        self.status = 500
+        for delay in RETRY:
+            self.assertEqual(len(self.told()), 1)
+            self.now += delay
+        ident = self.sent[0][0]["eventId"]
+        self.assertEqual(self.held_back(), ident)
+        self.assertEqual(self.row(), (6, 0, 1))
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual((self.sent[0][0]["eventId"], self.row()), (ident, (7, 1, 0)))
+
+    def test_a_held_back_reminder_costs_nothing(self):
+        self.ask("subscribe")
+        self.task("elm")
+        self.assertEqual(len(self.told()), 1)
+        self.now += HOUR
+        self.status = hooks.Crowded()
+        self.assertEqual(len(self.told()), 1)
+        ident = self.sent[0][0]["eventId"]
+        self.assertEqual(self.row("reminders"), (0, 0, 1))
+        self.assertEqual(self.held_back("reminders"), ident)
+        self.status = 200
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual((self.sent[0][0]["eventId"], self.row("reminders")), (ident, (1, 1, 0)))
+        self.now += 30 * DAY
+        self.assertEqual(self.told(), [])
+
+    def test_a_lost_give_back_costs_one_attempt_and_loses_nothing(self):
+        self.ask("subscribe")
+        self.task("elm")
+        deny = """CREATE TRIGGER deny BEFORE UPDATE ON outbox WHEN NEW.tries<OLD.tries
+                  BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"""
+        self.h._do(deny)
+        self.status = hooks.Crowded()
+        with self.assertRaises(sqlite3.Error):
+            self.h.deliver()
+        ident = self.sent[-1][0]["eventId"]
+        self.h._do("DROP TRIGGER deny")
+        self.now += RETRY[0]
+        with patch.object(self.h, "_unclaim", side_effect=SystemExit, create=True), self.assertRaises(SystemExit):
+            self.h.deliver()  # stopped before it could give the attempt back
+        self.restart()
+        self.now += RETRY[1]
+        self.status = 500
+        for delay in RETRY[2:]:
+            self.assertEqual(len(self.told()), 1)
+            self.assertEqual(self.sent[0][0]["eventId"], ident)
+            self.now += delay
+        self.h._do(deny)
+        self.status = hooks.Crowded()
+        with self.assertRaises(sqlite3.Error):
+            self.h.deliver()  # the seventh, lost: nothing more goes out under this id
+        self.h._do("DROP TRIGGER deny")
+        self.assertEqual(self.row(), (7, 1, 0))
+        self.status = 200
+        self.now += HOUR
+        self.assertEqual(len(self.told()), 1)
+        self.assertNotEqual(self.sent[0][0]["eventId"], ident)
+
+    def test_giving_back_never_undoes_another_servers_claim(self):
+        self.ask("subscribe")
+        self.task("elm")
+        other = Hooks(self.s, "", self.receive)
+
+        def overtaken(*args):
+            self.now += RETRY[0]
+            self.status = 500
+            other.deliver()
+            raise hooks.Crowded()
+
+        self.h.post = overtaken
+        self.h.deliver()
+        claimed = tuple(self.h._do("SELECT tries,due FROM outbox")[0])
+        self.assertEqual(claimed, (2, self.now + RETRY[1]))
+        self.now += RETRY[1]
+        self.h.post = self.receive
+        self.status = hooks.Crowded()
+        self.assertEqual(len(self.told()), 1)
+        self.assertEqual(self.row(), (2, 0, 1))
+
+    def test_stuck_lookups_do_not_hold_back_a_healthy_subscription(self):
+        for i in range(12):
+            self.ask("subscribe", url=f"https://stuck{i}.example/")
+        self.ask("subscribe")
+        self.task("elm")
+        release, reached = threading.Event(), []
+
+        def transport(url, *args):
+            if url != URL:
+                release.wait(20)  # as a name lookup that nothing interrupts
+                raise OSError()
+            reached.append(url)
+            return 200, b""
+
+        self.h.post = hooks.post
+        with patch.object(hooks, "_https", transport), patch.object(hooks, "POST_LIMIT", .2):
+            try:
+                self.h.deliver()
+                self.assertEqual(reached, [URL])
+            finally:
+                release.set()
+                wait_until(lambda: not getattr(hooks, "_flights", None))
+
+    def test_a_request_thread_that_cannot_start_costs_nothing(self):
+        self.ask("subscribe")
+        self.task("elm")
+        self.h.post = hooks.post
+        with patch.object(hooks, "_https", lambda *a: (200, b"")):
+            with patch.object(threading.Thread, "start", refusing("post.<locals>.run", 0)):
+                self.h.deliver()
+            self.assertEqual(self.row(), (0, 0, 1))
+            self.assertEqual(hooks._flights, set())
+            self.h.deliver()
+        self.assertEqual(self.row(), (1, 1, 0))
+
+    def test_fewer_workers_still_finish_and_none_runs_on_behind_an_error(self):
+        for i in range(4):
+            self.ask("subscribe", url=URL + str(i))
+        self.task("elm")
+        started = []
+        with patch.object(threading.Thread, "start", refusing("spread.<locals>.work", 1, started)):
+            self.assertEqual(len(self.told()), 4)
+        self.assertEqual([t.is_alive() for t in started], [False])
+        self.task("elm", title="다음")
+        with patch.object(threading.Thread, "start", refusing("spread.<locals>.work", 0)), self.assertRaises(RuntimeError):
+            self.told()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(self.told()), 4)
+
     def test_a_notice_held_back_by_abandoned_requests_is_tried_again(self):
+        def attempts():
+            return tuple(self.h._do("SELECT status,tries FROM recovery_notice WHERE who='elm'")[0])
+
         self.ask("subscribe")
         self.task("elm")
         self.restore()
-        self.status = hooks.Crowded()
+        for status, expected in (("pending", 0), ("retry", len(RETRY))):
+            self.status = hooks.Crowded()
+            for delay in (*RETRY, HOUR):
+                self.assertEqual(len(self.told()), 1)
+                self.assertEqual(attempts(), (status, expected))
+                self.now += delay
+            self.status = 503
+            for delay in RETRY if status == "pending" else ():
+                self.assertEqual(len(self.told()), 1)
+                self.now += delay
+        self.status = 200
         self.assertEqual(len(self.told()), 1)
-        self.assertEqual(self.notice(), "retry")
+        self.assertEqual(attempts(), ("sent", len(RETRY) + 1))
 
     def test_refusals_do_not_use_up_the_next_subscription_retries(self):
         for i in range(len(RETRY) + 1):
@@ -682,6 +853,20 @@ def dialer(address):
     return connect
 
 
+def refusing(target, allow, started=None):
+    """Thread.start that runs out of memory for `target` threads after `allow` of them."""
+    start, seen = threading.Thread.start, [] if started is None else started
+
+    def go(thread):
+        if getattr(thread._target, "__qualname__", "") == target:
+            if len(seen) >= allow:
+                raise RuntimeError("can't start new thread")
+            seen.append(thread)
+        start(thread)
+
+    return go
+
+
 def wait_until(check):
     end = time.monotonic() + 3
     while not check() and time.monotonic() < end:
@@ -697,11 +882,13 @@ class Deadline(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.threads = threading.active_count()
+        # runs after the cleanups that let stuck requests go: the next test starts with every place free
+        self.addCleanup(wait_until, lambda: not getattr(hooks, "_flights", None))
 
-    def post(self, ident="evt_test"):
+    def post(self, ident="evt_test", url=URL):
         began = time.monotonic()
         try:
-            return hooks.post(URL, b"{}", {"webhook-id": ident})
+            return hooks.post(url, b"{}", {"webhook-id": ident})
         finally:
             self.took = time.monotonic() - began
 
@@ -865,23 +1052,51 @@ class Deadline(unittest.TestCase):
         self.assertTrue(wait_until(lambda: threading.active_count() <= self.threads), "a thread stayed")
         self.assertEqual(connected, [])
 
-    def test_abandoned_requests_do_not_pile_up(self):
+    def test_only_the_host_that_is_stuck_is_held_back(self):
         release, asked, connected = self.stalled_names()
-        def held():
-            return sum(t.is_alive() for t in hooks._strays)
+        with self.assertRaises(TimeoutError):
+            self.post()
+        with self.assertRaises(hooks.Crowded):
+            self.post()
+        self.assertLess(self.took, self.LIMIT / 2)
+        self.assertEqual(len(asked), 1)
+        with self.assertRaises(TimeoutError) as other:
+            self.post(url="https://other.example/")
+        self.assertNotIsInstance(other.exception, hooks.Crowded)
+        self.assertEqual(len(asked), 2)
+        release.set()
+        self.assertTrue(wait_until(lambda: not hooks._flights))
+        with self.assertRaises(ConnectionRefusedError):
+            self.post()
 
-        with patch.object(hooks, "STRAYS", 2):
-            for _ in range(2):
-                with self.assertRaises(TimeoutError):
-                    self.post()
-            with self.assertRaises(hooks.Crowded):
-                self.post()
-            self.assertLess(self.took, self.LIMIT / 2)
-            self.assertEqual((len(asked), held()), (2, 2))
+    def test_requests_made_at_once_stay_within_the_limit(self):
+        release, asked, connected = self.stalled_names()
+        refused = []
+
+        def one(i):
+            try:
+                self.post(url=f"https://h{i}.example/")
+            except TimeoutError as e:
+                refused.append(isinstance(e, hooks.Crowded))
+
+        with patch.object(hooks, "FLIGHTS", 4, create=True):
+            with ThreadPoolExecutor(12) as pool:
+                list(pool.map(one, range(12)))
+            self.assertEqual((len(asked), sum(refused), len(refused)), (4, 8, 12))
             release.set()
-            self.assertTrue(wait_until(lambda: not held()))
+            self.assertTrue(wait_until(lambda: not hooks._flights), "a place was not given back")
             with self.assertRaises(ConnectionRefusedError):
                 self.post()
+
+    def test_requests_to_a_healthy_host_run_side_by_side(self):
+        together = threading.Barrier(2, timeout=.3)
+
+        def transport(*args):
+            together.wait()
+            return 200, b""
+
+        with patch.object(hooks, "_https", transport), ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(lambda _: self.post(), range(2))), [(200, b"")] * 2)
 
 
 class Stopping(unittest.TestCase):
