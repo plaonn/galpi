@@ -56,6 +56,8 @@ The first screen, a conversation and a task are read from a snapshot that never 
 
 One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list, but whoever has waited 2 seconds goes before all who came later. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
 
+The list is kept in memory as it was last made and given again to whoever may see it, while nothing was written since, the registered assistants are the same and no moment has passed at which the same records would be told differently. It is never older than 10 seconds, because what a program beside the server writes is not noticed otherwise. Signing in is looked at for every request. See `kept.py`.
+
 ## Upgrading an existing installation
 
 The consent, appearance, journal and backup formats are unchanged. The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
