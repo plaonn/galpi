@@ -64,7 +64,7 @@ The list is kept in memory as it was last made and given again to whoever may se
 
 ## Upgrading an existing installation
 
-The consent, appearance, journal and backup formats are unchanged. The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
+Existing consents stay valid and the journal and backup formats are unchanged. The record store gains `said`, by which a message sent again is recognised, and `hidden_turns`; the files of connections and appearance gain tables too ([How assistants look](#how-assistants-look)). They are made at the first start; the program from before reads and writes the records and leaves them alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
 
 - Pass `--data` to `admin.py` and `server.py`, and set `GALPI_PORT` if the previous port is not `8000`.
 - Set the ChatGPT and Claude origins, the preissued client label and callback, and the login cookie prefix to the values the existing registrations use. `oauth.json` must name the same preissued label. A changed cookie prefix or callback ends that sign-in path.
@@ -124,6 +124,18 @@ A branch can also carry an optional purpose (지향점): one line of at most 200
 - The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
 - The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
 - A record counts only while the branch still belongs to the assistant it was written for.
+
+## How assistants look
+
+The owner sets a colour and a picture for an assistant on the screen (`비서 모양`). They are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.
+
+An assistant hidden or shown while `read_looks` runs is left out of that answer.
+
+`propose_looks` puts changes for several assistants together and changes no look. Only the owner applies it, on the same screen, after seeing each one as it is and as it would be. All of it is written in one transaction or none: not if a target's or the proposer's registration, a target's colour or picture, or a target's hiding changed since it was proposed, also when it was changed back. Hiding the proposer alone does not end it. A refused one is closed. A new proposal takes the place of that assistant's waiting one. The same request sent again answers with the proposal made then, in its present state, and brings nothing back; to ask for the same changes again, read anew and give another reason. There is no tool that applies or turns down a proposal. A given picture passes the same check as one chosen on the screen (96×96 PNG, written anew from its pixels).
+
+A registration can be the same again after it was something else, so a proposal also keeps marks that do not come back. The file of connections records every new consent for a name (`consented`). The token file and `oauth.json` keep no history: **any** later writing of either, for whatever name, ends every waiting proposal. Hiding is counted in the record store (`hidden_turns`) and looks in the appearance file (`revisions`), by database triggers in the same transaction, so what an earlier version of the program changes is counted once this version has opened the file. What that version did before then, and edits that bypass or remove the triggers, are not; nor is a clock set back that brings an expired connection to life.
+
+The appearance file gains the tables `revisions`, `proposals` and `proposal_looks` at first use; the `looks` table is unchanged and an earlier program reads and writes it as before. After upgrading, refresh the connector's tool list and reload open screens.
 
 ## Assistant succession
 
