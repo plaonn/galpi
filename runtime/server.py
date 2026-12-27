@@ -259,7 +259,7 @@ def build(store, hooks, chats):
         steps는 내 갈래에 둔 걸음 목록의 요약입니다(상태, 진행 중, 다음 걸음). 전체는 read_steps로 읽습니다.
         started_from은 이 대화가 시작된 다른 대화의 메시지이고, threads는 그 메시지에서 갈라진 대화입니다.
         메시지마다 그것이 있는 대화에서 답하세요.
-        chain은 함께 실은 앞선 답장(ancestors)에서 빠지거나 잘린 양이고, 나머지는 read_context로 읽습니다.
+        chain은 함께 실은 앞선 답장(ancestors)에서 빠지거나 잘린 양입니다. 갈래가 처음 갈라진 말의 chain은 read_context로, 기다리는 말의 chain은 그 안의 next대로 읽습니다.
         origin은 처음 갈라진 자리이고, later는 그 뒤 그 대화에 오간 말의 개수입니다.
         archive는 내 대화를 지금 보관할 수 있는지입니다(읽기만 하며 보관하지 않음).
         메시지의 files는 사용자가 나에게 보여 준 첨부입니다. 내용은 read_attachment로 읽습니다.

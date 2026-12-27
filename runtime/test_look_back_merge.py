@@ -2,7 +2,7 @@
 from contextlib import closing
 import json
 from test_permission_effects import Permissions
-from look_back import lookup, _handed, _button_lines, _ends
+from look_back import lookup, _handed, _button_lines, _ends, _found, _items
 from test_purpose import Branching
 
 class HistoryIntegration(Permissions):
@@ -53,9 +53,11 @@ class HistoryIntegration(Permissions):
         self.c.decide(d, '직접 적은 합성 선택')
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
         self.assertEqual((item['value'], item['unread']), ('', True))
+        self.assertEqual(next(x for x in lookup(self.s, self.h)['items'] if x['id'] == d)['value'], '직접 적은 합성 선택')
         self.c.read(self.h, me='elm')
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
         self.assertEqual(item['value'], '직접 적은 합성 선택')
+        self.assertNotIn('unread', item)
 
     def test_legacy_decision_without_id_hides_unreceived_free_text(self):
         t = self.work()
@@ -64,9 +66,65 @@ class HistoryIntegration(Permissions):
         with closing(self.s._connect()) as db:
             db.execute('DROP TRIGGER events_no_update')
             db.execute("UPDATE events SET data=json_remove(data,'$.decision','$.messages_through') WHERE ref=? AND action='결정'", (t,))
+            db.execute('DROP TRIGGER review_epoch_UPDATE')
+            db.execute('UPDATE review_epoch SET through_event=(SELECT MAX(id) FROM events)')
             db.commit()
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
         self.assertEqual((item['value'], item['unread']), ('', True))
+        self.c.read(self.h, me='elm')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual(item['value'], '옛 직접 입력')
+        self.assertNotIn('unread', item)
+
+    def test_succession_shows_choice_without_exposing_old_conversation(self):
+        from store import USER, Refused
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='승계 선택', kind='choice')
+        self.c.decide(d, '합성 직접 선택')
+        self.c.read(self.h, me='elm')
+        preview = self.s.succession_preview('elm')
+        self.s.succeed(USER, 'elm', 'lark', basis=preview['basis'], once='b' * 32, source='web_ui')
+        heir = self.home['lark']
+        read = self.c.read(heir, me='lark')
+        self.assertEqual(self.s.get(t)['worker'], 'lark')
+        task = next(x for x in read['tasks'] if x['id'] == t)
+        self.assertEqual(next(x for x in task['decisions'] if x['id'] == d)['choice'], '합성 직접 선택')
+        self.assertEqual(next(x for x in self.c.about(t)['decisions'] if x['id'] == d)['choice'], '합성 직접 선택')
+        item = next(x for x in lookup(self.s, heir, 'lark')['items'] if x['id'] == d)
+        self.assertEqual(item['value'], '합성 직접 선택')
+        self.assertNotIn('unread', item)
+        with self.assertRaises(Refused):
+            lookup(self.s, self.h, 'lark')
+
+    def test_free_text_choices_share_one_unread_message_query(self):
+        t = self.work()
+        for i in range(3):
+            d = self.decision(t, effects=None, options=['가', '나'], title=f'선택 {i}', kind='choice')
+            self.c.decide(d, f'직접 입력 {i}')
+        statements = []
+        with closing(self.s._connect()) as db:
+            keys = _found(db, int(self.h[2:]))
+            db.set_trace_callback(statements.append)
+            _items(db, int(self.h[2:]), keys, 'elm', 0)
+        queries = [s for s in statements if 'SELECT task,at,text FROM messages WHERE chat=' in s]
+        self.assertEqual(len(queries), 1)
+
+    def test_same_second_other_task_or_text_does_not_hide_choice(self):
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
+        self.c.decide(d, '직접 입력')
+        self.c.read(self.h, me='elm')
+        other = self.work('다른 일')
+        with closing(self.s._connect()) as db:
+            decided = db.execute('SELECT decided_at FROM decisions WHERE id=?', (int(d[2:]),)).fetchone()[0]
+            db.executemany('INSERT INTO messages(chat,sender,text,at,task) VALUES(?,?,?,?,?)', [
+                (int(self.h[2:]), 'user', '‘합성 선택’은(는) 이렇게 정했어: 직접 입력', decided, int(other[2:])),
+                (int(self.h[2:]), 'user', '같은 시각의 다른 사용자 말', decided, int(t[2:])),
+            ])
+            db.commit()
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual(item['value'], '직접 입력')
+        self.assertNotIn('unread', item)
 
     def test_requester_only_succession_does_not_hide_talk(self):
         t = self.work()

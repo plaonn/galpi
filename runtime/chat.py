@@ -52,6 +52,7 @@ import re
 
 import contracts as ct
 import look_back
+from look_back import DECIDED
 import review as rv
 from kept import Told
 from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
@@ -166,7 +167,6 @@ SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing 
 # same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
 ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
-DECIDED = "‘{}’은(는) 이렇게 정했어: {}"
 ANSWERED, ANSWERS = "‘{}’에는 이렇게 답했어: {}", {"grant": "허용", "deny": "허용하지 않음"}  # for the two buttons of a permission question
 USE_BUTTONS = "권한을 묻는 {}에는 버튼으로만 답합니다. 아직 {}하지 않았습니다. 적은 말은 ‘직접 쓰기 · 물어보기’로 보내 주세요."
 STALE_SCREEN = "화면이 바뀌어 아직 정하지 않았습니다. 새로고침해 각 선택이 허용인지 확인하고 다시 골라 주세요."

@@ -25,6 +25,7 @@ PART = 2000  # characters of one message at once
 NEIGHBORS = 3
 SKIP = 8  # words not yet received that are stepped over one by one; past that the last received one is taken
 SYSTEM = "system"  # as in chat.py: the program itself
+DECIDED = "‘{}’은(는) 이렇게 정했어: {}"  # what is said for the user when they choose; chat.py writes it, told back here
 KINDS = {"D": "decisions", "C": "answers", "T": "ended_tasks"}  # in the order the screen picks its one line
 
 # `notice` is on every answer. Where there is also a `note`, the note says what concerns later words and the notice does not say it twice.
@@ -154,7 +155,7 @@ def _button_lines(db, rows):
     consent = {r[0] for r in db.execute(
         "SELECT json_extract(data,'$.message') FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND actor=?"
         " AND action IN ('보고 동의','보고 동의 취소')", (refs, USER))}
-    chosen = {(d["task"], d["decided_at"], f"‘{d['title']}’은(는) 이렇게 정했어: {d['choice']}") for d in db.execute(
+    chosen = {(d["task"], d["decided_at"], DECIDED.format(d['title'], d['choice'])) for d in db.execute(
         "SELECT task,decided_at,title,choice FROM decisions WHERE decided_at IN (SELECT value FROM json_each(?))"
         " AND task IN (SELECT value FROM json_each(?))", (_list({m["at"] for m in rows}), tasks))}
     stopped = {t["id"]: (t["closed_at"], f"‘{t['title']}’은(는) 그만해도 돼.") for t in db.execute(
@@ -251,10 +252,6 @@ def _decisions(db, ids):
     same = db.execute("SELECT id,task,title FROM decisions WHERE choice IS NOT NULL AND task IN (SELECT value FROM json_each(?))"
                       " AND title IN (SELECT value FROM json_each(?)) ORDER BY id",
                       (_list({d["task"] for d in rows}), _list({d["title"] for d in rows}))).fetchall()
-    boundaries = {data.get('messages_through') for actor, data in chosen.values() if actor == USER and data.get('messages_through') is not None}
-    notices = {r['boundary']: r for r in db.execute(
-        "SELECT j.value boundary,m.id,m.chat,m.sender,m.task,m.at,m.text FROM json_each(?) j LEFT JOIN messages m"
-        " ON m.id=(SELECT MIN(id) FROM messages WHERE id>j.value)", (_list(boundaries),))} if boundaries else {}
     out = {}
     for d in rows:
         actor, data = chosen.get(f"D-{d['id']}", (None, {}))
@@ -266,8 +263,7 @@ def _decisions(db, ids):
         if item['permission_question']:
             item['effect'] = effects.get(f"D-{d['id']}")
         if d['choice'] not in json.loads(d['options']):
-            notice = notices.get(data.get('messages_through'))
-            item['_notice'] = dict(notice) if notice and notice['sender'] == USER and notice['task'] == d['task'] and notice['at'] == d['decided_at'] and notice['text'] == f"‘{d['title']}’은(는) 이렇게 정했어: {d['choice']}" else None
+            item['_choice_key'] = (d['task'], d['decided_at'], DECIDED.format(d['title'], d['choice']))
         out[d["id"]] = item, data.get("messages_through")
     return out
 
@@ -334,6 +330,12 @@ def _items(db, chat, keys, me, upto):
     for _, letter, ident in keys:
         of[letter].append(ident)
     decisions = _decisions(db, of["D"]) if of["D"] else {}
+    choices = {item['_choice_key'] for item, _ in decisions.values() if '_choice_key' in item}
+    unread_choices = set()
+    if me is not None and choices:
+        unread_choices = {(r['task'], r['at'], r['text']) for r in db.execute(
+            "SELECT task,at,text FROM messages WHERE chat=? AND id>? AND sender=? AND task IN (SELECT value FROM json_each(?))",
+            (chat, upto, USER, _list({key[0] for key in choices})))}
     answers = _answers(db, chat, of["C"]) if of["C"] else {}
     tasks = _tasks(db, chat, of["T"]) if of["T"] else {}
     after = _later_words(db, chat) if keys else None
@@ -344,10 +346,8 @@ def _items(db, chat, keys, me, upto):
         asked = written = None
         if letter == "D":
             item, boundary = decisions[ident]
-            if '_notice' in item:
-                notice = item.pop('_notice')
-                if me is not None and (not notice or notice['chat'] != chat or notice['id'] > upto):
-                    item |= {'value': '', 'cut': False, 'unread': True}
+            if '_choice_key' in item and item.pop('_choice_key') in unread_choices:
+                item |= {'value': '', 'cut': False, 'unread': True}
         elif letter == "C":
             item, boundary, asked = answers[ident]
             if me is not None and item["source"] != "비서가 옮긴 답" and (not boundary or boundary > upto):
