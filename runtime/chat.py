@@ -480,6 +480,7 @@ GUIDED = ("사용자가 이 프로젝트의 대화에 참고하라고 등록한 
 FLAGGED = ("나중에 하겠다는 말로 보여 사용자에게 ‘맡은 기록 없음’으로 보입니다. 정말 할 일이면 create_task로 맡고, 맡았거나 이미 끝난 일이면 my_warnings로 확인해 settle_warning으로 정리하세요. " + "{}")
 SETTLED = ("tracked", "done", "not_a_promise")  # what an assistant can say about a warning
 SHIFTED = "대화 옮김"  # in the history of a task: it belongs to another conversation from here on
+OLD_NAME = "증거로 읽는 이름"  # in the events of a branch: see `_old_name`
 TRACKS = {True: "추적으로 표시", False: "일반 작업으로 표시"}  # the same, when somebody says which kind of work it is
 TRACKING = ("표시만 바뀌었습니다. 조회와 next_check는 지금까지처럼 이어 가세요. 알릴 변화가 생기면 contact_user에 ref={0}을 적으세요. 사용자가 새 소식을 받을 갈래를 따로 정했을 때만 그 갈래를 chat에 함께 적으세요. "
             "사용자가 고르거나 확인할 것이 생기면 propose_decision이나 done을 쓰고, 지켜보는 일을 넘어 직접 할 일이 되면 tracking을 false로 되돌리세요.")
@@ -651,11 +652,22 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         if auto != 1 and not explicit:
             return
         c = db.execute("SELECT * FROM chats WHERE id=?", (chat,)).fetchone()
-        if self._nameless(c) or c["auto"] == 3:
+        old = self._old_name(db, chat)
+        was = old or c
+        if self._nameless(was) or was["auto"] == 3:
             extract = (first_line if auto == 1 else preview) if excerpt else subject
             name = extract(text)
-            if name:
+            if name and old:  # the name shown stays as the assistant gave it
+                self.s._log(db, int(self.s.clock()), SYSTEM, f"H-{chat}", OLD_NAME, title=name, auto=auto)
+            elif name:
                 db.execute("UPDATE chats SET title=?,auto=? WHERE id=?", (name, auto, chat))
+
+    def _old_name(self, db, chat):
+        """A name an assistant gives is kept and shown even where it says nothing ('좋아'). Clearing a warning takes a branch's name as proof, and nothing
+        changes there: {title, auto} as the branch would stand had such a name been passed over or held only for now, or None where both are the same."""
+        e = db.execute("SELECT data FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"H-{chat}", OLD_NAME)).fetchone()
+        had = json.loads(e["data"]) if e else {}
+        return had if had.get("title") else None
 
     def _post(self, db, now, chat, sender, text, task=None, contact=None, how=None, loose=0, about=None):
         """What an assistant says reaches the user: a conversation that was put away opens again, that one only. What the user says there needs it open."""
@@ -1446,7 +1458,9 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         if (m["about"] or m["contact"] or self._written(db, m) or not self._said_since(db, t, m)
                 or m["chat"] != t["chat"] or m["task"] not in (None, t["id"]) or self._aimed(db, m["id"])):
             return False
-        if _mentioned_task_ids(m["text"]) - {t["id"]}:
+        # Another task's number in the words stands in the way unless the user themselves put these very words on this work.
+        if _mentioned_task_ids(m["text"]) - {t["id"]} and not db.execute(
+                "SELECT 1 FROM own_tasks WHERE message=? AND task=?", (m["id"], t["id"])).fetchone():
             return False
         for parent in db.execute("SELECT p.* FROM reply_edges r JOIN messages p ON p.id=r.parent WHERE r.message=?", (m["id"],)):
             if (parent["chat"] != t["chat"] or parent["task"] not in (None, t["id"])
@@ -1754,16 +1768,17 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         anchor = self._origin(db, c)
         if not anchor or anchor["chat"] != source or anchor["who"] != warning["sender"]:
             return False
+        name = (self._old_name(db, child) or c)["title"]
         if anchor["id"] != warning["id"]:
             previous = db.execute("SELECT id FROM messages WHERE chat=? AND id<? ORDER BY id DESC LIMIT 1",
                                   (source, warning["id"])).fetchone()
             if (anchor["sender"] != USER or not previous or previous[0] != anchor["id"] or anchor["contact"] or anchor["about"]
-                    or anchor["how"] != "answered" or anchor["handled_at"] != warning["at"] or c["title"] not in anchor["text"]):
+                    or anchor["how"] != "answered" or anchor["handled_at"] != warning["at"] or name not in anchor["text"]):
                 return False
-        if not child_delivery(warning["text"], c["title"], child, result["text"]):
+        if not child_delivery(warning["text"], name, child, result["text"]):
             return False
-        if not re.search(r"H-\d+", warning["text"]) and db.execute(
-                "SELECT 1 FROM chats WHERE parent=? AND title=? AND id<>?", (source, c["title"], child)).fetchone():
+        if not re.search(r"H-\d+", warning["text"]) and any(
+                (self._old_name(db, o["id"]) or o)["title"] == name for o in db.execute("SELECT id,title FROM chats WHERE parent=? AND id<>?", (source, child))):
             return False  # a branch name alone must identify one destination
         if (result["at"] < warning["at"] or result["about"] or result["sender"] != c["who"]
                 or self._said_loose(db, result["id"]) or self._unanswered(db, child)):
@@ -1945,7 +1960,9 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         def work(db, now):
             if not task:
                 start = self._mine(db, me, message) if message is not None else None
-                c = self._open(db, now, self.s._member(me), title if naming or means(title) else "", start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming))
+                c = self._open(db, now, self.s._member(me), title, start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming))
+                if title and not naming and not means(title):  # as proof the branch is still without a name
+                    self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME, title=NEW, auto=2)
                 if start and not title:  # a branch from one of my messages starts with its first words
                     self._name(db, c["id"], start["text"], 3, excerpt=True, explicit=True)
                     c = db.execute("SELECT * FROM chats WHERE id=?", (c["id"],)).fetchone()  # the row above predates the provisional title
@@ -2542,8 +2559,9 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         ev = self._review_terms_eval(db, t, summary, evidence, contract)
         return ev["reason"] if ev["state"] == "held" else None
 
-    def _check_quote_message(self, db, m, quote, quote_start, quote_end):
-        """Structural provenance check: direct user message, exact literal quote span, not inside quotes/blockquote/code."""
+    def _check_quote_message(self, db, m, quote, quote_start, quote_end, *, within_quotes=False):
+        """Structural provenance check: direct user message, exact literal quote span, not inside quotes/blockquote/code.
+        within_quotes: only for a task-wide hold. It adds a review and takes nothing away, so words the user quoted may ground it."""
         if not m or m["sender"] != USER or self._written(db, m) or m["contact"] is not None or m["about"] is not None:
             raise Refused("사용자가 대화에 직접 남긴 메시지만 근거로 지정할 수 있습니다. 비서 메시지, record_answer, 버튼 자동 메시지, 되물은 말은 근거가 되지 않습니다.")
         if type(quote_start) is not int or type(quote_end) is not int or quote_start < 0 or quote_end <= quote_start or quote_end > len(m["text"]):
@@ -2551,7 +2569,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         if not isinstance(quote, str) or m["text"][quote_start:quote_end] != quote:
             raise Refused("quote가 source_message의 quote_start..quote_end 원문과 글자 그대로 일치해야 합니다.")
         clean("인용 원문", quote, limit=2000)
-        if _is_quoted_span(m["text"], quote_start, quote_end):
+        if not within_quotes and _is_quoted_span(m["text"], quote_start, quote_end):
             raise Refused("인용문·코드 블록·들여쓰기·옮긴 말 안의 구절은 사용자의 직접 지시 근거가 될 수 없습니다.")
 
     def _message_bound_to_task(self, db, t, m):
@@ -2672,7 +2690,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             else:
                 m = db.execute("SELECT * FROM messages WHERE id=?", (source_message,)).fetchone()
                 if term == "release" or not (m["contact"] or m["about"]):
-                    self._check_quote_message(db, m, quote, quote_start, quote_end)
+                    self._check_quote_message(db, m, quote, quote_start, quote_end, within_quotes=term == "hold" and scope == "task")
                 else:
                     ct.require(quote == text and scope == "task")
                 if term == "release":
@@ -2681,8 +2699,10 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                     pattern = _RESULT_RELEASE if scope == "result" else _TASK_RELEASE
                     if not _exact_command(pattern, text, quote):
                         raise Refused("검수 해제는 이 작업 또는 이 결과에 대한 명시적인 전체 지시와 인용 범위가 일치해야 합니다.")
-                elif src["route"] == "unassigned" and (named := _mentioned_task_ids(text)) and t["id"] not in named:
-                    # A hold only adds a restriction: words that name this task may name others too.
+                elif (src["route"] == "unassigned" and (named := _mentioned_task_ids(text)) and t["id"] not in named
+                      and not (scope == "task" and self._direct_reopen_bound(db, t, m) and self._same_line(db, t, m))):
+                    # A hold only adds a restriction: words that name this task may name others too, and a task-wide one also stands on
+                    # words that only name another where they answer this work and nothing above them is about other work.
                     raise Refused("다른 작업 번호를 언급한 메시지입니다.")
                 elif scope == "result":
                     self._message_bound_to_task(db, t, m)
@@ -3008,9 +3028,13 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
                 if any(counts[key] for key in (ASKS_USER if me == USER else STOPS_ASSISTANT) if key != "words"):
                     raise Refused(f"{'와 '.join(left)}가 있습니다. " + ("그래도 보관하려면 다시 확인해 주세요." if me == USER else "보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다."), counts)
-            auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1 if naming or means(title) else 2
+            auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1
             since = c["archived_at"] if archived is None else c["archived_at"] or now if archived else None
             db.execute("UPDATE chats SET title=?,auto=?,archived_at=? WHERE id=?", (title or c["title"], auto, since, c["id"]))
+            if title and auto and not naming and not means(title):  # held only for now where a name is replaced or read as proof
+                self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME, title=title, auto=2)
+            elif title and self._old_name(db, c["id"]):
+                self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME)  # what it is called now is its name either way
             if since and not c["archived_at"] and db.execute(
                     "SELECT 1 FROM messages m JOIN events e ON e.ref='message-'||m.id AND e.action='메시지 계약' "
                     "WHERE m.chat=? AND m.loose AND json_extract(e.data,'$.contract.responsibility')='archive'", (c["id"],)).fetchone():
@@ -3675,7 +3699,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             for step in listed["steps"] if listed else ():
                 if "task" in step:
                     tasks.setdefault(number(step["task"], "T"), self.s._task(db, number(step["task"], "T")))
-            for i in {m["task"] for m in rows if m["task"]} | {t for m in rows for t in noted.get(m["id"], ())}:
+            under = self._said_under(db, c, rows)
+            for i in {m["task"] for m in rows if m["task"]} | {t for m in rows for t in noted.get(m["id"], ())} | set(under.values()):
                 tasks.setdefault(i, self.s._task(db, i))
             asked = db.execute("SELECT q.*,(SELECT group_concat(id) FROM messages WHERE about='C-'||q.id AND handled_at IS NULL) asking FROM contacts q JOIN messages m ON m.contact=q.id"
                                " WHERE m.chat=? AND m.sender<>? AND q.status='open' ORDER BY q.id", (c["id"], USER)).fetchall()
@@ -3702,7 +3727,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                     "own": [f"T-{t['id']}" for t in own],  # the tasks that belong here
                     "standing": self._standing_list(db, chat=c["id"], active_only=False),
                     "cards": self._cards_view(db, c["id"]),  # what waits for the user here; new words name which of them they end
-                    "messages": self._messages_view(db, now, c, rows, on),
+                    "messages": self._messages_view(db, now, c, rows, on, under),
                     "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()},
                     "context": look_back.summary(db, c["id"])} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {}) | self._purpose_screen(db, c)
 
@@ -3715,8 +3740,23 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             noted.setdefault(a["message"], []).append(a["task"])
         return noted
 
-    def _messages_view(self, db, now, c, rows, on):
-        """Messages of one conversation as the user's screen shows them, for the whole screen and for the one just sent. on: message -> its files."""
+    def _said_under(self, db, c, rows):
+        """Message -> the task one of my loose answers is shown under, for the user's screen alone. Only an answer flagged as belonging to no work, sent
+        without a contract and naming no task or question, where the user themselves put every one of their words it answers on that same task. It is
+        read from the records each time and written nowhere: the message still belongs to no task for every warning, question, waiver and decision."""
+        out = {}
+        for m in rows:
+            if m["sender"] != c["who"] or m["task"] or m["contact"] or not (m["loose"] or self._said_loose(db, m["id"])) or ct.receipt(db, m["id"]):
+                continue
+            tasks = [r[0] for r in db.execute("SELECT o.task FROM reply_edges r LEFT JOIN own_tasks o ON o.message=r.parent WHERE r.message=? AND r.owner=?",
+                                              (m["id"], c["who"]))]
+            if tasks and None not in tasks and len(set(tasks)) == 1:
+                out[m["id"]] = tasks[0]
+        return out
+
+    def _messages_view(self, db, now, c, rows, on, under=None):
+        """Messages of one conversation as the user's screen shows them, for the whole screen and for the one just sent. on: message -> its files.
+        under: see `_said_under`."""
         noted, threads, left, settled = self._noted(db, c["id"]), self._threads(db, c["id"]), self._left(db, c["id"]), self._settlings(db, c["id"])
         reports = {m[0] for m in db.execute(
             "SELECT m.id FROM messages m JOIN events e ON e.ref='T-'||m.task AND e.actor=m.sender "
@@ -3735,7 +3775,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         mark = db.execute("SELECT upto FROM reads WHERE chat=? AND who=?", (c["id"], c["who"])).fetchone()
         upto = mark["upto"] if mark else 0
         done = {m["id"] for m in rows if m["sender"] == USER and not m["handled_at"] and self._settled(db, m)}
-        return [self._message(m) | ({"files": on[m["id"]]} if m["id"] in on else {}) | self._reply_view(db, m, c["who"], preview=True) | ({"auto": True} if self._written(db, m) else {}) | ({"attested": True} if m["id"] in reports else {}) | report_meta.get(m["id"], {}) | settled.get(m["id"], {}) | self._began(db, self._link(db, m)) | {"left": left.get(m["id"], []), "noted": [f"T-{t}" for t in noted.get(m["id"], ())], "threads": [f"H-{t['id']}" for t in threads.get(m["id"], ())], "read": m["sender"] == USER and m["id"] <= upto,
+        return [self._message(m) | ({"files": on[m["id"]]} if m["id"] in on else {}) | self._reply_view(db, m, c["who"], preview=True) | ({"auto": True} if self._written(db, m) else {}) | ({"attested": True} if m["id"] in reports else {}) | report_meta.get(m["id"], {}) | settled.get(m["id"], {}) | self._began(db, self._link(db, m)) | ({"said_under": f"T-{under[m['id']]}"} if under and m["id"] in under else {}) | {"left": left.get(m["id"], []), "noted": [f"T-{t}" for t in noted.get(m["id"], ())], "threads": [f"H-{t['id']}" for t in threads.get(m["id"], ())], "read": m["sender"] == USER and m["id"] <= upto,
                                  "waiting": m["sender"] == USER and not m["handled_at"] and m["id"] not in done,
                                  "late": m["sender"] == USER and not m["handled_at"] and m["id"] not in done and now - m["at"] > REPLY_STALL} for m in rows]
 

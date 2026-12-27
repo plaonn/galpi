@@ -433,6 +433,21 @@ class Live(unittest.TestCase):
         self.assertEqual(client.post(f"/api/flag/{warning}", headers={"Origin": self.url}, json={}).status_code, 200)
         self.assertTrue(self.call("elm", ("settle_warning", args))[0].isError)
 
+    def test_a_short_branch_name_over_mcp_is_shown_and_clears_no_warning(self):
+        client = self.browser()
+        source = self.ok("elm", "open_chat", title="이름 질의")["id"]
+        self.assertEqual(client.post("/api/say/" + source, headers={"Origin": self.url}, json={"text": "확인해 줘"}).status_code, 200)
+        m = self.ok("elm", "read_chat", chat=source)["waiting"][-1]["id"]
+        warning = self.ok("elm", "reply", chat=source, messages=[m], result="answered", nothing_left=True, text="‘좋아’ 갈래에서 결과를 알려드릴게요.")["flagged"]["message"]
+        for contract, cleared in ((None, False), ({"v": 1, "source": "assistant"}, True)):
+            with self.subTest(contract=contract):
+                child = self.ok("elm", "open_chat", title="좋아", message=warning, **({"contract": contract} if contract else {}))["id"]
+                self.ok("elm", "contact_user", kind="notice", about="이름", chat=child, text="좋아 확인을 완료했습니다.", repeat_reason="새 근거")
+                proof = self.ok("elm", "read_chat", chat=child)["recent"][-1]["id"]
+                self.assertEqual(client.get("/api/chats/" + child).json()["chat"]["title"], "좋아")
+                args = dict(message=warning, seen=m, how="done", reason="전달", said=proof)
+                self.assertEqual(self.call("elm", ("settle_warning", args))[0].isError, not cleared)
+
     def test_record_history_keeps_the_old_conversation_from_a_successor(self):
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})

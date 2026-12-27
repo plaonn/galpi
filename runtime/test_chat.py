@@ -1124,7 +1124,9 @@ class Naming(ChatCase):
             self.assertEqual(self.name(side), name)
 
     def test_the_first_words_with_a_subject_name_it(self):
-        made = (self.side(), self.c.open("elm", message=self.say("ㅇㅋ")[1])["id"], self.c.open("elm", "응")["id"], self.c.start("elm", "그거 해줘")["id"])
+        given = self.c.open("elm", "응")["id"]  # what its assistant calls it is its name, however little it says
+        self.assertEqual((self.name(given), self.auto(given), self.hint(given)), ("응", 1, None))
+        made = (self.side(), self.c.open("elm", message=self.say("ㅇㅋ")[1])["id"], self.c.start("elm", "그거 해줘")["id"])
         for side in made:
             self.assertEqual((self.name(side), self.hint(side)), (self.AFTER, NAME_IT))
             self.c.say(side, "ㅇㅋ ㄱㄱ")
@@ -1164,7 +1166,7 @@ class Naming(ChatCase):
         self.c.reply("elm", side, [m], "네, 좋아요.", "answered")
         self.assertEqual((self.name(side), self.hint(side)), (self.AFTER, NAME_IT))
         self.c.change("elm", side, "응")
-        self.assertEqual(self.hint(side), NAME_IT)
+        self.assertEqual((self.name(side), self.auto(side), self.hint(side)), ("응", 1, None))
         self.c.change("elm", side, "부모님 선물")
         self.assertEqual((self.name(side), self.hint(side), self.auto(side)), ("부모님 선물", None, 1))
 
