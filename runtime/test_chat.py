@@ -55,7 +55,7 @@ class HiddenAssistants(ChatCase):
 
     def dump(self):
         with closing(self.s._connect()) as db:
-            names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'hidden_assistants'")]
+            names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('hidden_assistants','hidden_turns')")]
             return {t: [tuple(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in names}
 
     def view(self):

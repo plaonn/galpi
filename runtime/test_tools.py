@@ -29,7 +29,7 @@ class World:
         self.now = NOW
         self.store = Store(Path(folder) / "db", lambda: {"elm", "lark"}, lambda: self.now)
         self.hooks, self.chats = Hooks(self.store, "https://x.example"), Chats(self.store, "the registration of {}".format)
-        self.looks = Looks(Path(folder) / "looks", lambda: {who: f"the look registration of {who}" for who in ("elm", "lark")})
+        self.looks = Looks(Path(folder) / "looks", lambda: {who: f"the look registration of {who}" for who in ("elm", "lark")}, lambda: lambda who: "")
         self.mcp = build(self.store, self.hooks, self.chats, self.looks)
         self.chats.state()
         self.looks.save("lark", "the look registration of lark", {"color": "#1b7f4b"})
@@ -89,7 +89,7 @@ class World:
             + [dict(task=self.checked, turn=2, outcome=o, summary="s") for o in ("accepted", "returned", "cancelled")],
             "save_memo": [dict(title="내 메모", body="c", tags=["x"], memo="M-2", version=1), dict(title="새 메모", body="c", tags=["x"])],
             "read_looks": [{}],
-            "propose_looks": [dict(changes=[LookChange(assistant="lark", seen=self.looks.readable(["lark"], set())[0][3], color="#1f6fd6")], reason="r")],
+            "propose_looks": [dict(changes=[LookChange(assistant="lark", seen=self.looks.readable(["lark"], set(), {})[0][3], color="#1f6fd6")], reason="r")],
             "list_attachments": [{}, {"chat": "H-1"}], "read_attachment": [{"file": "F-1"}],
             "read_steps": [{"chat": self.side}], "change_steps": [dict(chat=self.side, version=0, reason="r", changes=[StepChange(do="add", text="첫 걸음")])],
             "my_chats": [{}], "move_chat": [dict(chat=self.side, to=self.other, parent="H-1", last_move=0)],

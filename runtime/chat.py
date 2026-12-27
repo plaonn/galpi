@@ -244,6 +244,15 @@ CREATE TABLE IF NOT EXISTS placed(
 CREATE INDEX IF NOT EXISTS placed_chat ON placed(chat);
 CREATE INDEX IF NOT EXISTS placed_source ON placed(source);
 CREATE TABLE IF NOT EXISTS hidden_assistants(who TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);
+-- how often each name was hidden or shown, so that what was changed and changed back is not what it was (looks.py). Triggers, so that the
+-- count goes with the change itself, also when an earlier version of the program makes it.
+CREATE TABLE IF NOT EXISTS hidden_turns(who TEXT PRIMARY KEY, n INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS hidden_made AFTER INSERT ON hidden_assistants BEGIN
+ UPDATE hidden_turns SET n=n+1 WHERE who=new.who;
+ INSERT INTO hidden_turns SELECT new.who,1 WHERE NOT EXISTS(SELECT 1 FROM hidden_turns WHERE who=new.who); END;
+CREATE TRIGGER IF NOT EXISTS hidden_ended AFTER DELETE ON hidden_assistants BEGIN
+ UPDATE hidden_turns SET n=n+1 WHERE who=old.who;
+ INSERT INTO hidden_turns SELECT old.who,1 WHERE NOT EXISTS(SELECT 1 FROM hidden_turns WHERE who=old.who); END;
 CREATE TABLE IF NOT EXISTS said(once TEXT PRIMARY KEY, message INTEGER NOT NULL UNIQUE REFERENCES messages(id), ended TEXT NOT NULL);
 """
 LATER = """
@@ -518,7 +527,6 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
         self.s, self.registered = store, registered or (lambda who: None)
         self.journal_at, self.journal_key, self.checkpoint_at = journal, journal_key, checkpoint
-        self.hid = lambda who: None  # told of a name that was just hidden or shown (looks.py)
         with closing(store._connect()) as db:
             prepare(db)
             rv.initialize(db, int(store.clock()))
@@ -3798,22 +3806,21 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 changed = db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (name, now)).rowcount
             else:
                 changed = db.execute("DELETE FROM hidden_assistants WHERE who=?", (name,)).rowcount
-            if changed:
-                self.hid(name)
             return {}
         return self._run(work)
 
     @staticmethod
-    def _hidden(db, now=None):
-        return {r["who"] for r in db.execute("SELECT who FROM hidden_assistants")}
+    def _hiding(db, now=None):
+        return ({r["who"] for r in db.execute("SELECT who FROM hidden_assistants")},
+                {r["who"]: r["n"] for r in db.execute("SELECT who,n FROM hidden_turns")})
 
-    def hidden(self):
-        """The names the owner has put out of sight."""
-        return self.s._look(self._hidden)
+    def hiding(self):
+        """(the names the owner has put out of sight, how often each name was hidden or shown), as of one moment."""
+        return self.s._look(self._hiding)
 
-    def holding_hidden(self, work):
-        """work(the hidden names), while nobody is hidden or shown until it is done."""
-        return self._run(lambda db, now: work(self._hidden(db)))
+    def holding_hiding(self, work):
+        """work(*hiding()), while nobody is hidden or shown until it is done."""
+        return self._run(lambda db, now: work(*self._hiding(db)))
 
     def say(self, ref, text, task="", reply_to=None, files=None, *, naming=None, cards=None, once=None):
         """task: the one of this conversation the user says it is about. files: what was staged beside it, to go on this message.

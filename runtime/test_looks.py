@@ -21,7 +21,7 @@ from admin import Tokens, hash_password, write_private
 from chat import Chats
 from grants import ACCESS, GRACE, REFRESH, Grants
 import looks
-from looks import Looks, look_registrations
+from looks import Looks, look_registrations, registration_marks
 from oauth import OAuth
 from server import make_app
 from store import Refused, Store
@@ -116,7 +116,7 @@ class Registrations(unittest.TestCase):
         self.tokens.issue("alpha")
         self.tokens.issue("beta")
         self.current = look_registrations(self.tokens)
-        self.looks = Looks(self.data / "looks.sqlite3", self.current)
+        self.looks = Looks(self.data / "looks.sqlite3", self.current, registration_marks(self.tokens))
 
     def save(self, who, **changes):
         self.looks.save(who, self.current().get(who), changes)
@@ -233,7 +233,7 @@ class Registrations(unittest.TestCase):
                           "login_check": "http://127.0.0.1:1"}, grants.path, self.tokens, clock=grants.clock)
         settings.aud = "aud"
         self.current = look_registrations(self.tokens, settings)
-        self.looks = Looks(self.data / "looks.sqlite3", self.current)
+        self.looks = Looks(self.data / "looks.sqlite3", self.current, registration_marks(self.tokens, settings))
 
     def test_a_new_consent_in_the_same_second_gets_nothing_of_the_earlier_one(self):
         grants = Grants(self.data / "oauth.sqlite3", lambda: self.now)

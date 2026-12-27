@@ -805,7 +805,7 @@ class Web:
             if not isinstance(data, dict):
                 return say({"message": "내용을 읽을 수 없습니다."}, 400)
         c, text = self.chats, lambda key: str(data.get(key) or "")
-        hidden, registered = (c.hidden, c.registered) if c else (set, lambda who: None)
+        hiding, registered = (c.hiding, c.registered) if c else (lambda: (set(), {}), lambda who: None)
         given = lambda key: text(key) if data.get(key) is not None else None  # a page from before does not know of it
         if "naming" in data and (type(data["naming"]) is not int or data["naming"] != 1):
             return say({"message": "대화 이름 버전을 확인하세요."}, 400)
@@ -814,15 +814,15 @@ class Web:
             ("GET", "state", 1): lambda: (again[1] if again else self._list_of_all(mark)) | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
                 "looks": self.looks.shown() if self.looks else {},
-                "look_proposals": sum(p["ready"] for p in self.looks.waiting(hidden(), registered)) if self.looks else 0,
+                "look_proposals": sum(p["ready"] for p in self.looks.waiting(*hiding(), registered)) if self.looks else 0,
                 "succession_counts": self.store.succession_counts() if self.store else {}},
             ("GET", "succession", 2): lambda: self.store.succession_preview(what[1]),
             ("POST", "succession", 1): lambda: self._succeed(data),
-            ("GET", "looks", 1): lambda: {"looks": self.looks.settings(), "proposals": self.looks.waiting(hidden(), registered)},
+            ("GET", "looks", 1): lambda: {"looks": self.looks.settings(), "proposals": self.looks.waiting(*hiding(), registered)},
             ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
-            ("POST", "apply_looks", 2): lambda: c.holding_hidden(lambda away: self.looks.apply(self._numbered(what[1]), away, registered)) or {},
+            ("POST", "apply_looks", 2): lambda: c.holding_hiding(lambda away, turned: self.looks.apply(self._numbered(what[1]), away, turned, registered)) or {},
             ("POST", "dismiss_looks", 2): lambda: self.looks.dismiss(self._numbered(what[1])) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
             ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),

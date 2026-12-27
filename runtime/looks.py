@@ -5,8 +5,10 @@ consent or a new registration, and a new name, show the default until the owner 
 
 Only the owner's web session changes a look (web.py). An assistant can read the looks of those the owner has not hidden, and put several
 changes together as one proposal (server.py). Nothing of a proposal is shown as anyone's look until the owner applies it on the screen, and
-then all of it is written or none: not if, since it was made, the registration, the look or the hiding of anyone in it changed. Proposals are
-kept in this same file, so applying one is one transaction. Nothing here changes who did what in the records. Standard library only.
+then all of it is written or none: not if, since it was made, the registration, the look or the hiding of anyone in it changed, also when it
+was changed back. The registration a look belongs to says only what a name stands for now, so it can come again; for a proposal there are
+marks that do not (registration_marks, the triggers below, and those in chat.py and grants.py). Proposals are kept in this same file, so
+applying one is one transaction. Nothing here changes who did what in the records. Standard library only.
 """
 
 import base64
@@ -27,17 +29,29 @@ from store import Refused
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS looks(who TEXT PRIMARY KEY, registration TEXT NOT NULL, color TEXT, picture BLOB, ident TEXT UNIQUE);
--- how often the look or the hiding of a name has changed: what was changed and changed back is not what it was
+-- how often the look of a name has changed, counted by triggers so that an earlier version of the program is counted too
 CREATE TABLE IF NOT EXISTS revisions(who TEXT PRIMARY KEY, n INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, registration TEXT NOT NULL, at INTEGER NOT NULL,
- reason TEXT NOT NULL, asked TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','stale','applied','dismissed','replaced')));
--- one per name in a proposal. was_*: what was shown when it was made. color, ident: what would be shown; picture only where it is a new one
-CREATE TABLE IF NOT EXISTS proposal_looks(proposal INTEGER NOT NULL, who TEXT NOT NULL, registration TEXT NOT NULL, revision INTEGER NOT NULL,
- was_color TEXT, was_ident TEXT, color TEXT, picture BLOB, ident TEXT, PRIMARY KEY(proposal, who));
+CREATE TRIGGER IF NOT EXISTS look_made AFTER INSERT ON looks BEGIN
+ UPDATE revisions SET n=n+1 WHERE who=new.who;
+ INSERT INTO revisions SELECT new.who,1 WHERE NOT EXISTS(SELECT 1 FROM revisions WHERE who=new.who); END;
+CREATE TRIGGER IF NOT EXISTS look_changed AFTER UPDATE ON looks BEGIN
+ UPDATE revisions SET n=n+1 WHERE who IN (old.who, new.who);
+ INSERT INTO revisions SELECT new.who,1 WHERE NOT EXISTS(SELECT 1 FROM revisions WHERE who=new.who); END;
+CREATE TRIGGER IF NOT EXISTS look_ended AFTER DELETE ON looks BEGIN
+ UPDATE revisions SET n=n+1 WHERE who=old.who;
+ INSERT INTO revisions SELECT old.who,1 WHERE NOT EXISTS(SELECT 1 FROM revisions WHERE who=old.who); END;
+-- mark: of the one who proposed, as it was then
+CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, registration TEXT NOT NULL, mark TEXT NOT NULL,
+ at INTEGER NOT NULL, reason TEXT NOT NULL, asked TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','stale','applied','dismissed','replaced')));
+-- one per name in a proposal. mark, hid, revision, was_*: as they were when it was made. color, ident: what would be shown; picture only where
+-- it is a new one
+CREATE TABLE IF NOT EXISTS proposal_looks(proposal INTEGER NOT NULL, who TEXT NOT NULL, registration TEXT NOT NULL, mark TEXT NOT NULL,
+ hid INTEGER NOT NULL, revision INTEGER NOT NULL, was_color TEXT, was_ident TEXT, color TEXT, picture BLOB, ident TEXT, PRIMARY KEY(proposal, who));
 """
 MOST = 50  # names in one proposal
 REASON = 200
-PAST = 10  # finished proposals remembered for each assistant, without their pictures: enough to answer one sent again
+PAST = 10  # of its own proposals an assistant is told the state of, newest first
 SIDE = 96  # the screen draws it at most 64 wide
 PNG = b"\x89PNG\r\n\x1a\n"
 LARGEST = 48 * 1024  # the pixels of SIDE x SIDE unpack to less than 37,000 bytes, so no honest picture is larger
@@ -65,9 +79,35 @@ def given_look(changes):
     return given
 
 
-def seen_as(who, registration, revision, color, ident):
-    """What an assistant was shown of one name, to be given back with a change to it. Another after any change."""
-    return hashlib.sha256(json.dumps(["galpi-look-seen", who, registration, revision, color, ident]).encode()).hexdigest()[:24]
+def seen_as(who, registration, mark, hid, revision, color, ident):
+    """What an assistant was shown of one name, to be given back with a change to it. Another after any change, also one changed back."""
+    return hashlib.sha256(json.dumps(["galpi-look-seen", who, registration, mark, hid, revision, color, ident]).encode()).hexdigest()[:24]
+
+
+UNREAD = (OSError, RuntimeError, sqlite3.Error)  # who is registered could not be read just now
+AGAIN_LATER = "지금은 등록 상태를 확인할 수 없어 아무것도 하지 않았어요. 잠시 뒤 다시 해 주세요."
+GONE = "이 제안은 이미 처리됐거나 새 제안으로 바뀌었어요. 창을 닫고 다시 열어 주세요."
+
+
+def _file(path):
+    """What tells one writing of a file from every other, or None when it is not there."""
+    try:
+        s = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return [s.st_dev, s.st_ino, s.st_mtime_ns, s.st_ctime_ns, s.st_size]
+
+
+def registration_marks(tokens, oauth=None):
+    """() -> (name -> a mark of everything its registration has been through). Unlike look_registrations it never comes back to what it was:
+    it moves when the token file or oauth.json is written again, by anybody and for any name, and with every new consent for the name. A
+    connection that only ends needs no mark, as nothing but a new consent brings one back. Read it before the registrations when something is
+    kept to be compared with, and after them when comparing: then what changes in between counts as a change."""
+    def marks():
+        files = [_file(tokens.path), _file(tokens.path.parent / "oauth.json")]
+        made = oauth.grants.consent_marks() if oauth else {}
+        return lambda who: hashlib.sha256(json.dumps(["galpi-look-mark", files, made.get(""), made.get(who)]).encode()).hexdigest()[:24]
+    return marks
 
 
 def look_registration(kind, value):
@@ -163,8 +203,9 @@ def shades(color):
 class Looks:
     """One file of its own: taking it away resets every look and touches no record, and the version before does not see it."""
 
-    def __init__(self, path, registrations):
+    def __init__(self, path, registrations, marks):
         self.path, self.registrations = path, registrations
+        self.marks = marks
 
     def _current(self, include_dual=False):
         try:
@@ -241,9 +282,8 @@ class Looks:
             kept = dict(row) if row and row["registration"] == mine else {}  # nothing of an earlier registration is carried over
             new = {key: given.get(key, kept.get(key)) for key in ("color", "picture", "ident")}
             before = (row["registration"], row["color"], row["ident"]) if row else None
-            self._write(db, who, mine, new)
             if before != ((mine, new["color"], new["ident"]) if new["color"] or new["picture"] else None):  # saved as it was is no change
-                self._turn(db, who)
+                self._write(db, who, mine, new)
             db.execute("COMMIT")
 
     @staticmethod
@@ -258,27 +298,10 @@ class Looks:
         """Takes away whatever is kept under the name, of any registration."""
         if self.path.exists():
             with closing(self._connect()) as db:
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("DELETE FROM looks WHERE who=?", (who,)).rowcount:
-                    self._turn(db, who)
-                db.execute("COMMIT")
+                db.execute("DELETE FROM looks WHERE who=?", (who,))
 
-    # What an assistant reads and proposes. `hidden`: the names the owner has put out of sight; whoever calls keeps them from changing meanwhile
-    # where something is written (Chats.holding_hidden).
-
-    @staticmethod
-    def _turn(db, who):
-        db.execute("INSERT INTO revisions(who,n) VALUES(?,1) ON CONFLICT(who) DO UPDATE SET n=n+1", (who,))
-
-    def turned(self, who):
-        """The owner hid or showed this one: what was proposed for it before no longer holds."""
-        if not self.path.exists():
-            return
-        try:
-            with closing(self._connect()) as db:
-                self._turn(db, who)
-        except (OSError, sqlite3.Error) as error:  # hiding must not depend on this file; a hidden one is refused by name all the same
-            print(f"{self.path.name} is not used: {type(error).__name__}", file=sys.stderr)
+    # What an assistant reads and proposes. `hidden`, `turned`: Chats.hiding(); where something is written, whoever calls keeps them from changing
+    # meanwhile (Chats.holding_hiding).
 
     @staticmethod
     def _now(db, who, registration):
@@ -287,25 +310,35 @@ class Looks:
         row = db.execute("SELECT color,ident FROM looks WHERE who=? AND registration=?", (who, registration)).fetchone()
         return (turned["n"] if turned else 0, row["color"] if row else None, row["ident"] if row else None)
 
-    def _holds(self, db, proposal, hidden, current, registered):
-        """Whether everything is still as it was when this was proposed, so that what the screen shows is what applying it does."""
-        try:
-            if registered(proposal["who"]) != proposal["registration"]:
-                return False
-        except (OSError, RuntimeError, sqlite3.Error):  # who is registered is not known
+    def _holds(self, db, proposal, hidden, turned, registered):
+        """Whether everything is still as it was when this was proposed, so that what the screen shows is what applying it does. Raises
+        UNREAD when who is registered cannot be read, which says nothing about it either way."""
+        if registered(proposal["who"]) != proposal["registration"]:
             return False
-        for t in db.execute("SELECT who,registration,revision,was_color,was_ident FROM proposal_looks WHERE proposal=?", (proposal["id"],)).fetchall():
-            if t["who"] in hidden or current.get(t["who"]) != t["registration"]:
+        current = self.registrations()
+        mark = self.marks()  # after the registrations: what changes in between is seen
+        if mark(proposal["who"]) != proposal["mark"]:
+            return False
+        for t in db.execute("SELECT who,registration,mark,hid,revision,was_color,was_ident FROM proposal_looks WHERE proposal=?",
+                            (proposal["id"],)).fetchall():
+            who = t["who"]
+            if who in hidden or turned.get(who, 0) != t["hid"] or current.get(who) != t["registration"] or mark(who) != t["mark"]:
                 return False
-            if self._now(db, t["who"], t["registration"]) != (t["revision"], t["was_color"], t["was_ident"]):
+            if self._now(db, who, t["registration"]) != (t["revision"], t["was_color"], t["was_ident"]):
                 return False
         return True
 
-    def readable(self, names, hidden):
+    def readable(self, names, hidden, turned):
         """[(name, colour, picture bytes, seen)] of those not hidden. seen is None where no change can be proposed: no connection, or no clear one."""
+        try:
+            mark = self.marks()  # before the registrations
+        except UNREAD as error:
+            print(f"looks cannot be proposed: {type(error).__name__}", file=sys.stderr)
+            mark = None
         current, shown = self._current(), sorted(set(names) - set(hidden))
+        seen = lambda who, *now: seen_as(who, current[who], mark(who), turned.get(who, 0), *now) if mark and current.get(who) else None
         if not self.path.exists():
-            return [(who, None, None, seen_as(who, current[who], 0, None, None) if current.get(who) else None) for who in shown]
+            return [(who, None, None, seen(who, 0, None, None)) for who in shown]
         with closing(self._connect()) as db:
             db.execute("BEGIN")  # one view of the file
             out = []
@@ -316,13 +349,20 @@ class Looks:
                     continue
                 revision, color, ident = self._now(db, who, mine)
                 drawn = db.execute("SELECT picture FROM looks WHERE ident=?", (ident,)).fetchone() if ident else None
-                out.append((who, color, drawn["picture"] if drawn else None, seen_as(who, mine, revision, color, ident)))
+                out.append((who, color, drawn["picture"] if drawn else None, seen(who, revision, color, ident)))
             return out
 
-    def propose(self, me, registration, changes, reason, names, hidden, registered):
+    def propose(self, me, registration, changes, reason, names, hidden, turned, registered):
         """changes: [{"assistant", "seen", "color"?, "picture"?}]; "" takes a part away and a part left out stays. Writes no look.
-        The same request again answers with the proposal made then. A new one takes the place of the one of mine that still waits."""
-        if not registration or registered(me) != registration:
+        The same request again answers with the proposal made then, whatever became of it: a late copy never takes the place of what was
+        asked after it. A new one takes the place of the one of mine that still waits."""
+        try:
+            mark = self.marks()  # before the registrations
+            clear = bool(registration) and registered(me) == registration
+            current = self.registrations()
+        except UNREAD:
+            raise Refused(AGAIN_LATER)
+        if not clear:
             raise Refused("내 연결이 하나로 분명하지 않아 제안할 수 없어요.")
         if not 0 < len(changes) <= MOST:
             raise Refused(f"한 번에 1명에서 {MOST}명까지 제안할 수 있어요.")
@@ -333,13 +373,12 @@ class Looks:
         if len({c["assistant"] for c in asked}) != len(asked):
             raise Refused("같은 비서를 두 번 적었어요.")
         asked = hashlib.sha256(json.dumps([reason, sorted(asked, key=lambda c: c["assistant"])], sort_keys=True).encode()).hexdigest()
-        current = self._current()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            again = db.execute("SELECT * FROM proposals WHERE who=? AND registration=? AND asked=? AND status<>'replaced' ORDER BY id DESC LIMIT 1",
+            again = db.execute("SELECT * FROM proposals WHERE who=? AND registration=? AND asked=? ORDER BY id DESC LIMIT 1",
                                (me, registration, asked)).fetchone()
             if again:
-                return self._told(db, again, hidden, current, registered) | {"created": False}
+                return self._told(db, again, hidden, turned, registered) | {"created": False}
             targets = []
             for c in changes:
                 who = c["assistant"]
@@ -347,7 +386,7 @@ class Looks:
                 if who not in names or who in hidden or not mine:  # which of these it is, is not told
                     raise Refused(f"모양을 제안할 수 있는 비서가 아니에요: {who}. read_looks에서 changeable인 비서만 됩니다.")
                 revision, color, ident = self._now(db, who, mine)
-                if c["seen"] != seen_as(who, mine, revision, color, ident):
+                if c["seen"] != seen_as(who, mine, mark(who), turned.get(who, 0), revision, color, ident):
                     raise Refused(f"그 사이 바뀌었어요: {who}. read_looks를 다시 읽고 제안하세요.")
                 given = given_look({"color": c["color"] or None} if c.get("color") is not None else {})
                 try:
@@ -357,46 +396,45 @@ class Looks:
                 after = (given.get("color", color), given.get("ident", ident))
                 if after == (color, ident):
                     raise Refused(f"바뀌는 것이 없어요: {who}.")
-                targets.append((who, mine, revision, color, ident, after[0], given.get("picture"), after[1]))
+                targets.append((who, mine, mark(who), turned.get(who, 0), revision, color, ident, after[0], given.get("picture"), after[1]))
             db.execute("UPDATE proposals SET status='replaced' WHERE who=? AND status='pending'", (me,))
-            made = db.execute("INSERT INTO proposals(who,registration,at,reason,asked,status) VALUES(?,?,?,?,?,'pending')",
-                              (me, registration, int(time.time()), reason, asked)).lastrowid
-            db.executemany("INSERT INTO proposal_looks VALUES(?,?,?,?,?,?,?,?,?)", [(made, *t) for t in targets])
-            self._tidy(db, me)
+            made = db.execute("INSERT INTO proposals(who,registration,mark,at,reason,asked,status) VALUES(?,?,?,?,?,?,'pending')",
+                              (me, registration, mark(me), int(time.time()), reason, asked)).lastrowid
+            db.executemany("INSERT INTO proposal_looks VALUES(?,?,?,?,?,?,?,?,?,?,?)", [(made, *t) for t in targets])
+            self._tidy(db)
             row = db.execute("SELECT * FROM proposals WHERE id=?", (made,)).fetchone()
-            out = self._told(db, row, hidden, current, registered) | {"created": True}
+            out = self._told(db, row, hidden, turned, registered) | {"created": True}
             db.execute("COMMIT")
             return out
 
-    def _told(self, db, p, hidden, current, registered):
+    def _told(self, db, p, hidden, turned, registered):
         """What the one who proposed it is told: no more than the state and the names it gave."""
         status = p["status"]
-        if status == "pending" and not self._holds(db, p, hidden, current, registered):
-            status = "stale"
+        if status == "pending":
+            try:
+                status = status if self._holds(db, p, hidden, turned, registered) else "stale"
+            except UNREAD:
+                pass  # not known to be otherwise
         names = [r["who"] for r in db.execute("SELECT who FROM proposal_looks WHERE proposal=? ORDER BY who", (p["id"],))]
         return {"proposal": p["id"], "status": status, "assistants": names}
 
-    def mine(self, me, registration, hidden, registered):
+    def mine(self, me, registration, hidden, turned, registered):
         """My proposals under this registration, newest first."""
         if not registration or not self.path.exists():
             return []
-        current = self._current()
         with closing(self._connect()) as db:
             db.execute("BEGIN")
             rows = db.execute("SELECT * FROM proposals WHERE who=? AND registration=? ORDER BY id DESC LIMIT ?", (me, registration, PAST)).fetchall()
-            return [self._told(db, p, hidden, current, registered) for p in rows]
+            return [self._told(db, p, hidden, turned, registered) for p in rows]
 
     @staticmethod
-    def _tidy(db, me):
-        """Pictures of what no longer waits are taken out of the file, and the oldest of mine are forgotten."""
+    def _tidy(db):
+        """Pictures of what no longer waits are taken out of the file. The rest stays, so that a request sent again is known."""
         db.execute("UPDATE proposal_looks SET picture=NULL WHERE picture IS NOT NULL AND proposal IN (SELECT id FROM proposals WHERE status<>'pending')")
-        old = "SELECT id FROM proposals WHERE who=? AND status<>'pending' ORDER BY id DESC LIMIT -1 OFFSET ?"
-        db.execute(f"DELETE FROM proposal_looks WHERE proposal IN ({old})", (me, PAST))
-        db.execute(f"DELETE FROM proposals WHERE id IN ({old})", (me, PAST))
 
     # What the owner's screen does with them
 
-    def waiting(self, hidden, registered):
+    def waiting(self, hidden, turned, registered):
         """The proposals that wait for the owner, oldest first, each with what is shown now and what applying it would show."""
         if not self.path.exists():
             return []
@@ -415,8 +453,11 @@ class Looks:
                             [("그림 빼기" if t["ident"] is None else "그림 바꿈" if t["was_ident"] else "그림 넣기")] if t["ident"] != t["was_ident"] else [])
                         changes.append({"who": t["who"], "what": what, "before": self._view(now) if color or ident else None,
                                         "after": self._view(t) if t["color"] or t["ident"] else None})
-                    out.append({"proposal": p["id"], "by": p["who"], "reason": p["reason"], "changes": changes,
-                                "ready": self._holds(db, p, hidden, current, registered)})
+                    try:
+                        ready = self._holds(db, p, hidden, turned, registered)
+                    except UNREAD:
+                        ready = False
+                    out.append({"proposal": p["id"], "by": p["who"], "reason": p["reason"], "changes": changes, "ready": ready})
                 return out
         except (OSError, sqlite3.Error) as error:  # it must not take the screens down
             print(f"{self.path.name} is not used: {type(error).__name__}", file=sys.stderr)
@@ -425,39 +466,41 @@ class Looks:
     def _pending(self, db, number):
         row = db.execute("SELECT * FROM proposals WHERE id=? AND status='pending'", (number,)).fetchone()
         if not row:
-            raise Refused("이 제안은 이미 처리됐거나 새 제안으로 바뀌었어요. 창을 닫고 다시 열어 주세요.")
+            raise Refused(GONE)
         return row
 
-    def apply(self, number, hidden, registered):
-        """All of one proposal, or nothing of it. One that no longer holds is closed, so it cannot be applied later either."""
+    def apply(self, number, hidden, turned, registered):
+        """All of one proposal, or nothing of it. One that no longer holds is closed. A change of registration made while this runs comes
+        after it, as one made right after: what is written belongs to the registration that was checked."""
         if not self.path.exists():
-            raise Refused("이 제안은 이미 처리됐거나 새 제안으로 바뀌었어요. 창을 닫고 다시 열어 주세요.")
+            raise Refused(GONE)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             p = self._pending(db, number)
-            current = self._current()  # holding the file, as a save does
-            holds = self._holds(db, p, hidden, current, registered)
+            try:
+                holds = self._holds(db, p, hidden, turned, registered)
+            except UNREAD:
+                raise Refused(AGAIN_LATER)  # it goes on waiting: what has changed stays changed, and is found then
             if holds:
                 for t in db.execute("SELECT * FROM proposal_looks WHERE proposal=?", (number,)).fetchall():
                     drawn = t["picture"]
                     if t["ident"] and drawn is None:  # it keeps the picture it has
                         drawn = db.execute("SELECT picture FROM looks WHERE ident=?", (t["ident"],)).fetchone()["picture"]
                     self._write(db, t["who"], t["registration"], {"color": t["color"], "picture": drawn, "ident": t["ident"]})
-                    self._turn(db, t["who"])
             db.execute("UPDATE proposals SET status=? WHERE id=?", ("applied" if holds else "stale", number))
-            self._tidy(db, p["who"])
+            self._tidy(db)
             db.execute("COMMIT")
         if not holds:
             raise Refused("제안한 뒤에 바뀐 것이 있어 아무것도 바꾸지 않았어요. 비서에게 다시 제안해 달라고 해 주세요.")
 
     def dismiss(self, number):
         if not self.path.exists():
-            raise Refused("이 제안은 이미 처리됐거나 새 제안으로 바뀌었어요. 창을 닫고 다시 열어 주세요.")
+            raise Refused(GONE)
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
-            p = self._pending(db, number)
+            self._pending(db, number)
             db.execute("UPDATE proposals SET status='dismissed' WHERE id=?", (number,))
-            self._tidy(db, p["who"])
+            self._tidy(db)
             db.execute("COMMIT")
 
     def image(self, ident):

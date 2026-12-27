@@ -45,6 +45,14 @@ CREATE TRIGGER IF NOT EXISTS rotations_updated AFTER UPDATE ON connections BEGIN
  DELETE FROM rotations WHERE who IN (old.who, new.who); END;
 CREATE TRIGGER IF NOT EXISTS rotations_deleted AFTER DELETE ON connections BEGIN
  DELETE FROM rotations WHERE who=old.who; END;
+-- One random mark for the latest consent ever made for each name. Unlike `generations` it stays when the connection goes, so that a name
+-- which had another registration for a while is told from one that never had (looks.py). '' marks the file itself: a new file, another mark.
+CREATE TABLE IF NOT EXISTS consented(who TEXT PRIMARY KEY, mark TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS consented_made AFTER INSERT ON connections BEGIN
+ DELETE FROM consented WHERE who=new.who; INSERT INTO consented VALUES(new.who, lower(hex(randomblob(16)))); END;
+CREATE TRIGGER IF NOT EXISTS consented_anew AFTER UPDATE ON connections BEGIN
+ DELETE FROM consented WHERE who IN (old.who, new.who); INSERT INTO consented VALUES(new.who, lower(hex(randomblob(16))));
+ INSERT INTO consented SELECT old.who, lower(hex(randomblob(16))) WHERE old.who<>new.who; END;
 -- A rotation shows that an answer was sent, not that it arrived. For the latest one: `chained` when it was asked for with the token the one
 -- before it gave, `seen` when a call then came with the access token it gave itself. Bound to the consent mark: another consent or a
 -- restore proves nothing. An earlier version writes no row here, so what it rotates is not proven.
@@ -56,6 +64,8 @@ CREATE TABLE IF NOT EXISTS receipts(
 # when a mark is missing: otherwise a long read elsewhere would keep the file from being opened at all.
 UNMARKED = "SELECT 1 FROM connections WHERE who NOT IN (SELECT who FROM generations)"
 MARK = "INSERT OR IGNORE INTO generations SELECT who, lower(hex(randomblob(16))) FROM connections"
+UNBEGUN = "SELECT 1 FROM consented WHERE who=''"
+BEGIN_MARKS = "INSERT OR IGNORE INTO consented VALUES('', lower(hex(randomblob(16))))"
 
 
 class Denied(Exception):
@@ -107,6 +117,8 @@ class Grants:
             db.executescript(SCHEMA)
             if db.execute(UNMARKED).fetchone():
                 db.execute(MARK)
+            if not db.execute(UNBEGUN).fetchone():
+                db.execute(BEGIN_MARKS)
         path.chmod(0o600)
 
     def _connect(self):
@@ -149,6 +161,11 @@ class Grants:
         with closing(self._connect()) as db:
             rows = db.execute("SELECT who,client,c.at,info FROM connections c LEFT JOIN clients ON id=client ORDER BY who").fetchall()
         return {r["who"]: {"client": r["client"], "at": r["at"], "callback": (json.loads(r["info"] or "{}").get("redirect_uris") or [""])[0]} for r in rows}
+
+    def consent_marks(self):
+        """{name: the mark of the latest consent ever made for it}, and under '' the mark of this file."""
+        with closing(self._connect()) as db:
+            return {r["who"]: r["mark"] for r in db.execute("SELECT who,mark FROM consented")}
 
     def check(self, who, client, replace, db=None):
         """Raises unless this app may become this assistant; returns whether that changes the app."""

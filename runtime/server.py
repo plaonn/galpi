@@ -33,7 +33,7 @@ import mcp_contract
 from hooks import Hooks
 import latency
 import look_back as history
-from looks import Looks, look_registrations
+from looks import Looks, look_registrations, registration_marks
 from oauth import OAuth, load
 from purpose import Purpose
 from store import Refused, Store
@@ -728,11 +728,15 @@ def build(store, hooks, chats, looks=None):
         color가 null이고 picture가 false면 사용자가 정하지 않은 화면 기본 모양입니다. picture가 true인 비서의 그림은 뒤에 이름과 함께 옵니다.
         changeable이 false면 연결이 없거나 분명하지 않아 제안할 수 없습니다. seen은 propose_looks에 그대로 넘깁니다.
         proposals는 내가 낸 제안의 상태입니다: pending(사용자 확인 대기), stale(제안 뒤에 바뀐 것이 있어 적용할 수 없음), applied(적용됨), dismissed(사용자가 버림), replaced(새 제안이 대신함). 읽기만 합니다."""
-        hidden = chats.hidden()
-        rows = appearances().readable(store.members(), hidden)
+        looked = appearances()
+        hidden, turned = chats.hiding()
+        rows = looked.readable(store.members(), hidden, turned)
+        # whoever was hidden or shown while the file was read is left out: what was read of them may have been set while out of sight
+        hidden, since = chats.hiding()
+        rows = [r for r in rows if r[0] not in hidden and since.get(r[0], 0) == turned.get(r[0], 0)]
         told = {"assistants": [{"assistant": who, "color": color, "picture": bool(drawn), "changeable": bool(seen)} | ({"seen": seen} if seen else {})
                                for who, color, drawn, seen in rows],
-                "proposals": appearances().mine(me(ctx), presented(ctx), hidden, chats.registered)}
+                "proposals": looked.mine(me(ctx), presented(ctx), hidden, since, chats.registered)}
         out = [TextContent(type="text", text=json.dumps(told, ensure_ascii=False))]
         for who, _, drawn, _ in rows:
             if drawn:
@@ -745,11 +749,12 @@ def build(store, hooks, chats, looks=None):
         reason: Annotated[str, Field(description="무엇을 왜 바꾸는지 한 줄(200자까지). 사용자에게 보입니다")] = "",
     ) -> dict:
         """사용자가 비서들의 모양(색·그림)을 바꿔 달라고 했을 때, 바꿀 것을 한 묶음으로 제안합니다. 이 도구로는 모양이 바뀌지 않습니다.
-        사용자가 갈피의 ‘비서 모양’ 화면에서 미리 보고 적용을 눌러야 모두 한 번에 바뀝니다. 그 전에 대상의 연결·모양·숨김 상태가 하나라도 바뀌면 하나도 바뀌지 않습니다.
+        사용자가 갈피의 ‘비서 모양’ 화면에서 미리 보고 적용을 눌러야 모두 한 번에 바뀝니다. 그 전에 대상이나 내 연결, 대상의 모양·숨김 상태가 하나라도 바뀌면(되돌렸어도) 하나도 바뀌지 않습니다.
         제안했으면 사용자에게 그 화면에서 확인해 달라고 알리고, 바뀌었다고 말하지 마세요. 적용됐는지는 read_looks의 proposals로 확인합니다.
-        새 제안은 내가 앞서 낸 대기 중 제안을 대신합니다. 같은 요청을 다시 보내면 그때의 제안을 돌려줍니다(created=false)."""
+        새 제안은 내가 앞서 낸 대기 중 제안을 대신합니다. 같은 요청을 다시 보내면 그때의 제안을 지금 상태로 돌려주고(created=false) 되살리지 않습니다. replaced·stale·dismissed인 내용을 다시 제안하려면 read_looks를 다시 읽고 reason을 새로 쓰세요."""
         looked, asked = appearances(), [one.model_dump() for one in changes]
-        out = chats.holding_hidden(lambda hidden: looked.propose(me(ctx), presented(ctx), asked, reason, store.members(), hidden, chats.registered))
+        out = chats.holding_hiding(lambda hidden, turned: looked.propose(
+            me(ctx), presented(ctx), asked, reason, store.members(), hidden, turned, chats.registered))
         if out["created"]:
             store.changes.bump()  # open screens hear of it
         return out
@@ -889,8 +894,7 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
     chats = Chats(store, registrations(tokens, oauth), journal, journal_key, checkpoint)
     chats.tidy()  # uploads that expired while it was down, and the files' journal
     hooks = Hooks(store, f"https://{hosts[0]}")
-    looks = Looks(data / "looks.sqlite3", look_registrations(tokens, oauth))
-    chats.hid = looks.turned
+    looks = Looks(data / "looks.sqlite3", look_registrations(tokens, oauth), registration_marks(tokens, oauth))
     mcp = build(store, hooks, chats, looks)
     mcp.settings.stateless_http = True
     mcp.settings.json_response = True
