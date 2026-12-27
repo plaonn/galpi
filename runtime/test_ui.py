@@ -20,6 +20,7 @@ import uvicorn
 
 from chat import Chats
 import files
+from purpose import Purpose
 from store import Refused, Store
 from test_images import png as picture
 import web
@@ -49,6 +50,7 @@ class Page(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.s = Store(Path(folder.name) / "db", lambda: self.names)
+        self.addCleanup(self.s.close)  # after server and browser stop, before the folder is removed
         self.c = Chats(self.s)
         self.web = web = Web(self.s, Path(folder.name) / "none", chats=self.c)
         self.folder = Path(folder.name)
@@ -2488,6 +2490,150 @@ class AskedAgain(Page):
         self.assertEqual((self.c.state()["consents"], errors), ([], []))
         self.assertIn("검수 없이 보고하지 말고", self.c.read("H-1")["waiting"][-1]["text"])
         page.context.close()
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class Aimed(Page):
+    """The optional purpose of a branch: a line under its name when it is opened, written and looked back on from its menu. On a phone and a desk, in two engines."""
+    engines, at, fits = AskedAgain.engines, AskedAgain.at, AskedAgain.fits
+
+    def said(self, chat, text):
+        self.c.say(chat, text)
+        return self.c.read(chat)["waiting"][-1]["id"]
+
+    def now(self, chat):
+        return self.c.read(chat, me="elm").get("purpose", {})
+
+    def inside(self, page):
+        self.assertLessEqual(page.locator("dialog").evaluate("(e) => Math.max(e.scrollWidth - e.clientWidth, e.getBoundingClientRect().right - innerWidth)"), 0)
+
+    def test_it_is_written_looked_back_on_and_never_blanked_by_what_did_not_see_it(self):
+        n = 0
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                n, errors = n + 1, []
+                with self.subTest(engine=engine, width=width):
+                    name = f"여행{n}"
+                    side = self.below("H-1", name)
+                    page = self.at(browser, width, f"#chat/{side}", errors)
+                    head, line, dialog = page.locator(".head"), page.locator(".head p.purpose"), page.locator("dialog")
+                    box = dialog.get_by_label("지향점", exact=True)
+                    head.locator("h1", has_text=name).wait_for()
+                    self.assertEqual(line.count(), 0)
+                    tall = head.bounding_box()["height"]
+
+                    def menu():
+                        page.get_by_role("button", name="갈래 메뉴").click()
+                        dialog.locator("button.purpose-lead").click()
+
+                    def save(text):
+                        box.fill(text)
+                        dialog.get_by_role("button", name="저장", exact=True).click()
+
+                    menu()
+                    self.assertEqual(box.input_value(), "")
+                    self.inside(page)
+                    save("  쉬러  가는 여행 ")
+                    line.filter(has_text="쉬러 가는 여행").wait_for()
+                    self.assertEqual(self.now(side)["text"], "쉬러 가는 여행")
+                    self.assertFalse(dialog.is_visible())
+
+                    # the assistant's, with the way back to the words it rests on
+                    m = self.said(side, "가볍게 다녀오고 싶어")
+                    self.c.change("elm", side, purpose=Purpose(text="가볍게 다녀오기", message=m, seen=self.now(side)["seen"]))
+                    line.filter(has_text="가볍게 다녀오기").wait_for()
+                    menu()
+                    dialog.get_by_text("elm가 적었어요").wait_for()
+                    past = dialog.locator("details", has_text="지난 지향점 1")
+                    self.assertFalse(past.locator("li").is_visible())
+                    past.locator("summary").click()
+                    self.assertIn("쉬러 가는 여행", past.locator("li").inner_text())
+                    self.assertIn("나 · ", past.locator("li").inner_text())
+                    self.assertEqual(dialog.get_by_role("button", name=re.compile("되돌")).count(), 0)
+                    self.inside(page)
+                    dialog.get_by_role("button", name="근거 말 보기").click()
+                    page.locator(".message", has_text="가볍게 다녀오고 싶어").wait_for()
+                    self.assertFalse(dialog.is_visible())
+
+                    # saving what is there unchanged sends nothing
+                    had = self.now(side)
+                    menu()
+                    dialog.get_by_role("button", name="저장", exact=True).click()
+                    self.until(False, dialog.is_visible)
+                    self.assertEqual(self.now(side), had)
+
+                    # changed elsewhere meanwhile: refused, shown, and what was typed stays
+                    menu()
+                    box.fill("내가 늦게 쓴 글")
+                    self.c.set_purpose(side, "다른 기기에서 쓴 글", had["seen"])
+                    dialog.get_by_role("button", name="저장", exact=True).click()
+                    dialog.get_by_role("alert").filter(has_text="다른 기기에서 쓴 글").wait_for()
+                    self.assertEqual((box.input_value(), self.now(side)["text"]), ("내가 늦게 쓴 글", "다른 기기에서 쓴 글"))
+                    self.assertFalse(dialog.get_by_text("elm가 적었어요").is_visible())  # that was the one before
+                    self.inside(page)
+                    dialog.get_by_role("button", name="취소").click()
+                    line.filter(has_text="다른 기기에서 쓴 글").wait_for()
+                    menu()
+                    self.assertEqual(box.input_value(), "내가 늦게 쓴 글")  # kept over closing
+                    dialog.get_by_role("button", name="저장", exact=True).click()
+                    line.filter(has_text="내가 늦게 쓴 글").wait_for()
+
+                    # renaming is not about it
+                    had = self.now(side)
+                    page.get_by_role("button", name="갈래 메뉴").click()
+                    dialog.get_by_label("이름", exact=True).fill(f"새 {name}")
+                    dialog.get_by_role("button", name="이름 바꾸기").click()
+                    head.locator("h1", has_text=f"새 {name}").wait_for()
+                    self.assertEqual(self.now(side), had)
+
+                    menu()
+                    save("")
+                    self.until(0, line.count)
+                    self.assertEqual((self.now(side)["text"], head.bounding_box()["height"]), ("", tall))
+                    page.get_by_role("button", name="갈래 메뉴").click()
+                    self.assertIn("지난 것을 볼 수 있어요", dialog.locator("button.purpose-lead").inner_text())
+                    dialog.get_by_role("button", name="취소").click()
+
+                    # put away, it is only looked at
+                    self.c.set_purpose(side, "남겨 둔 글", self.now(side)["seen"])
+                    self.c.change("user", side, archived=True, unanswered=[w["id"] for w in self.c.read(side)["waiting"]])
+                    page.reload()
+                    line.filter(has_text="남겨 둔 글").wait_for()
+                    menu()
+                    self.assertIn("남겨 둔 글", dialog.locator(".purpose-text").inner_text())
+                    self.assertEqual(dialog.locator("textarea").count(), 0)
+                    self.inside(page)
+                    self.fits(page)
+                    self.assertEqual(errors, [])
+                    page.context.close()
+
+    def test_long_words_and_a_deep_path_stay_within_a_phone(self):
+        ids = self.grow("아주긴이름" * 8, ("더긴아래이름" * 7, "아주긴이름" * 8), ("맨아래갈래" * 8, "더긴아래이름" * 7))
+        side = ids["맨아래갈래" * 8]
+        for text in ("띄어쓰기없는지향점" * 22 + "끝글", "abcdefghij" * 20):
+            self.c.set_purpose(side, text, self.now(side).get("seen", 0))
+        for engine, browser in self.engines():
+            for width in (320, 390):
+                errors = []
+                with self.subTest(engine=engine, width=width):
+                    page = self.at(browser, width, f"#chat/{side}", errors)
+                    line, dialog = page.locator(".head p.purpose"), page.locator("dialog")
+                    line.wait_for()
+                    self.assertLessEqual(line.bounding_box()["x"] + line.bounding_box()["width"], width)
+                    self.assertLess(line.bounding_box()["height"], 30)  # one line, the rest cut off
+                    self.fits(page)
+                    path = page.locator(".head p.path")
+                    self.assertLessEqual(path.evaluate("(e) => e.getBoundingClientRect().right"), page.locator(".head button").first.bounding_box()["x"])
+                    path.locator("a.up").last.click(trial=True)  # the one above can still be reached
+                    self.assertTrue(page.get_by_role("button", name="갈래 메뉴").is_visible())
+                    page.get_by_role("button", name="갈래 메뉴").click()
+                    self.inside(page)
+                    dialog.locator("button.purpose-lead").click()
+                    dialog.locator("details summary").click()
+                    self.inside(page)
+                    self.fits(page)
+                    self.assertEqual(errors, [])
+                    page.context.close()
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")

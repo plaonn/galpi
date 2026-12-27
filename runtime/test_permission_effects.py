@@ -855,6 +855,70 @@ class AfterARollback(Permissions):
         self.held(t, card)
 
 
+class AfterASuccession(Permissions):
+    """The user hands an assistant's work to another. What held it still holds it, and only who now does the work says it was not done."""
+
+    def hand_over(self, retired, successor):
+        basis = self.s.succession_preview(retired)["basis"]
+        return self.s.succeed(USER, retired, successor, basis=basis, once="1" * 32, source="web_ui")
+
+    def held_from(self, who, t, card):
+        with self.assertRaisesRegex(Refused, card):
+            self.c.done(who, t, self.s.get(t)["turn"], "completed", "끝냄", ["근거"])
+        self.assertEqual(self.s.get(t)["state"], "open")
+
+    def test_a_refusal_stays_and_only_the_new_worker_records_it(self):
+        t = self.work()
+        card = self.decision(t)
+        self.c.decide(card, OPTIONS[1])
+        self.assertEqual(self.hand_over("elm", "lark")["moved"], [t])
+        self.assertEqual([(x["id"], x["status"]) for x in self.c.task(t)["unresolved"]], [(card, "denied")])
+        with self.assertRaises(Refused):
+            self.c.withdraw("elm", card, "옛 담당의 기록", no_action=True)
+        self.assertEqual(self.data(card, "실행 안 함"), [])
+        self.c.withdraw("lark", card, "공개하지 않았음", no_action=True)
+        self.assertEqual(len(self.data(card, "실행 안 함")), 1)
+        self.assertEqual((self.decided(card)["choice"], self.decided(card)["effect"]), (OPTIONS[1], "deny"))
+
+    def test_an_asked_back_question_stays_open_and_the_new_worker_can_end_it(self):
+        t = self.work()
+        q = self.question(t)
+        self.c.ask(q, "그게 뭔데? 아직 하지 마")
+        self.classify(t)  # settled as holding no review before it moves, so it cannot be what holds the report
+        self.hand_over("elm", "lark")
+        self.assertEqual(self.status(q), "open")
+        self.s.ack("lark", t, self.s.get(t)["turn"], self.at(100))
+
+        def report():
+            return self.c.done("lark", t, self.s.get(t)["turn"], "completed", "끝냄", ["근거"], report_only=True, contract=self.late(t))
+
+        with self.assertRaisesRegex(Refused, f"{HELD}|{WAITING}"):
+            report()
+        with self.assertRaises(Refused):  # the words are still unanswered, whoever does the work now
+            self.c.answer(q, effect="grant")
+        with self.assertRaises(Refused):
+            self.c.withdraw_request("elm", q, "옛 담당의 기록", no_action=True)
+        self.clear()  # the words stayed with who was asked, who is still there to answer them
+        self.assertTrue(self.c.withdraw_request("lark", q, "거두고 다시 확인")["withdrawn"])
+        with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):  # taken back is not settled
+            report()
+        self.c.withdraw_request("lark", q, "공개하지 않았음", no_action=True)
+        self.assertEqual((self.c.task(t).get("unresolved") or [], self.s.get(q)["effect"]), ([], None))
+
+    def test_handing_over_only_the_asking_leaves_the_refusal_with_the_worker(self):
+        t = self.s.create_task("elm", "맡긴 공개", "목적", "끝", "spruce", False, next_check=self.at(100))["task"]["id"]
+        card = self.c.propose("spruce", t, "공개", OPTIONS, "", "외부에 보입니다", "permission", effects=EFFECTS)["decision"]["id"]
+        self.c.decide(card, OPTIONS[1])
+        self.hand_over("elm", "lark")
+        self.assertEqual((self.s.get(t)["requester"], self.s.get(t)["worker"]), ("lark", "spruce"))
+        self.held_from("spruce", t, card)
+        with self.assertRaises(Refused):
+            self.c.withdraw("lark", card, "맡긴 쪽의 기록", no_action=True)
+        self.c.withdraw("spruce", card, "공개하지 않았음", no_action=True)
+        self.c.done("spruce", t, self.s.get(t)["turn"], "completed", "공개하지 않고 마침", ["근거"])
+        self.assertEqual(self.s.get(t)["state"], "closed")
+
+
 class Web(unittest.TestCase):
     """The screen's own requests and an assistant's tools, against the server as it is run."""
     setUpClass = classmethod(test_server.Live.setUpClass.__func__)
@@ -950,6 +1014,55 @@ class Web(unittest.TestCase):
         card = dict(task=t, title="공개", options=OPTIONS, reason="이유", kind="permission")
         self.ok("elm", "propose_decision", **card, effects=EFFECTS)
         self.refused("elm", "effects", "propose_decision", **card)
+
+    def test_two_screens_pressing_at_once_record_one_press(self):
+        client, other = self.browser(), self.browser()
+        t = self.work(client, "동시 누름")
+        q = self.ok("elm", "contact_user", kind="question", about="발송", text="보내도 돼?", ref=t, asks="permission")["contact"]
+        seen = client.get("/api/chats/H-1").json()["messages"][-1]["id"]
+        together = threading.Barrier(2)
+
+        def press(who, effect):
+            together.wait()
+            return self.post(who, f"answer/{q}", {"card": True, "effect": effect, "seen": seen}).status_code
+
+        with ThreadPoolExecutor(2) as pool:
+            codes = list(pool.map(press, (client, other), ("grant", "deny")))
+        self.assertEqual(codes.count(200), 1, codes)
+        record = self.ok("elm", "get_record", ref=q)
+        self.assertEqual(record["effect"], ("grant", "deny")[codes.index(200)])
+        self.assertEqual([e["action"] for e in record["history"]].count("답"), 1)
+
+    def test_what_the_screen_keeps_gives_way_to_every_change_of_a_permission(self):
+        client = self.browser()
+        t = self.work(client, "바뀜 전달")
+        kept = {}
+
+        def fresh(path):
+            """The answer the screen gets when it says what it already holds: it must be a new one, then the same one again."""
+            r = client.get(path, headers={"If-None-Match": kept.get(path, "")})
+            self.assertEqual(r.status_code, 200, path)
+            kept[path] = r.headers["etag"]
+            self.assertEqual(client.get(path, headers={"If-None-Match": kept[path]}).status_code, 304, path)
+            return r.json()
+
+        def card(view, ref):
+            return next((c for c in view["cards"] if c["id"] == ref), None)
+
+        fresh("/api/chats/H-1")
+        q = self.ok("elm", "contact_user", kind="question", about="회신 발송", text="답장을 보내도 돼?", ref=t, asks="permission")["contact"]
+        self.assertIsNotNone(card(fresh("/api/chats/H-1"), q))
+        self.assertEqual(self.post(client, f"ask/{q}", {"text": "어디로? 아직 하지 마"}).status_code, 200)
+        fresh("/api/chats/H-1")
+        said = self.ok("elm", "read_chat", chat="H-1")["waiting"][-1]["id"]
+        self.ok("elm", "reply", chat="H-1", messages=[said], text="메일이에요", result="answered")
+        view = fresh("/api/chats/H-1")
+        seen = view["messages"][-1]["id"]
+        self.assertEqual(self.post(client, f"answer/{q}", {"card": True, "effect": "deny", "seen": seen}).status_code, 200)
+        fresh("/api/chats/H-1")
+        self.assertIn("deny", [m.get("effect") for m in self.ok("elm", "read_chat", chat="H-1")["waiting"]])
+        self.ok("elm", "withdraw_request", ref=q, why="보내지 않았음", no_action=True)
+        fresh("/api/chats/H-1")
 
     def test_old_screens_grant_nothing(self):
         client = self.browser()

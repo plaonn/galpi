@@ -359,7 +359,7 @@ class Files:
         return done
 
     def _shorten_log(self):
-        """SQLite's write-ahead file still holds pages as they were. Emptied now if no one is reading; otherwise at a later close."""
+        """SQLite's write-ahead file still holds pages as they were. Emptied now if no one is reading; otherwise by a later settling (reader.py)."""
         try:
             with closing(sqlite3.connect(self.s.path, timeout=1)) as db:
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)")

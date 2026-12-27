@@ -1,5 +1,6 @@
 """The user's web page: the login, the 갈피 screens (ui/) with the calls they make, and the read-only record pages."""
 
+from contextlib import nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 import gzip
@@ -26,8 +27,10 @@ from admin import hash_password
 from changes import Busy, Changes
 from files import THUMB
 import images
+from kept import Kept
 import latency
 from store import KST, LOOK, USER, Refused
+from turns import Crowded, Turns
 from version_info import VersionMetadataError, VersionRegistry
 
 COOKIE = "__Host-handoff"
@@ -43,6 +46,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 }
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
+READS = {"chats": 0, "tasks": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
 @media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#222220;--text:#ecece7;--dim:#a3a39b;--line:#3a3a36;--warn:#f0986f;--link:#8ab8ec;--new:#57491c}}
@@ -180,9 +184,11 @@ LINK = re.compile(r"https?://[^\s<>\"'`]+|\b[TMWC]-\d+\b")
 RESULT = {"completed": "완료", "not_completed": "끝내지 못함", "accepted": "검수 후 완료", "returned": "고쳐 달라고 함", "cancelled": "취소"}
 LABEL = {
     "text": "내용", "summary": "상황", "evidence": "근거", "reason": "이유", "outcome": "결과", "to": "받는 비서", "from": "넘긴 비서",
-    "next_action": "다음 행동", "next_check": "다음 확인", "user_quote": "사용자 발언", "note": "메모", "until": "종료 예정", "run": "실행",
+    "next_action": "다음 행동", "next_check": "다음 확인", "user_quote": "사용자 발언", "source": "출처", "note": "메모", "until": "종료 예정", "run": "실행",
     "about": "주제", "check": "확인할 것", "accept_if": "수락 기준", "repeat_reason": "다시 알린 이유", "contact": "질문·알림", "title": "제목", "body": "본문", "tags": "태그", "version": "버전", "effect": "허용 여부", "effects": "선택별 허용 여부",
 }
+SOURCE = {"web_ui": "사용자 화면"}
+HIDDEN_DETAIL = {"once", "basis", "still_run_by_retired", "requester_only"}
 
 
 def rich(text):
@@ -365,6 +371,8 @@ def walk(r):
             label = {"completed": "결과", "not_completed": "끝내지 못함", "accepted": "검수 완료", "returned": "고쳐 달라고 함", "cancelled": "취소"}[e["outcome"]]
         elif kind == "승계":
             actor = e["from"]
+            if e.get("requester_only"):
+                label = "검수만 승계"
         out.append((e, label, actor, e["to"] if kind in ("다시 맡김", "승계") and e["to"] != actor else None))
     return out
 
@@ -377,7 +385,8 @@ def flow(r):
             got = i
         elif e["action"] == "끝냄":
             taken[i], got = got, None
-        elif e["action"] == "다시 맡김" or e["action"] == "승계" and got is not None and e["from"] == moves[got][2]:
+        elif e["action"] in ("다시 맡김", "종료 보고로 이어 씀") or (
+                e["action"] == "승계" and not e.get("requester_only") and got is not None and e["from"] == moves[got][2]):
             got = None  # that turn never finished, so its receipt stays an entry of its own
     if r["state"] == "open":
         taken[len(moves)] = got
@@ -393,8 +402,14 @@ def flow(r):
         return f'<div class="turn {kind(name)}{css}">{icon}<span>{head}</span><time>{time}</time><div class="said">{said}</div></div>'
 
     def extras(e):
-        return "".join(f'<p class="dim">{LABEL[k]}: {rich(", ".join(map(str, e[k])) if isinstance(e[k], list) else e[k])}</p>'
-                       for k in ("check", "accept_if", "evidence", "user_quote", "contact", "next_action") if e.get(k))
+        def shown(k):
+            v = e[k]
+            if k == "source":
+                return SOURCE.get(v, v)
+            return ", ".join(map(str, v)) if isinstance(v, list) else v
+
+        return "".join(f'<p class="dim">{LABEL[k]}: {rich(shown(k))}</p>'
+                       for k in ("check", "accept_if", "evidence", "user_quote", "source", "contact", "next_action") if e.get(k))
 
     def said_in(e, *keys):  # the card above already shows the current summary
         return "\n".join(dict.fromkeys(e[k] for k in keys if e.get(k) and e[k] != r["summary"]))
@@ -533,9 +548,9 @@ def detail(ref, r, o):
     for e in reversed(r["history"]):
         rows = []
         for key, value in e.items():
-            if key in ("at", "actor", "action"):
+            if key in ("at", "actor", "action") or (e["action"] == "승계" and key in HIDDEN_DETAIL):
                 continue
-            value = RESULT.get(value, value) if key == "outcome" else value
+            value = RESULT.get(value, value) if key == "outcome" else SOURCE.get(value, value) if key == "source" else value
             if key in ("next_check", "until"):
                 rows.append((LABEL[key], when(value)))
             else:
@@ -561,6 +576,8 @@ class Web:
         self.version = version if version is not None else VersionRegistry.from_launch(environ={}, clock=clock)
         self.chats, self.wrote = chats, wrote
         self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
+        self.turns = Turns()  # of what READS names
+        self.list_now = Kept()  # the list, for more than one screen or question at once
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
             Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/wait", self.wait), Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
@@ -790,9 +807,12 @@ class Web:
             return say({"message": "대화 이름 버전을 확인하세요."}, 400)
         moved = []
         calls = {
-            ("GET", "state", 1): lambda: c.state() | {"brands": {
+            ("GET", "state", 1): lambda: (again[1] if again else self._list_of_all(mark)) | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
-                "looks": self.looks.shown() if self.looks else {}},
+                "looks": self.looks.shown() if self.looks else {},
+                "succession_counts": self.store.succession_counts() if self.store else {}},
+            ("GET", "succession", 2): lambda: self.store.succession_preview(what[1]),
+            ("POST", "succession", 1): lambda: self._succeed(data),
             ("GET", "looks", 1): lambda: {"looks": self.looks.settings()},
             ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
@@ -811,6 +831,7 @@ class Web:
             ("POST", "projects", 2): lambda: c.project("", text("name"), text("parent"), what[1], self._yes(data.get("gone")), given("guide"), given("guide_was")),
             ("POST", "chats", 2): lambda: c.change("user", what[1], text("title"), data.get("archived"), data.get("anyway") is True, data.get("put_away"),
                                                        self._list(data.get("unanswered")), data.get("seen")),
+            ("POST", "purpose", 2): lambda: c.set_purpose(what[1], data["text"], self._whole(data["seen"])),
             ("POST", "order", 2): lambda: c.reorder(what[1], text("parent"), text("seen"), text("action")),
             ("POST", "move", 2): lambda: c.move(what[1], text("to"), text("from"), self._whole(data["seen"])),
             ("POST", "place", 2): lambda: c.shift(what[1], text("to"), text("from"), self._whole(data["turn"]), self._whole(data["seen"])),
@@ -836,13 +857,23 @@ class Web:
         call = calls.get((request.method, what[0], len(what)))
         if not call and request.method == "GET" and what == ["version", "history"]:
             call = lambda: self._version_history(request.query_params)
-        if not call or what[0] == "looks" and not self.looks:
+        if not call or what[0] == "looks" and not self.looks or what[0] == "succession" and not self.store:
             return say({"message": "없는 주소입니다."}, 404)
-        # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
-        mark = self.changes.version() if request.method == "GET" and what[0] in ("state", "chats", "tasks") else None
+        mark = again = None
         try:
             latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
-            out = await run_in_threadpool(latency.queued(call))
+            if request.method == "GET" and what[0] in READS:
+                again = what[0] == "state" and self._still()
+                async with nullcontext() if again else self.turns.turn(READS[what[0]]):
+                    if not self._logged_in(request):  # the session ran out, or the password was changed, while it waited
+                        return say({"message": "다시 로그인해 주세요."}, 401)
+                    # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
+                    mark = again[0] if again else self.changes.version()
+                    out = await run_in_threadpool(latency.queued(call))
+            else:
+                out = await run_in_threadpool(latency.queued(call))
+        except Crowded:
+            return JSONResponse({"message": "지금은 불러오는 일이 밀려 있습니다. 잠시 뒤 다시 불러옵니다."}, 503, HEADERS | {"Retry-After": "5"})
         except Refused as e:
             return say({"message": str(e)} | ({"left": e.left} if e.left else {}), 409 if request.method == "POST" else 404)
         except VersionMetadataError as e:
@@ -872,11 +903,37 @@ class Web:
             response.headers["X-Mark"] = mark
         return response
 
+    def _still(self):
+        """The kept list with the version it was read at, if it is what would be read now."""
+        return self.list_now.get(self.changes.version(), self.store.members(), int(self.store.clock()))
+
+    def _list_of_all(self, mark):
+        """On a thread, with the turn to read. Whoever waited behind the one that read takes what that one made."""
+        again = self._still()
+        if again and again[0] == mark:
+            return again[1]
+        members, out = self.store.members(), self.chats.state()
+        self.list_now.put(mark, members, getattr(out, "holds", 0), out)
+        return out
+
     @staticmethod
     def _whole(value):
         if type(value) is not int:
             raise ValueError
         return value
+
+    def _succeed(self, data):
+        allowed = {"retired", "successor", "basis", "once"}
+        if set(data) != allowed or not all(isinstance(data[k], str) for k in allowed):
+            raise ValueError("invalid succession request")
+        return self.store.succeed(
+            USER,
+            data["retired"],
+            data["successor"],
+            basis=data["basis"],
+            once=data["once"],
+            source="web_ui",
+        )
 
     def _version_history(self, params):
         raw_limit = params.get("limit")

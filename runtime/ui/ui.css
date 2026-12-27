@@ -170,7 +170,7 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; } dt { color
 .history .fold > summary { padding: 8px 12px 8px 0; margin: -4px 0; }
 @media (pointer: coarse) { .fold > summary, .history .fold > summary { padding-block: 12px; } } .last { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .head p .more { padding: 0; }
-.menu { display: grid; gap: 8px; padding: 20px; } .menu > button:not(.btn), .project > button, .lead { display: grid; gap: 2px; min-height: 56px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); text-align: left; } .menu > button:not(.btn):hover, .project > button:hover, .lead:hover { background: var(--soft); } .menu small, .lead small { color: var(--dim); font-size: 13.5px; }
+.menu { display: grid; gap: 8px; padding: 20px; } .menu > button:not(.btn), .project > button, .lead, .purpose-lead { display: grid; gap: 2px; min-height: 56px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); text-align: left; } .menu > button:not(.btn):hover, .project > button:hover, .lead:hover, .purpose-lead:hover { background: var(--soft); } .menu small, .lead small, .purpose-lead small { color: var(--dim); font-size: 13.5px; }
 
 /* controls */
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); font-weight: 600; white-space: nowrap; }
@@ -277,6 +277,10 @@ a.fate:hover { text-decoration: underline; }
 .moves { display: grid; gap: 6px; padding-top: 6px; color: var(--dim); font-size: 13.5px; } .moves li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; }
 .branch:hover, .up:hover { text-decoration: underline; } .branch.off { border-color: var(--line2); background: #ebe7dd; color: var(--dim); }
 .up { color: var(--accent); font-weight: 600; } .path > * { flex: none; white-space: nowrap; } .path .up { flex: 0 1 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; } .path .of { margin-left: -7px; }
+.head p.path { overflow-x: auto; scrollbar-width: none; } /* a deep one is pushed along in its own row, never over the buttons or past the screen */
+.head p.purpose { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .purpose-lead small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.purpose-by { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; } .purpose-text, .purpose-past p, .purpose-changed { overflow-wrap: anywhere; } .purpose-changed { color: var(--mine); font-size: 14px; }
+.purpose-past { display: grid; gap: 10px; padding: 4px; list-style: none; font-size: 14px; } .purpose-past li { display: grid; justify-items: start; gap: 2px; min-width: 0; max-width: 100%; } .purpose-past small { color: var(--dim); }
 .intro { display: grid; gap: 10px; width: fit-content; margin: 20px auto 0; text-align: left; } .intro li { display: grid; grid-template-columns: 20px 70px auto; } .intro b { color: var(--text); } button.fate { border: 0; text-align: left; }
 .tag { display: flex; align-items: center; padding: 6px 24px 0; color: var(--mine); font-size: 14px; font-weight: 600; } .tag button { width: 44px; height: 32px; border: 0; background: none; font-size: 20px; } .tag + .composer { padding-top: 4px; }
 .tag.ends { flex-wrap: wrap; gap: 0 8px; width: 100%; max-width: 820px; margin: 0 auto; color: var(--dim); font-weight: 400; } .tag.ends span { min-width: 0; overflow-wrap: anywhere; } .tag.ends button { width: auto; font-size: 14px; }
@@ -501,3 +505,13 @@ dialog.version { width: min(560px, calc(100vw - 24px)); overflow-y: auto; }
   .ver-dl dt:first-child { margin-top: 0; }
   .ver-lookup-row input { font-size: 16px; }
 }
+dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.succeed-pair { font-size: 14.5px; overflow-wrap: anywhere; }
+.succeed-warn, .succeed-error { padding: 10px 12px; border: 1px solid var(--bad); border-radius: 10px; background: color-mix(in srgb, var(--bad) 8%, var(--surface)); color: var(--bad); font-size: 14px; overflow-wrap: anywhere; }
+.succeed-error { max-height: 30dvh; overflow-y: auto; }
+.succeed-counts { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+.succeed-list, .succeed-stay { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow-wrap: anywhere; }
+.succeed-list { max-height: min(36dvh, 260px); overflow-y: auto; }
+.succeed-group h3, .succeed-stay h3 { font-size: 13.5px; margin-bottom: 4px; }
+.succeed-group ul, .succeed-stay ul { display: grid; gap: 4px; padding-left: 1.2em; list-style: disc; font-size: 13.5px; }
+.succeed-group li, .succeed-stay li { overflow-wrap: anywhere; }

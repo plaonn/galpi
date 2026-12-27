@@ -33,18 +33,30 @@ The folder holds `latency.jsonl` and up to three rotated files of at most 1 MB e
 | --- | --- | --- |
 | `slow` | A request took 1 second or more of its own time | `start`, `end`, `pid`, `route`, `method`, `status`, `outcome`, `active_ms`, `total_ms`, `wait_ms`, the steps below |
 | `loop_lag` | The event loop answered 1 second or more late | `end`, `lag_ms`, `inflight` |
-| `window` | Every 5 minutes with traffic, and at a clean stop | Per route: `count`, `slow`, `errors`, `p50_ms`, `p95_ms`, `max_ms`, and the largest wait, lock and execution times. Also the largest loop lag and how many lines were left out |
+| `window` | Every 5 minutes with traffic, and at a clean stop | Per route: `count`, `slow`, `errors`, `p50_ms`, `p95_ms`, `max_ms`, the largest wait, lock, execution, read and gate times, `db_tx` and `db_reads`, `sent_bytes` and `not_modified`. A figure that is 0 is left out. Also the largest loop lag, `wal_max_bytes` and how many lines were left out |
 
 `route` is one of a closed set: a screen call (`api_GET_chats`), an MCP tool (`mcp_tool_inbox`) or a fixed category such as `wait` or `login`. No path, query, header, cookie, user or assistant name, message, tool argument, error text or traceback is recorded.
 
 - `wait_ms` is the time `GET /api/wait` was asked to hold the request. It is left out of `active_ms`, the slow threshold and the percentiles.
 - `recv_ms` is time waiting for the request body, so a slow upload shows here. `to_response_ms` runs until the response starts and `send_ms` from there to its end.
-- `auth_ms` is finding who the token belongs to and may contain database steps. `queue_ms` is waiting for a thread (screen calls). `encode_ms` is making the response.
+- `auth_ms` is finding who the token belongs to and may contain database steps. `queue_ms` is waiting for a thread (screen calls and MCP tools; for a tool this includes the tools ahead of it). `encode_ms` is making the response.
 - `db_open_ms`, `db_lock_ms` (waiting to write), `db_exec_ms`, `db_commit_ms` and `db_read_ms` are summed over a request's transactions in the record and sign-in stores. A read's lock wait is inside `db_read_ms`. `db_failed` names the step where SQLite raised.
-- MCP tools run on the event loop, so one that waits for a lock holds up every other request. Those wait before they can be timed. Look for a `loop_lag` line or a `loop_lag_ms` on a slow line.
+- `gate_ms` is waiting for a turn to read, where reading is limited. `db_reads` counts transactions that only read and `db_tx` those that may write. `sent_bytes` is what the answer held after packing, without its headers, and `not_modified` counts answers of 304.
+- `wal_bytes` is the largest write-ahead log a request met in the record store, looked at before its connection closed: the last connection to close empties the file. What is written outside a request is not looked at.
+- MCP tools run on a thread, one at a time in the order they came. A tool that waits for a lock or the disk holds up the tools behind it, which shows as their `queue_ms`, but not screens or other requests. Finding who a token belongs to and the `/records` pages still run on the event loop: what holds that up waits before it can be timed, so look for a `loop_lag` line or a `loop_lag_ms` on a slow line.
 - A failed MCP tool call answers 200, so `errors` counts it only if SQLite raised.
 
 Percentiles are the top of the histogram step they fall in. At most 120 `slow` and `loop_lag` lines are written per window; all requests are still counted. A request still running when the process is killed leaves nothing. To compare with host metrics sampled every 30 seconds, round `start` and `end` down to 30 seconds. Time spent in the proxy or on the network is not measured.
+
+`python scripts/latency_report.py FOLDER --from TIME --to TIME` sums up such a folder, and `--against` sets another stretch of time beside it. It only reads these files. Compare stretches with a similar number of requests, a day or more each, and set apart the ones in which the host itself was short of memory or disk. A figure from before a program recorded it is shown as missing.
+
+## Reading for the screens
+
+The first screen, a conversation and a task are read from a snapshot that never waits for a write and holds none up. A write that was answered before the request arrived is always in it; one that is still under way is not, and the screen asks again when it is told of it. What has to be settled first, such as a deadline that passed, is looked for in the same snapshot, and only then is a write made.
+
+One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list, but whoever has waited 2 seconds goes before all who came later. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
+
+The list is kept in memory as it was last made and given again to whoever may see it, while nothing was written since, the registered assistants are the same and no moment has passed at which the same records would be told differently. It is never older than 10 seconds, because what a program beside the server writes is not noticed otherwise. Signing in is looked at for every request. See `kept.py`.
 
 ## Upgrading an existing installation
 
@@ -67,6 +79,16 @@ A screen that is looked at keeps one `GET /api/wait?v=` request open. The server
 - What another process writes to the data directory is not announced. Screens still ask for everything every 30 seconds.
 - On SIGTERM waiting requests are answered at once. Uploads and writes under way are finished first and the server sets no time limit on them, so the service manager's stop timeout is what bounds a stop.
 
+## The record store's open connection
+
+From its first read the server keeps one connection to `handoff.sqlite3` open for reading, so `handoff.sqlite3-wal` and `handoff.sqlite3-shm` stay beside the file while it runs.
+
+- The file alone can be behind what was answered as saved. Copy a running server with `backup_files.py`, never by copying `handoff.sqlite3`.
+- Put another database file in its place only with the server stopped. A log left beside it would be read into the new file.
+- Usually about once a minute, after the settling of overdue watches, the server tries to empty the log without waiting for a read or write under way, so that deleted or shortened words do not stay in it. A busy loop can delay the next try to nearly two minutes; slow deliveries or a busy database can delay it longer. A minute without writes writes nothing. A restored copy that awaits confirmation is left alone.
+- A normal stop waits up to 5 seconds for the background loop, closes the connection and removes both files. After a kill they stay and the next start reads the log.
+- If background work does not finish within 5 seconds, the server stops without waiting for it; records already answered as saved remain, and any remaining log is read at the next start.
+
 ## Branch steps and task compatibility
 
 Every task in a branch has one current home in `step_homes`, keyed by task ID. A step may own several tasks. `tasks.chat` remains the conversation pointer for older clients, history, access checks and movement. Base conversations retain direct tasks, and work without a conversation remains unplaced. Moving a task changes its home in the same transaction. The existing handoff rules determine whether the entire branch follows or the task returns to a base conversation.
@@ -79,9 +101,31 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
+## Where a branch hangs
+
+`read_chat` without `before` tells the branch's assistant `above`: the branches it hangs under now, nearest first. It is followed on each reading and never stored, so it changes with a move and back again. It stops at the base conversation and at another assistant's conversation, and marks archived ones. All that is added to the reading stays within 8,000 characters as written out in JSON; the farthest are left out and counted in `above_omitted`. A branch right below the base conversation, the screens and readings with `before` are as before.
+
+A branch can also carry an optional purpose (지향점): one line of at most 200 characters on what it is for, beside its title. It is a note to read. No review term, permission, report consent, archiving, step, signal or task record is decided by it, it is never inherited from the branch above, and it is in no list, search or inbox. It is kept only as `지향점` records in the append-only `events` table (ref `H-n`), the newest being the current one and its number the version, so no schema changes and an earlier version keeps the records and shows nothing of them.
+
+- The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
+- The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
+- A record counts only while the branch still belongs to the assistant it was written for.
+
+## Assistant succession
+
+Transferring an assistant's open tasks, memos and watch requests to another registered assistant is a logged-in user screen action only, reached from the assistant menu (`⋯`) when that assistant has at least one movable item (including disconnected assistants). Before confirming, the screen shows both assistants, the movable items, any watches still run by the retiring assistant (not transferred), an active-connection warning when the assistant is still registered, and that conversations and registrations stay untouched. Execution validates a server-computed snapshot `basis` and request `once` token inside one SQLite transaction, records append-only `승계` events with `actor="user"` and `source="web_ui"`, and adds no tables or columns.
+
+A succession cannot make a current or former worker the requester of a task that requires a check or awaits a decision. The server reads the task history across reassignments and successive transfers. A refusal stops the whole transfer. The confirmation dialog shows the reason and affected IDs so the user can pick another assistant. On ordinary tasks the requester may still take over the work, as with `reassign`. The user's own reviews stay with the user.
+
+An active watch requires separate review if requested up front, if a lookup failure remains unresolved, or if there is an uncovered interval. The preview and transfer check this against the active run, including any open repair that will become its report. A healthy watch without a review requirement may still pass to its runner. Ending without a single successful lookup also requires review. A repair that becomes the end report keeps its ID and history and starts a new worker turn, so an old repair decision cannot accept the report.
+
+If a later failure makes review mandatory, `done` leaves the task open whenever the requester ran the watch or worked on the task. No replacement is chosen automatically. The user can transfer the requester's responsibilities from the assistant menu to an eligible registered assistant. When the same assistant holds both roles on such a task, the preview explicitly says that only review moves for that item. The event records `requester_only`, the worker stays assigned, and the worker can submit for the new requester's review. The rest of the previewed items move together as usual. With no eligible assistant, the task stays open.
+
+The MCP `succeed` tool keeps its name and arguments for older clients, is annotated read-only/idempotent, makes no state change, and refuses with instructions to use the web assistant menu. Existing `승계` events from earlier versions remain readable unchanged. Earlier server binaries (such as `375c1b8`) can open a database containing new `승계` events without schema or rendering errors, but rolling back to an earlier binary re-exposes the old MCP `succeed` write path.
+
 ## Permission cards
 
-A permission comes only from a button the user presses. A decision asked with `propose_decision(kind="permission")` needs `effects`, one `grant` or `deny` per option; a question asked with `contact_user(asks="permission")` gets two fixed buttons. Written text on such a card is a question back to the assistant, not an answer. Work between assistants cannot be completed while a permission card is still waiting. An MCP call has to name `kind` for a decision and `asks` for a question about a task. Records made before this have no effect (`null`) and are not reinterpreted. See [the rules and rollback limits](../docs/review-boundary.md#권한-카드의-효과) (Korean).
+A permission comes only from a button the user presses. A decision asked with `propose_decision(kind="permission")` needs `effects`, one `grant` or `deny` per option; a question asked with `contact_user(asks="permission")` gets two fixed buttons. Written text on such a card is a question back to the assistant, not an answer. Work between assistants cannot be completed while a permission card is still waiting. An MCP call has to name `kind` for a decision and `asks` for a question about a task. A succession keeps what holds a task: whoever now does the work records that nothing was done. Records made before this have no effect (`null`) and are not reinterpreted. See [the rules and rollback limits](../docs/review-boundary.md#권한-카드의-효과) (Korean).
 
 After upgrading, refresh the connector's tool list and reload open screens.
 
