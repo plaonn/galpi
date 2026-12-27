@@ -47,6 +47,16 @@ class HistoryIntegration(Permissions):
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == q)
         self.assertEqual(item['effect'], 'deny')
 
+    def test_unreceived_free_text_decision_is_not_exposed(self):
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
+        self.c.decide(d, '직접 적은 합성 선택')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual((item['value'], item['unread']), ('', True))
+        self.c.read(self.h, me='elm')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual(item['value'], '직접 적은 합성 선택')
+
     def test_requester_only_succession_does_not_hide_talk(self):
         t = self.work()
         with closing(self.s._connect()) as db:

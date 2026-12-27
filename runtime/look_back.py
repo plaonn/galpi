@@ -235,7 +235,7 @@ def _handed(db, chat, tasks):
 
 def _decisions(db, ids):
     """id -> (what it says, the boundary of the choice)."""
-    rows = db.execute("SELECT d.id,d.task,d.title,d.choice,d.decided_at,d.at,t.state FROM decisions d JOIN tasks t ON t.id=d.task"
+    rows = db.execute("SELECT d.id,d.task,d.title,d.choice,d.options,d.decided_at,d.at,t.state FROM decisions d JOIN tasks t ON t.id=d.task"
                       " WHERE d.id IN (SELECT value FROM json_each(?))", (_list(ids),)).fetchall()
     tasks = _list(f"T-{i}" for i in {d["task"] for d in rows})
     cards = _list(f"D-{i}" for i in ids)
@@ -251,6 +251,10 @@ def _decisions(db, ids):
     same = db.execute("SELECT id,task,title FROM decisions WHERE choice IS NOT NULL AND task IN (SELECT value FROM json_each(?))"
                       " AND title IN (SELECT value FROM json_each(?)) ORDER BY id",
                       (_list({d["task"] for d in rows}), _list({d["title"] for d in rows}))).fetchall()
+    boundaries = {data.get('messages_through') for actor, data in chosen.values() if actor == USER and data.get('messages_through') is not None}
+    notices = {r['boundary']: r for r in db.execute(
+        "SELECT j.value boundary,m.id,m.chat,m.sender,m.task,m.at,m.text FROM json_each(?) j LEFT JOIN messages m"
+        " ON m.id=(SELECT MIN(id) FROM messages WHERE id>j.value)", (_list(boundaries),))} if boundaries else {}
     out = {}
     for d in rows:
         actor, data = chosen.get(f"D-{d['id']}", (None, {}))
@@ -261,6 +265,9 @@ def _decisions(db, ids):
                             same_title_later=later and f"D-{later}", permission_question=f"D-{d['id']}" in permission)
         if item['permission_question']:
             item['effect'] = effects.get(f"D-{d['id']}")
+        if actor == USER and d['choice'] not in json.loads(d['options']):
+            notice = notices.get(data.get('messages_through'))
+            item['_notice'] = dict(notice) if notice and notice['sender'] == USER and notice['task'] == d['task'] and notice['at'] == d['decided_at'] and notice['text'] == f"‘{d['title']}’은(는) 이렇게 정했어: {d['choice']}" else None
         out[d["id"]] = item, data.get("messages_through")
     return out
 
@@ -337,6 +344,10 @@ def _items(db, chat, keys, me, upto):
         asked = written = None
         if letter == "D":
             item, boundary = decisions[ident]
+            if '_notice' in item:
+                notice = item.pop('_notice')
+                if me is not None and (not notice or notice['chat'] != chat or notice['id'] > upto):
+                    item |= {'value': '', 'cut': False, 'unread': True}
         elif letter == "C":
             item, boundary, asked = answers[ident]
             if me is not None and item["source"] != "비서가 옮긴 답" and (not boundary or boundary > upto):
