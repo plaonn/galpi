@@ -121,22 +121,46 @@ const sproutButton = (c, css) => h("button", { class: css, type: "button", title
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
 function toLogin() {
+  answers.clear(); // what was read in that session goes with it
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
 }
-const answers = new Map(), ANSWERS = 8; // question -> { tag, text }: the last answer to each, in this page's memory only
+// question -> { tag, text, had }: the last answer to each, in this page's memory only, the one used last at the end. By size and not by number: a long
+// conversation is a hundred times a short one. had: what the user had written by then where it would show, see writtenAt.
+const answers = new Map(), ROOM = () => (phone.matches ? 4e6 : 16e6); // bytes, at two for a letter
+function keepAnswer(path, answer) {
+  answers.delete(path);
+  answers.set(path, answer);
+  let size = 0;
+  for (const a of answers.values()) size += 2 * a.text.length;
+  for (const [old, a] of answers) {
+    if (size <= ROOM() || old === path) break;
+    answers.delete(old);
+    size -= 2 * a.text.length;
+  }
+}
+const writes = new Map(); // conversation, or "" for any -> how often the user's writing there began or ended
+/** What the user writes in a conversation shows there; from any other screen it may show anywhere. What was only read is no writing. */
+function noteWrite(path) {
+  if (path.startsWith("seen/")) return;
+  const r = route(), to = /^\w+\/(H-\d+)$/.exec(path)?.[1];
+  for (const id of new Set([r.screen === "chat" ? r.id : "", to ?? (r.screen === "chat" ? r.id : "")])) writes.set(id, (writes.get(id) ?? 0) + 1);
+}
+const writtenAt = (id) => `${writes.get("") ?? 0}.${writes.get(id) ?? 0}`;
+const chatPath = (r) => `chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`;
 const READ_AT = Symbol("mark"); // on an answer: the version of the records it was read at (X-Mark)
 let underway = 0, wroteAt = 0, answeredWrites = 0; // writes under way, when the last one began, and how many the user's doing has had answered
 async function api(path, body, signal) {
   const had = body === undefined ? answers.get(path) : null, write = body !== undefined;
-  if (write) { underway += 1; wroteAt = Date.now(); }
+  if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
+  const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
     } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
-    if (write) { underway -= 1; if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
+    if (write) { underway -= 1; noteWrite(path); if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
   if (r.status === 401) return toLogin();
   const read = r.headers.get("X-Mark"), marked = (data) => (read ? Object.assign(data, { [READ_AT]: read }) : data);
@@ -146,6 +170,7 @@ async function api(path, body, signal) {
     if (shownAt === before) { shownAt = after; if (latest === before) latest = after; }
   }
   if (r.status === 304 && had) { // nothing but the time has changed
+    keepAnswer(path, { ...had, had: before });
     const same = JSON.parse(had.text), now = r.headers.get("X-Now");
     return marked(now ? { ...same, now } : same);
   }
@@ -154,13 +179,9 @@ async function api(path, body, signal) {
   try { data = JSON.parse(text); } catch { /* no words then */ }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
   if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
-  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left });
+  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
   const tag = body === undefined && r.headers.get("ETag");
-  if (tag) {
-    answers.delete(path);
-    answers.set(path, { tag, text });
-    if (answers.size > ANSWERS) answers.delete(answers.keys().next().value);
-  }
+  if (tag) keepAnswer(path, { tag, text, had: before });
   return marked(data);
 }
 
@@ -2953,6 +2974,44 @@ function loadingScreen(r) {
     h("div", { class: "scroll" }, h("div", { class: "calm", role: "status", "aria-live": "polite" }, h("p", {}, "불러오는 중…")))];
 }
 
+/** What this page read of the conversation before, unless the user has written there since: then it would seem that those words were lost. */
+function remembered(r) {
+  if (r.screen !== "chat" || !state || !chat(r.id)) return null;
+  const kept = answers.get(chatPath(r));
+  if (!kept || kept.had !== writtenAt(r.id)) return null;
+  const data = JSON.parse(kept.text);
+  return data.chat?.id === r.id && data.messages?.length ? data : null;
+}
+/** Those words alone, while the server is asked how things are now. Whatever could be pressed, chosen or opened may be over by now, so none of it is here,
+ * nothing is told as read, and a file is only counted. */
+function earlyScreen(r, data) {
+  const c = chat(r.id), items = [];
+  let last = "";
+  for (const m of data.messages) {
+    if (m.from === "system") continue;
+    const label = day(new Date(m.at));
+    if (label !== last) items.push(h("li", { class: "day" }, label));
+    last = label;
+    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
+      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
+  }
+  for (const li of items) { // a link or a button to copy, which the words themselves can hold
+    for (const b of li.querySelectorAll("button")) b.remove();
+    for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+  }
+  return [head(nameOf(c), h("p", { role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요."), r.from ? taskHash(r.from) : cameFrom, avatar(c.who)),
+    h("div", { class: "scroll early", "data-early-of": r.key }, h("ol", { class: "messages" }, items))];
+}
+const earlyShown = (r) => main.querySelector(".scroll.early")?.dataset.earlyOf === r.key;
+/** Where the user has read to on it, if not at its end: [message, how far down], or [] at its very top, where the real one may begin with something else. */
+function earlyPlace(r) {
+  const box = earlyShown(r) && main.querySelector(".scroll.early");
+  if (!box || box.scrollHeight - box.clientHeight - box.scrollTop < 60) return null;
+  if (box.scrollTop < 1) return [];
+  const top = box.getBoundingClientRect().top, at = [...box.querySelectorAll("[data-early]")].find((el) => el.getBoundingClientRect().bottom > top);
+  return at ? [at.dataset.early, at.getBoundingClientRect().top] : null;
+}
+
 let sought = null; // the message a menu leads to, until it is on the screen
 let wrote = 0, known = 0; // what the user changed here, and how much of it was done before the state in the page was asked for
 let asking = 0, askedAt = 0; // requests under way, and when the last one began
@@ -2976,7 +3035,7 @@ async function ask(force, heard = false) {
       lent = { all, answered: answeredWrites, at: Date.now() };
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
-    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(`chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`, undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null]);
+    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null]);
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
@@ -3003,6 +3062,10 @@ async function ask(force, heard = false) {
     if (route().key !== r.key) return;
     document.body.classList.add("offline");
     if (state && (shown === r.key || onScreen === r.key)) return;
+    if (earlyShown(r)) {
+      if (!err.status || err.status >= 500) return; // not reached, or too busy: what was read before stays, under the line that says so
+      answers.delete(chatPath(r)); // it may not be read any more
+    }
     if (state && isList(r)) { current = null; return draw(); } // what was there last, under the line that says so
     shown = onScreen = null;
     main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#now" }, "지금으로")));
@@ -3175,7 +3238,11 @@ function draw(force = false) {
     document.body.classList.remove("beside");
     $("panel").hidden = true;
     $("panel").replaceChildren();
-    main.replaceChildren(...loadingScreen(r));
+    if (!earlyShown(r)) { // drawn once: the user may be reading in it
+      const before = remembered(r);
+      main.replaceChildren(...(before ? earlyScreen(r, before) : loadingScreen(r)));
+      if (before) main.querySelector(".scroll").scrollTop = main.querySelector(".scroll").scrollHeight;
+    }
     later = false;
     drawn = "";
     shown = onScreen = null;
@@ -3199,6 +3266,7 @@ function draw(force = false) {
   const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0, end = scroll ? scroll.scrollHeight - scroll.clientHeight - at < 60 : true;
   const top = scroll?.getBoundingClientRect().top, reading = same && !end && [...scroll.querySelectorAll("[data-message]")].find((m) => m.getBoundingClientRect().bottom > top), readAt = reading ? reading.getBoundingClientRect().top : 0;
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
+  const early = earlyPlace(r);
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
     ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
@@ -3248,6 +3316,9 @@ function draw(force = false) {
     if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
   }
   else if ((r.screen === "chats" || r.screen === "now") && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  if (early && !early.length && !r.message) body.scrollTop = 0;
+  const earlier = early?.length && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
+  if (earlier) body.scrollTop += earlier.getBoundingClientRect().top - early[1]; // goes on where the user was reading
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (box) {
