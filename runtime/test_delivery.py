@@ -1,7 +1,7 @@
 """Subscribed inbox events with synthetic clocks, callbacks and storage faults."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager, suppress
 import os
 from pathlib import Path
 import socket
@@ -23,7 +23,14 @@ from test_store import HOUR
 
 class Delivery(HooksCase):
     def restart(self):
-        self.h = Hooks(self.s, "https://galpi.example", self.receive)
+        self.h = Hooks(self.s, "https://galpi.example", getattr(self, "sender", self.receive))
+
+    def real_post(self):
+        """The real request path, with only the wire replaced."""
+        patcher = patch.object(hooks, "_https", lambda url, body, headers, flight: self.receive(url, body, headers))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sender = self.h.post = hooks.post
 
     def test_gone_rejects_one_delivery_only(self):
         sub = self.ask("subscribe")["result"]["id"]
@@ -392,29 +399,48 @@ class Delivery(HooksCase):
         rows = self.h._do(f"SELECT tries,due IS NULL,ended IS NULL FROM {table}")
         return tuple(rows[0]) if rows else (0, 0, 1)
 
-    def held_back(self, table="outbox"):
-        """Passes over several retry intervals while no request can be made: the row must not move."""
-        before, status, down = self.row(table), self.status, set(self.h.down)
-        self.status = hooks.Crowded()
-        ids = set()
-        for delay in (*RETRY, HOUR):
-            self.assertEqual(len(self.told()), 1)
-            ids.add(self.sent[0][0]["eventId"])
-            self.assertEqual(self.row(table), before)
-            self.assertEqual(self.h.down, down)  # nothing is learned about the receiver
-            self.now += delay
-        self.status = status
-        ident, = ids
-        return ident
+    def records(self):
+        """Everything delivery writes down."""
+        return [[tuple(r) for r in self.h._do(f"SELECT * FROM {table} ORDER BY 1")]
+                for table in ("outbox", "reminders", "recovery_notice")]
+
+    @contextmanager
+    def no_room(self):
+        """No request can be had. Yields what is on disk at each refusal: what stopping right there would leave."""
+        left, case = [], self
+
+        class Refused(hooks.Crowded):
+            def __init__(self):
+                left.append(case.records())
+
+        with patch.object(hooks, "FLIGHTS", 0), patch.object(hooks, "Crowded", Refused):
+            yield left
+
+    def held_back(self):
+        """Passes over several retry intervals with no room: nothing is sent, recorded or held against the receiver."""
+        down = set(self.h.down)
+        with self.no_room() as left:
+            self.assertEqual(self.told(), [])  # queues what is new, and no more
+            before = self.records()
+            for delay in (*RETRY, HOUR):
+                self.now += delay
+                self.assertEqual(self.told(), [])
+                self.assertEqual(self.records(), before)
+        self.assertEqual(self.h.down, down)
+        self.assertEqual(len(left), len(RETRY) + 2)
+        self.assertTrue(all(found == before for found in left), "something was on disk before the refusal")
 
     def test_a_held_back_attempt_costs_nothing(self):
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
-        ident = self.held_back()
+        self.held_back()
+        ident = self.h._do("SELECT id FROM outbox")[0][0]
         self.assertEqual(len(self.told()), 1)
         self.assertEqual((self.sent[0][0]["eventId"], self.row()), (ident, (1, 1, 0)))
 
     def test_a_held_back_last_attempt_is_not_ended(self):
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
         self.status = 500
@@ -422,79 +448,132 @@ class Delivery(HooksCase):
             self.assertEqual(len(self.told()), 1)
             self.now += delay
         ident = self.sent[0][0]["eventId"]
-        self.assertEqual(self.held_back(), ident)
+        self.held_back()
         self.assertEqual(self.row(), (6, 0, 1))
         self.assertEqual(len(self.told()), 1)
         self.assertEqual((self.sent[0][0]["eventId"], self.row()), (ident, (7, 1, 0)))
 
     def test_a_held_back_reminder_costs_nothing(self):
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
         self.assertEqual(len(self.told()), 1)
         self.now += HOUR
-        self.status = hooks.Crowded()
+        self.held_back()
+        self.assertEqual(self.h._do("SELECT * FROM reminders"), [])
+        self.status = 500
         self.assertEqual(len(self.told()), 1)
         ident = self.sent[0][0]["eventId"]
-        self.assertEqual(self.row("reminders"), (0, 0, 1))
-        self.assertEqual(self.held_back("reminders"), ident)
+        self.now += RETRY[0]
+        self.held_back()
         self.status = 200
         self.assertEqual(len(self.told()), 1)
-        self.assertEqual((self.sent[0][0]["eventId"], self.row("reminders")), (ident, (1, 1, 0)))
+        self.assertEqual((self.sent[0][0]["eventId"], self.row("reminders")), (ident, (2, 1, 0)))
         self.now += 30 * DAY
         self.assertEqual(self.told(), [])
 
-    def test_a_lost_give_back_costs_one_attempt_and_loses_nothing(self):
+    def test_a_notice_with_no_room_is_not_lost_to_a_write_that_fails(self):
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
-        deny = """CREATE TRIGGER deny BEFORE UPDATE ON outbox WHEN NEW.tries<OLD.tries
-                  BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"""
-        self.h._do(deny)
-        self.status = hooks.Crowded()
-        with self.assertRaises(sqlite3.Error):
+        self.restore()
+        self.h._do("""CREATE TRIGGER full BEFORE UPDATE ON recovery_notice WHEN OLD.status='sending'
+                      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END""")
+        with patch.object(hooks, "FLIGHTS", 0), suppress(sqlite3.Error):
             self.h.deliver()
-        ident = self.sent[-1][0]["eventId"]
-        self.h._do("DROP TRIGGER deny")
-        self.now += RETRY[0]
-        with patch.object(self.h, "_unclaim", side_effect=SystemExit, create=True), self.assertRaises(SystemExit):
-            self.h.deliver()  # stopped before it could give the attempt back
+        self.h._do("DROP TRIGGER full")
         self.restart()
-        self.now += RETRY[1]
-        self.status = 500
-        for delay in RETRY[2:]:
-            self.assertEqual(len(self.told()), 1)
-            self.assertEqual(self.sent[0][0]["eventId"], ident)
-            self.now += delay
-        self.h._do(deny)
-        self.status = hooks.Crowded()
-        with self.assertRaises(sqlite3.Error):
-            self.h.deliver()  # the seventh, lost: nothing more goes out under this id
-        self.h._do("DROP TRIGGER deny")
-        self.assertEqual(self.row(), (7, 1, 0))
-        self.status = 200
-        self.now += HOUR
-        self.assertEqual(len(self.told()), 1)
-        self.assertNotEqual(self.sent[0][0]["eventId"], ident)
+        heard = []
+        for _ in range(25):
+            heard += self.told()
+            self.now += HOUR
+        self.assertEqual((heard, self.notice()), ([("assigned", "T-1")], "sent"))
 
-    def test_giving_back_never_undoes_another_servers_claim(self):
+    def test_the_send_uses_the_place_taken_with_the_claim(self):
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
-        other = Hooks(self.s, "", self.receive)
+        with patch.object(hooks, "FLIGHTS", 1):
+            self.assertEqual(len(self.told()), 1)
+        self.assertEqual(self.row(), (1, 1, 0))
 
-        def overtaken(*args):
-            self.now += RETRY[0]
-            self.status = 500
-            other.deliver()
-            raise hooks.Crowded()
+    def requests(self):
+        """The request threads started from here on."""
+        started = []
+        patcher = patch.object(threading.Thread, "start", refusing("reserved.<locals>.run", 99, started))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
 
-        self.h.post = overtaken
-        self.h.deliver()
-        claimed = tuple(self.h._do("SELECT tries,due FROM outbox")[0])
-        self.assertEqual(claimed, (2, self.now + RETRY[1]))
-        self.now += RETRY[1]
-        self.h.post = self.receive
-        self.status = hooks.Crowded()
+    def given_back(self, started, count):
+        self.assertEqual(([t.is_alive() for t in started], hooks._flights), ([False] * count, set()))
+
+    def check_commit_failure(self):
+        """The claim is written and then cannot be committed."""
+        places = []
+
+        class Full(sqlite3.Connection):
+            def commit(self):
+                places.append(len(hooks._flights))
+                raise sqlite3.OperationalError("database or disk is full")
+
+        before, connect, started = self.records(), sqlite3.connect, self.requests()
+        with patch.object(sqlite3, "connect", lambda *a, **k: connect(*a, factory=Full, **k)), self.assertRaises(sqlite3.Error):
+            self.h.deliver()
+        self.assertEqual(places, [1])  # taken before the claim was committed
+        self.given_back(started, 1)
+        self.assertEqual((self.sent, self.records()), ([], before))
         self.assertEqual(len(self.told()), 1)
-        self.assertEqual(self.row(), (2, 0, 1))
+
+    def test_a_claim_that_cannot_commit_gives_its_place_back(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        with self.no_room():
+            self.h.deliver()  # queued, so that the claim is the only commit left
+        self.check_commit_failure()
+
+    def test_a_notice_that_cannot_commit_gives_its_place_back(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        self.restore()
+        self.check_commit_failure()
+
+    def test_a_claim_lost_to_another_server_gives_its_place_back(self):
+        self.real_post()
+        self.ask("subscribe")
+        self.task("elm")
+        other, plan = Hooks(self.s, "", self.receive), self.h._plan
+
+        def overtaken(sub):
+            jobs = plan(sub)
+            other.deliver()
+            return jobs
+
+        started = self.requests()
+        with patch.object(self.h, "_plan", overtaken):
+            self.h.deliver()
+        self.given_back(started, 2)  # the other's and ours
+        self.assertEqual((len(self.sent), self.row()), (1, (1, 1, 0)))
+
+    def test_a_reminder_called_off_after_its_claim_gives_its_place_back(self):
+        self.real_post()
+        self.ask("subscribe")
+        ref = self.task("elm")["id"]
+        self.assertEqual(len(self.told()), 1)
+        self.now += HOUR
+        claim = self.h._claim
+
+        def handled(*args):
+            won = claim(*args)
+            self.s.done("elm", ref, 1, "completed", "끝")
+            return won
+
+        started = self.requests()
+        with patch.object(self.h, "_claim", handled):
+            self.assertEqual(self.told(), [])
+        self.given_back(started, 1)
 
     def test_stuck_lookups_do_not_hold_back_a_healthy_subscription(self):
         for i in range(12):
@@ -524,7 +603,7 @@ class Delivery(HooksCase):
         self.task("elm")
         self.h.post = hooks.post
         with patch.object(hooks, "_https", lambda *a: (200, b"")):
-            with patch.object(threading.Thread, "start", refusing("post.<locals>.run", 0)):
+            with patch.object(threading.Thread, "start", refusing("reserved.<locals>.run", 0)):
                 self.h.deliver()
             self.assertEqual(self.row(), (0, 0, 1))
             self.assertEqual(hooks._flights, set())
@@ -549,15 +628,16 @@ class Delivery(HooksCase):
         def attempts():
             return tuple(self.h._do("SELECT status,tries FROM recovery_notice WHERE who='elm'")[0])
 
+        self.real_post()
         self.ask("subscribe")
         self.task("elm")
         self.restore()
         for status, expected in (("pending", 0), ("retry", len(RETRY))):
-            self.status = hooks.Crowded()
-            for delay in (*RETRY, HOUR):
-                self.assertEqual(len(self.told()), 1)
-                self.assertEqual(attempts(), (status, expected))
-                self.now += delay
+            self.h._do("""CREATE TRIGGER full BEFORE UPDATE ON recovery_notice
+                          BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END""")
+            self.held_back()  # nothing is written, so there is nothing to fail
+            self.h._do("DROP TRIGGER full")
+            self.assertEqual(attempts(), (status, expected))
             self.status = 503
             for delay in RETRY if status == "pending" else ():
                 self.assertEqual(len(self.told()), 1)
@@ -606,8 +686,9 @@ class Delivery(HooksCase):
         sub = self.ask("subscribe")["result"]["id"]
         self.task("elm")
         stale, = self.h._plan(sub)
-        _, e, _, due = self.h._claim(sub, *stale)
-        self.assertIsNone(self.h._claim(sub, *stale))
+        with ExitStack() as held:
+            _, e, _, due = self.h._claim(sub, *stale, held)
+            self.assertIsNone(self.h._claim(sub, *stale, held))
         self.now = due
         self.status = 503
         self.assertEqual(len(self.told()), 1)
@@ -1087,6 +1168,11 @@ class Deadline(unittest.TestCase):
             self.assertTrue(wait_until(lambda: not hooks._flights), "a place was not given back")
             with self.assertRaises(ConnectionRefusedError):
                 self.post()
+
+    def test_the_limit_is_counted_from_the_send_not_from_the_reservation(self):
+        with patch.object(hooks, "_https", lambda url, body, headers, flight: (flight.left() and 200, b"")), hooks.reserved(URL):
+            time.sleep(self.LIMIT + .1)
+            self.assertEqual(self.post(), (200, b""))
 
     def test_requests_to_a_healthy_host_run_side_by_side(self):
         together = threading.Barrier(2, timeout=.3)

@@ -9,7 +9,7 @@ What to tell is derived from the tasks themselves, so the rules in store.py know
 
 import base64
 from concurrent.futures import Future, wait
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -96,15 +96,15 @@ def target(url):
 
 
 class Crowded(TimeoutError):
-    """No thread for this request, or an earlier one to its host is still stuck. Nothing was sent."""
+    """No thread for a request, or an earlier one to its host is still stuck. Raised before anything is recorded or sent."""
 
 
 class Flight:
     """One request under a single deadline. Whoever waits may give up, and the connection goes with that."""
 
-    def __init__(self, limit, host):
-        self.end, self.over, self.socket, self.lock = time.monotonic() + limit, False, None, threading.Lock()
-        self.host = host
+    def __init__(self, host):
+        self.host, self.end, self.over, self.socket, self.lock = host, 0, False, None, threading.Lock()  # `end` is set when sending starts
+        self.answer = Future()
 
     def left(self):
         left = self.end - time.monotonic()
@@ -165,22 +165,24 @@ def _https(url, body, headers, flight):
             return answer.status, answer.read(4096) if headers.get("webhook-id", "").startswith("msg_verification_") else b""
 
 
-_flights, _flights_lock = set(), threading.Lock()  # the requests whose thread has not ended
+_flights, _flights_lock = set(), threading.Lock()  # places taken: reserved, or with a thread that has not ended
+_mine = threading.local()  # `held`: what this thread has reserved for its next request
 
 
-def post(url, body, headers):
-    """`_https` within POST_LIMIT seconds.
+@contextmanager
+def reserved(url):
+    """A place and a thread for one request to `url`, taken without waiting. Crowded means that neither is to be had.
 
-    A socket timeout only bounds each read, so the request runs on a daemon thread and the caller stops waiting at the deadline.
-    A name lookup cannot be interrupted: its thread is left behind, sends nothing afterwards, and until it ends
-    holds back further requests to that host only."""
-    flight, answer = Flight(POST_LIMIT, target(url).hostname), Future()
+    The next `post` to `url` from this thread uses them. Leaving without one gives both back."""
+    flight, job = Flight(target(url).hostname), Future()
 
     def run():
         try:
-            answer.set_result(_https(url, body, headers, flight))
+            request = job.result()
+            if request:
+                flight.answer.set_result(_https(*request, flight))
         except BaseException as e:  # handed to whoever waits
-            answer.set_exception(e)
+            flight.answer.set_exception(e)
         finally:
             flight.close()
             with _flights_lock:
@@ -190,18 +192,42 @@ def post(url, body, headers):
         if len(_flights) >= FLIGHTS or any(f.over and f.host == flight.host for f in _flights):
             raise Crowded()
         _flights.add(flight)  # the place is taken before the thread exists, so callers cannot overshoot
+    thread = threading.Thread(target=run, daemon=True)
     try:
-        threading.Thread(target=run, daemon=True).start()
+        thread.start()
     except RuntimeError:  # no memory for a thread
         with _flights_lock:
             _flights.discard(flight)
         raise Crowded() from None
+    outer, _mine.held = getattr(_mine, "held", None), (url, flight, job)
     try:
-        if not wait([answer], POST_LIMIT).done:
-            raise TimeoutError()
-        return answer.result()
+        yield
     finally:
-        if not answer.done():
+        _mine.held = outer
+        if not job.done():  # never used
+            job.set_result(None)
+            thread.join()
+
+
+def post(url, body, headers):
+    """`_https` within POST_LIMIT seconds, on what this thread has reserved for `url`, or reserved now.
+
+    A socket timeout only bounds each read, so the request runs on a daemon thread and the caller stops waiting at the deadline.
+    A name lookup cannot be interrupted: its thread is left behind, sends nothing afterwards, and until it ends
+    holds back further requests to that host only."""
+    held = getattr(_mine, "held", None)
+    if not held or held[0] != url or held[2].done():
+        with reserved(url):
+            return post(url, body, headers)
+    _, flight, job = held
+    flight.end = time.monotonic() + POST_LIMIT
+    job.set_result((url, body, headers))
+    try:
+        if not wait([flight.answer], POST_LIMIT).done:
+            raise TimeoutError()
+        return flight.answer.result()
+    finally:
+        if not flight.answer.done():
             flight.drop()
 
 
@@ -610,7 +636,7 @@ class Hooks:
         return db.execute("INSERT INTO reminders(id,sub,ref,reason,at,due) VALUES(?,?,?,?,?,?) RETURNING *",
                           (ident, s["id"], self._ref(db, first), first["reason"], now, now)).fetchone()
 
-    def _claim(self, sub, table, e):
+    def _claim(self, sub, table, e, held):
         with self._write() as db:
             s = self._live(db, sub)
             if not s:
@@ -626,6 +652,7 @@ class Hooks:
             now, tries = self._now(), e["tries"]
             # The last reservation is already terminal if the process dies or the result cannot be written.
             due = now + RETRY[tries] if tries < len(RETRY) else None
+            held.enter_context(reserved(s["url"]))  # before the claim: with no room, nothing is written
             won = db.execute(f"UPDATE {table} SET tries=tries+1,due=?,ended=? WHERE id=? AND tries=? AND due=?",
                              (due, now if due is None else None, e["id"], tries, e["due"]))
             if won.rowcount == 1:
@@ -649,44 +676,34 @@ class Hooks:
                 db.execute(f"UPDATE {table} SET due=NULL,ended=? WHERE id=? AND tries=? AND due IS ?",
                            (self._now(), e["id"], e["tries"] + 1, due))
 
-    def _unclaim(self, table, e, due):
-        """Nothing was sent: undo this claim, unless the row has been claimed again since."""
-        with self._write() as db:
-            if not recovery.is_quarantined(db):
-                db.execute(f"UPDATE {table} SET tries=?,due=?,ended=NULL WHERE id=? AND tries=? AND due IS ?",
-                           (e["tries"], e["due"], e["id"], e["tries"] + 1, due))
-
     def _deliver_one(self, sub):
         jobs = self._plan(sub)
         start = time.monotonic()
         for table, candidate in jobs:
             if time.monotonic() - start >= POST_LIMIT:
                 break  # yield the worker even if a slow peer keeps answering successfully
-            claim = self._claim(sub, table, candidate)
-            if not claim:
-                continue
-            s, e, ref, due = claim
-            if table == "reminders":
-                # A reply or revocation may have committed while the group was being reserved.
-                with closing(self.store._connect()) as db:
-                    s = self._live(db, sub)
-                    if not s or not any(row and row["reminder"] == e["id"] for _, _, row in self._entries(db, s)):
-                        continue
-            try:
-                status = self._send(s, e["id"], e["reason"], ref, e["at"])
-            except Crowded:
-                print("event held back", flush=True)
-                self._unclaim(table, e, due)
-                break
-            except UNREACHABLE:
-                status = 0
-            print(f"event status={status} try={e['tries'] + 1}", flush=True)
-            down = status in (0, 429) or 500 <= status < 600
-            (self.down.add if down else self.down.discard)(sub)
-            if 200 <= status < 300 or status in (410, 413) or due is None:
-                self._finish(table, e, due)
-            if down:
-                break
+            with ExitStack() as held:  # the place and thread for this send, given back however this ends
+                claim = self._claim(sub, table, candidate, held)
+                if not claim:
+                    continue
+                s, e, ref, due = claim
+                if table == "reminders":
+                    # A reply or revocation may have committed while the group was being reserved.
+                    with closing(self.store._connect()) as db:
+                        s = self._live(db, sub)
+                        if not s or not any(row and row["reminder"] == e["id"] for _, _, row in self._entries(db, s)):
+                            continue
+                try:
+                    status = self._send(s, e["id"], e["reason"], ref, e["at"])
+                except UNREACHABLE:
+                    status = 0
+                print(f"event status={status} try={e['tries'] + 1}", flush=True)
+                down = status in (0, 429) or 500 <= status < 600
+                (self.down.add if down else self.down.discard)(sub)
+                if 200 <= status < 300 or status in (410, 413) or due is None:
+                    self._finish(table, e, due)
+                if down:
+                    break
 
     def deliver(self):
         if self._quarantined():
@@ -698,6 +715,8 @@ class Hooks:
         def isolated(fn, arg):
             try:
                 return fn(arg)
+            except Crowded:  # nothing was recorded or sent: it waits as it was
+                print("event held back", flush=True)
             except sqlite3.Error as exc:
                 errors.append(exc)
             except Exception as exc:
@@ -733,7 +752,7 @@ class Hooks:
                     subs.append(r)
         return row, item, gone, subs
 
-    def _recovery_notice(self, who):
+    def _claim_notice(self, who, held):
         with closing(self.store._connect()) as db:
             found = self._notice(db, who)
         if not found or found[1] and not found[3]:
@@ -750,17 +769,24 @@ class Hooks:
             if not subs:
                 return
             s = subs[0]
+            held.enter_context(reserved(s["url"]))  # before 'sending': with no room, the notice waits as it was
             reason, ref, at = item
             same = row["event_id"] and (row["sub"], row["reason"], row["ref"]) == (s["id"], reason, ref)
             ident = row["event_id"] if same else "evt_" + secrets.token_hex(12)
             # 'sending' remains terminal after an ambiguous crash, unlike a normal inbox event.
             db.execute("UPDATE recovery_notice SET status='sending',reason=?,ref=?,event_id=?,sub=?,decided_at=? WHERE who=?",
                        (reason, ref, ident, s["id"], now, who))
+        return row, gone, s, ident, (reason, ref, at), now
+
+    def _recovery_notice(self, who):
+        with ExitStack() as held:
+            claim = self._claim_notice(who, held)
+            if claim:
+                return self._send_notice(who, *claim)
+
+    def _send_notice(self, who, row, gone, s, ident, item, now):
         try:
-            status = self._send(s, ident, reason, ref, at)
-        except Crowded:  # nothing was sent: it waits as it was, with no retry used
-            self._do("UPDATE recovery_notice SET status=? WHERE who=? AND status='sending' AND event_id=?", row["status"], who, ident)
-            return
+            status = self._send(s, ident, *item)
         except (ConnectionRefusedError, socket.gaierror):
             status = 0  # nobody was there to take it
         except Exception:
