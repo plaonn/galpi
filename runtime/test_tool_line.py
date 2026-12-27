@@ -457,12 +457,34 @@ class HangingUp(unittest.TestCase):
 # The service as it is started, with save_memo held until a line is written to it. It says when a tool is asked for and when it
 # begins to stop, so that the test signals and lets go in that order and not by the clock.
 STARTED = """
-import sys
+import asyncio, sys
 sys.path.insert(0, sys.argv.pop(1))
 import latency, server
 from store import Store
 
-save, queued, stop = Store.save_memo, latency.queued, server.Served.shutdown
+save, queued, stop, build = Store.save_memo, latency.queued, server.Served.shutdown, server.build
+asked_count = 0
+
+class ObservedLine:
+    def __init__(self, line):
+        self.line = line
+
+    async def __aenter__(self):
+        # Once acquire yields, inspect the real limiter on its own loop.
+        asyncio.get_running_loop().call_soon(self.observe)
+        return await self.line.__aenter__()
+
+    def observe(self):
+        if self.line.statistics().tasks_waiting == 1:
+            print("waiting-2", flush=True)
+
+    async def __aexit__(self, *args):
+        return await self.line.__aexit__(*args)
+
+def observed_build(*args):
+    mcp = build(*args)
+    mcp.line = ObservedLine(mcp.line)
+    return mcp
 
 def held(store, me, title, *args):
     if title == "held":
@@ -471,14 +493,16 @@ def held(store, me, title, *args):
     return save(store, me, title, *args)
 
 def asked(work):
-    print("asked", flush=True)
+    global asked_count
+    asked_count += 1
+    print(f"asked-{asked_count}", flush=True)
     return queued(work)
 
 async def shutdown(self, sockets=None):
     print("stopping", flush=True)
     await stop(self, sockets)
 
-Store.save_memo, latency.queued, server.Served.shutdown = held, asked, shutdown
+Store.save_memo, latency.queued, server.Served.shutdown, server.build = held, asked, shutdown, observed_build
 server.main()
 """
 
@@ -522,9 +546,11 @@ class Stopping(unittest.TestCase):
                 self.assertTrue(process.poll() is None and time.monotonic() < deadline, seen)
                 time.sleep(0.05)
         first = Call(self, served, "save_memo", **memo(HELD))
+        hear("asked-1")
         hear("inside")
         second = Call(self, served, "save_memo", **memo("next"))
-        hear("asked")
+        hear("asked-2")
+        hear("waiting-2")
         process.send_signal(signal.SIGTERM)
         hear("stopping")
         self.assertEqual((process.poll(), titles(data)), (None, []))
