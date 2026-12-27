@@ -22,6 +22,7 @@ class Case(unittest.TestCase):
         self.now, self.names = START, {"lark", "spruce", "elm"}
         self.path = Path(folder.name) / "t.sqlite3"
         self.s = Store(self.path, lambda: self.names, lambda: self.now)
+        self.addCleanup(self.s.close)  # release the retained SQLite reader before the temporary folder
 
     def at(self, hours):
         return datetime.fromtimestamp(START, KST) + timedelta(hours=hours)

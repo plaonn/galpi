@@ -50,6 +50,7 @@ class Page(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.s = Store(Path(folder.name) / "db", lambda: self.names)
+        self.addCleanup(self.s.close)  # after server and browser stop, before the folder is removed
         self.c = Chats(self.s)
         self.web = web = Web(self.s, Path(folder.name) / "none", chats=self.c)
         self.folder = Path(folder.name)

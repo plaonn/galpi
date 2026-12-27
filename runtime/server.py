@@ -825,6 +825,7 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
     if record:
         app = latency.timed(app, record)
     app.stopping = store.changes.close  # for whoever serves it: see Served
+    app.stopped = lambda: (hooks.stop(), store.close())  # and once no request is under way
     return app
 
 
@@ -835,6 +836,7 @@ class Served(uvicorn.Server):
     async def shutdown(self, sockets=None):
         self.config.app.stopping()
         await super().shutdown(sockets=sockets)
+        self.config.app.stopped()  # here and not after run(): uvicorn raises the signal that stopped it again before run() returns
 
 
 def main():

@@ -15,6 +15,7 @@ import time
 
 from changes import Changes
 import latency
+from reader import Reader
 import recovery
 
 USER = "user"  # takes part as a requester and reviewer; never a registered assistant
@@ -146,6 +147,7 @@ class Store:
         self.on_reassign = None  # Chats binds placement when conversation support is present
         self.on_succeed = None  # Chats keeps retired conversations untouched on succession
         self.changes = Changes()  # that something was committed: what a waiting screen is told
+        self.reader = Reader(self)  # one connection for looking, opened at the first look and kept
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
@@ -155,8 +157,8 @@ class Store:
                 if name not in {c["name"] for c in db.execute("PRAGMA table_info(contacts)")}:
                     db.execute(f"ALTER TABLE contacts ADD COLUMN {name} {kind}")
 
-    def _connect(self):
-        db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
+    def _connect(self, **how):
+        db = sqlite3.connect(self.path, isolation_level=None, **({"timeout": 15} | how))
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")  # what is deleted or shortened is overwritten, not left in free space
@@ -199,7 +201,7 @@ class Store:
     def _look(self, work):
         """Only reading, and SQLite holds it to that. Overdue watches are left to the next write or minute."""
         with latency.stage("db_open"):
-            opened = self._connect()
+            opened = self.reader.borrow()
         with closing(opened) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")  # one view of the file for the whole answer
@@ -221,6 +223,11 @@ class Store:
 
     def settle(self):
         self._run(lambda db, now: None)
+        self.reader.empty_log()
+
+    def close(self):
+        """For whoever stops serving. The last connection to close folds the write-ahead log into the file and removes it."""
+        self.reader.close()
 
     # shared helpers
 
