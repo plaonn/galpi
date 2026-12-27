@@ -263,6 +263,106 @@ class SuccessionStore(unittest.TestCase):
             self.assertTrue(any(f"T-{r['ref']}" == t and r["reason"] == "assigned" for r in old))
 
 
+class SuccessionKeepsDoerAndCheckerApart(unittest.TestCase):
+    """A succession never leaves one assistant both doing work and checking it. All-or-nothing: nothing moves."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.names = {"lark", "elm", "spruce"}
+        self.s = Store(Path(self.folder.name) / "handoff.sqlite3", lambda: set(self.names), lambda: NOW)
+        self.c = Chats(self.s, lambda who: f"reg-{who}")
+        self.c.state()
+
+    def asked(self, requester="elm", worker="lark", review=True):
+        t = self.s.create_task(requester, "맡긴 점검", "목적", "완료 기준", worker, review=review)["task"]["id"]
+        self.s.ack(worker, t, 1, _at(4))
+        return t
+
+    def submit(self, t, who="lark", outcome="completed"):
+        return self.s.done(who, t, self.s.get(t)["turn"], outcome, "합성 결과")
+
+    def hand_over(self, retired, successor, once=ONE):
+        basis = self.s.succession_preview(retired)["basis"]
+        return self.s.succeed(USER, retired, successor, basis=basis, once=once, source="web_ui")
+
+    def assertKeptApart(self, retired, successor, *refs):
+        self.s.save_memo(retired, f"함께 있는 메모 {retired}", "본문", ["t"])
+        before = _dump(self.s)
+        with self.assertRaises(Refused) as caught:
+            self.hand_over(retired, successor, TWO)
+        for ref in refs:
+            self.assertIn(ref, str(caught.exception))
+        self.assertEqual(_dump(self.s), before)
+
+    def test_requester_cannot_be_succeeded_by_the_worker_whose_result_waits(self):
+        t = self.asked()
+        self.submit(t)
+        self.assertKeptApart("elm", "lark", t)
+        with self.assertRaises(Refused):
+            self.s.done("lark", t, self.s.get(t)["turn"], "accepted", "스스로 수락")
+        # The user's choice of anyone else still works, and that one checks the result
+        self.assertIn(t, self.hand_over("elm", "spruce")["moved"])
+        self.assertEqual(self.submit(t, "spruce", "accepted")["task"]["state"], "closed")
+
+    def test_requester_cannot_be_succeeded_by_the_worker_before_the_checked_result_is_in(self):
+        t = self.asked()
+        self.assertKeptApart("elm", "lark", t)
+        self.assertEqual(self.submit(t)["task"]["holder"], "elm")  # still checked by another
+
+    def test_a_result_sent_back_still_needs_a_checker_other_than_the_worker(self):
+        t = self.asked()
+        self.submit(t)
+        self.submit(t, "elm", "returned")
+        self.assertKeptApart("elm", "lark", t)
+
+    def test_two_successions_cannot_bring_a_result_back_to_its_own_doer(self):
+        t = self.asked()
+        self.submit(t)
+        self.hand_over("lark", "elm")  # the doer hands over to the checker: elm judges what lark did
+        self.assertKeptApart("elm", "lark", t)
+
+    def test_nor_by_way_of_a_third_assistant(self):
+        t = self.asked()
+        self.submit(t)
+        self.hand_over("lark", "spruce")
+        self.assertKeptApart("elm", "lark", t)  # spruce is the worker now, but lark did what waits
+
+    def test_a_reported_failure_waiting_for_a_decision_is_not_decided_by_who_failed(self):
+        t = self.asked(review=False)
+        self.submit(t, outcome="not_completed")
+        self.assertKeptApart("elm", "lark", t)
+
+    def test_a_checked_watch_is_not_handed_to_the_one_who_runs_it(self):
+        w = self.s.start_watch("lark", "검수하는 추적", "https://example.invalid/w", "변화", 60, _at(24),
+                               requester="elm", review=True)["watch"]["id"]
+        self.assertKeptApart("elm", "lark", w)
+        self.assertIn(w, self.hand_over("elm", "spruce")["moved"])
+
+    def test_work_with_no_check_asked_and_the_other_direction_still_move(self):
+        plain = self.asked(review=False)
+        w = self.s.start_watch("lark", "보고만 받는 추적", "https://example.invalid/p", "변화", 60, _at(24),
+                               requester="elm")["watch"]["id"]
+        moved = self.hand_over("elm", "lark")["moved"]
+        self.assertIn(plain, moved)
+        self.assertIn(w, moved)
+        self.assertEqual(self.submit(plain)["task"]["state"], "closed")  # it closed on completion before, too
+
+    def test_the_checker_may_still_take_over_from_the_worker(self):
+        t = self.asked()
+        self.submit(t)
+        self.assertIn(t, self.hand_over("lark", "elm")["moved"])
+        self.assertEqual(self.submit(t, "elm", "accepted")["task"]["state"], "closed")
+
+    def test_the_users_own_review_is_not_in_the_way(self):
+        t = self.s.create_task(USER, "사용자가 맡긴 점검", "목적", "완료 기준", "elm", review=True)["task"]["id"]
+        self.s.ack("elm", t, 1, _at(4))
+        self.submit(t, "elm")
+        self.assertIn(t, self.hand_over("elm", "lark")["moved"])
+        task = self.s.get(t)
+        self.assertEqual((task["requester"], task["holder"], task["role"]), (USER, USER, "reviewer"))
+
+
 class SuccessionBoundariesAndCompat(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -550,7 +650,19 @@ class SuccessionLiveMCPAndWeb(unittest.TestCase):
                 self.assertEqual(resp.status_code, 400)
         self.assertEqual(self.db_snapshot(), before)
 
+        # A choice that would leave the worker checking itself is refused on the screen's own route, with its reason
+        made = self.call_mcp("lark", "create_task", title="검수 분리 작업", goal="목적", done_when="완료", worker="spruce", review=True)
+        self.assertFalse(made.isError, made.content)
+        apart = client.get("/api/succession/lark").json()
+        unchanged = self.db_snapshot()
+        refused = client.post("/api/succession", headers={"Origin": self.url},
+                              json={"retired": "lark", "successor": "spruce", "basis": apart["basis"], "once": "4" * 32})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn("스스로 검수", refused.json()["message"])
+        self.assertEqual(self.db_snapshot(), unchanged)
+
         # Legitimate logged-in same-origin request succeeds
+        preview = client.get("/api/succession/spruce").json()
         ok = client.post(
             "/api/succession",
             headers={"Origin": self.url},

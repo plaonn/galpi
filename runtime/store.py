@@ -977,6 +977,22 @@ class Store:
 
         return self._look(work)
 
+    def _self_checked(self, db, tasks, retired, successor):
+        """What a succession would leave one assistant both doing and checking: a task whose asked-for check goes to its own worker,
+        a waiting result that would be judged by the one who handed it in, and a checked watch whose asker becomes the one running it."""
+        out = []
+        for t in tasks:
+            ref = f"T-{t['id']}"
+            judges_own = False
+            if t["role"] == "reviewer" and t["holder"] == retired:  # by the history: the worker's name may have moved since
+                handed = db.execute("SELECT actor FROM events WHERE ref=? AND action='끝냄' ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+                judges_own = bool(handed) and handed["actor"] == successor
+            if judges_own or t["review"] and t["requester"] == retired and t["worker"] == successor:
+                out.append(ref)
+        return out + [f"W-{w['id']}" for w in db.execute(
+            "SELECT w.id FROM watches w JOIN runs r ON r.watch=w.id AND r.ended_at IS NULL"
+            " WHERE w.review AND w.requester=? AND r.owner=? ORDER BY w.id", (retired, successor))]
+
     def succeed(self, me, retired, successor, user_quote=None, *, basis=None, once=None, source=None):
         if me != USER or source != SUCCESSION_SOURCE:
             raise Refused("비서 승계는 로그인한 사용자가 갈피 화면에서 직접 실행할 때만 가능합니다.")
@@ -1017,6 +1033,10 @@ class Store:
                 raise Refused("그 사이 옮길 목록이 바뀌었습니다. 목록을 다시 확인한 뒤 시도해 주세요.")
             if not (tasks or memos or watches):
                 raise Refused("옮길 열린 작업, 메모, 추적 요청이 없습니다.")
+            own = self._self_checked(db, tasks, retired, successor)
+            if own:
+                raise Refused(f"{successor}이(가) 자기 결과를 스스로 검수하게 되는 항목이 있어 아무것도 넘기지 않았습니다: {', '.join(own)}. "
+                              "다른 비서를 받는 비서로 골라 주세요. 고를 비서가 없으면 새 비서를 먼저 연결해 주세요.")
             still_running = [f"W-{r['watch']}" for r in running]
             moved = []
             for t in tasks:
