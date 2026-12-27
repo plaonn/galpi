@@ -81,6 +81,25 @@ class Early(test_ui.Page):
         self.until(["H-1"], lambda: (page.wait_for_timeout(20), self.seen[:1])[1])
         self.assertTrue(said)
 
+    def test_remembered_screen_does_not_request_old_open_context(self):
+        task = self.c.give('elm', '합성 작업')['task']
+        self.c.propose('elm', task, '처음 형식', ['가', '나'], '', '합성 이유', 'choice')
+        self.c.decide('D-1', '가')
+        page = self.open()
+        asked = []
+        page.on('request', lambda r: asked.append(r.url) if '/api/look_back/' in r.url else None)
+        page.locator('#context summary').click()
+        page.get_by_text('처음 형식 → 가', exact=True).wait_for()
+        self.away_and_back(page, lambda: (self.c.propose('elm', task, '새 형식', ['가', '나'], '', '합성 이유', 'choice'), self.c.decide('D-2', '나')))
+        self.early(page).wait_for()
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(page.locator('#context').count(), 0)
+        self.holding = False
+        for r in self.held:
+            r.continue_()
+        page.get_by_text('새 형식 → 나', exact=True).wait_for()
+        self.assertEqual(len(asked), 2)
+
     def test_c1_a_server_that_does_not_answer_leaves_the_words_and_one_that_refuses_does_not(self):
         page = self.open()
         self.away_and_back(page)

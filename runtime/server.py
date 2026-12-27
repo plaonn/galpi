@@ -309,7 +309,8 @@ def build(store, hooks, chats):
         """내 대화 하나에 남은 것을 읽습니다. 세 가지로 씁니다: chat만 주면 고른 선택·답한 질문·끝난 작업, query를 주면 원문에서 낱말 찾기,
         message를 주면 그 말과 앞뒤 말. 0건이거나 못 찾아도 정한 적이 없었다는 뜻은 아닙니다(다른 낱말로 말했거나 다른 갈래일 수 있습니다).
         상위 갈래는 parent.chat으로 따로 읽습니다. 항목의 message는 그 말 자체이고 near는 그때 대화를 읽을 자리입니다.
-        기록은 지금의 허락이 아니며 뒤에 다른 말이 있을 수 있습니다. 읽음 표시는 바꾸지 않으며, 아직 받지 않은 말은 찾아보지 않고 unread에 수만 적습니다."""
+        권한 항목의 effect는 그때 사용자가 누른 버튼의 뜻이며 지금의 허락이 아닙니다. 뒤에 다른 말이 있을 수 있습니다.
+        읽음 표시는 바꾸지 않으며, 아직 받지 않은 말은 찾아보지 않고 unread에 수만 적습니다."""
         return history.lookup(chats.s, chat, me(ctx), query, message, cursor)
 
     @mcp.tool(annotations=ENDS_ONCE)

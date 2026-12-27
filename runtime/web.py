@@ -865,7 +865,28 @@ class Web:
         mark = again = None
         try:
             latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
-            if request.method == "GET" and what[0] in READS:
+            if request.method == "GET" and what[0] == "look_back":
+                started = False
+                async def history_read():
+                    nonlocal started
+                    async with self.turns.turn(READS['look_back']):
+                        if not self._logged_in(request):
+                            return None
+                        version = self.changes.version()
+                        started = True
+                        return version, await run_in_threadpool(latency.queued(call))
+                reading = asyncio.create_task(history_read())
+                try:
+                    result = await asyncio.shield(reading)
+                except asyncio.CancelledError:
+                    if not started:
+                        reading.cancel()
+                    reading.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+                    raise
+                if result is None:
+                    return say({"message": "다시 로그인해 주세요."}, 401)
+                mark, out = result
+            elif request.method == "GET" and what[0] in READS:
                 again = what[0] == "state" and self._still()
                 async with nullcontext() if again else self.turns.turn(READS[what[0]]):
                     if not self._logged_in(request):  # the session ran out, or the password was changed, while it waited

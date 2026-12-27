@@ -1,0 +1,190 @@
+"""Synthetic integration boundaries against the main branch."""
+from contextlib import closing
+import json
+from test_permission_effects import Permissions
+from look_back import lookup, _handed, _button_lines, _ends
+from test_purpose import Branching
+
+class HistoryIntegration(Permissions):
+    def test_permission_effect_and_button_is_not_own_words(self):
+        t = self.work()
+        d = self.decision(t, options=['멈춤', '진행'], effects=['grant', 'deny'])
+        self.c.decide(d, '진행')
+        q = self.question(t)
+        self.c.answer(q, effect='deny')
+        with closing(self.s._connect()) as db:
+            before = list(db.iterdump())
+            row = db.execute("SELECT * FROM messages WHERE contact=? AND sender='user' ORDER BY id DESC LIMIT 1", (int(q[2:]),)).fetchone()
+            self.assertEqual(self.c._written(db, row), 'answered')
+            rows = db.execute("SELECT *, substr(text,1,1400) said FROM messages WHERE chat=? AND sender='user'", (int(self.h[2:]),)).fetchall()
+            self.assertEqual(_button_lines(db, rows), {m['id'] for m in rows if self.c._written(db, m)})
+        items = {x['id']: x for x in lookup(self.s, self.h)['items']}
+        self.assertEqual(items[d]['effect'], 'deny')
+        self.assertEqual(items[q]['effect'], 'deny')
+        self.assertIsNone(items[q]['message'])
+        self.assertEqual(items[d]['user_words_since']['count'], 0)
+        with closing(self.s._connect()) as db:
+            self.assertEqual(list(db.iterdump()), before)
+
+    def test_button_answer_is_not_a_later_user_word(self):
+        t = self.work()
+        d = self.decision(t)
+        self.c.decide(d, '지금 공개')
+        q = self.question(t)
+        self.c.answer(q, effect='deny')
+        items = {x['id']: x for x in lookup(self.s, self.h)['items']}
+        self.assertEqual(items[d]['user_words_since']['count'], 0)
+        self.assertIsNone(items[q]['message'])
+
+    def test_unreceived_permission_answer_does_not_expose_effect(self):
+        t = self.work()
+        q = self.question(t)
+        self.c.answer(q, effect='deny')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == q)
+        self.assertTrue(item['unread'])
+        self.assertEqual((item['value'], item['effect']), ('', None))
+        self.c.read(self.h, me='elm')
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == q)
+        self.assertEqual(item['effect'], 'deny')
+
+    def test_requester_only_succession_does_not_hide_talk(self):
+        t = self.work()
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(?,?,?,?,?,?)", (self.now, 'user', t, '승계', 1, json.dumps({'requester_only': True})))
+            db.commit()
+            self.assertEqual(_handed(db, int(self.h[2:]), {t}), {})
+
+    def test_effects_are_taken_only_from_recorded_user_events(self):
+        t = self.work()
+        first = self.decision(t, title='합성 거절')
+        self.c.decide(first, '공개하지 않음')
+        odd = self.decision(t, options=['멈춤', '진행'], effects=['grant', 'deny'], title='합성 진행')
+        self.c.decide(odd, '진행')
+        old = self.decision(t, title='합성 옛 카드')
+        self.as_before(old)
+        self.c.decide(old, '지금 공개')
+        q = self.question(t, '합성 버튼')
+        self.c.answer(q, effect='grant')
+        passed = self.c.contact('elm', 'question', '합성 전달', '질문', t)['contact']
+        self.s.record_answer('elm', passed, '허용')
+        # A legacy answer predating permission-card enforcement.
+        self.s._run(lambda db, now: self.s._log(db, now, 'elm', passed, '카드', kind='permission'))
+        before = self.rows()
+        items = {x['id']: x for x in lookup(self.s, self.h)['items']}
+        self.c.show(self.h)
+        self.assertEqual([items[x]['effect'] for x in (first, odd, old, q, passed)], ['deny', 'deny', None, 'grant', None])
+        self.assertEqual(self.rows(), before)
+
+    def test_partial_search_does_not_keep_old_snapshot(self):
+        for i in range(12):
+            self.c.say(self.h, f'합성 표적 {i}', cards=[])
+        first = lookup(self.s, self.h, query='합성')
+        self.assertIn('cursor', first)
+        self.c.say(self.h, '새로 쓴 합성 표적', cards=[])
+        again = lookup(self.s, self.h, query='합성')
+        self.assertEqual(again['messages'][0]['text'], '새로 쓴 합성 표적')
+
+    def test_continuing_a_finished_report_does_not_change_the_end(self):
+        t = self.work()
+        self.c.done('elm', t, 1, 'completed', '합성 결과', ['합성 근거'])
+        self.c.act(t, 2, 'accept')
+        ident = int(t[2:])
+        with closing(self.s._connect()) as db:
+            before = tuple(dict(x) if x else None for x in _ends(db, [ident])[ident])
+        self.s._run(lambda db, now: self.s._log(db, now, 'user', t, '종료 보고로 이어 씀'))
+        with closing(self.s._connect()) as db:
+            self.assertEqual(tuple(dict(x) if x else None for x in _ends(db, [ident])[ident]), before)
+
+class ReadTurn(Permissions):
+    def test_cancelled_waiter_does_not_start_a_read(self):
+        import asyncio, threading
+        from unittest.mock import patch
+        from starlette.requests import Request
+        from web import Web
+        web = Web(self.s, self.path.parent / 'unused', chats=self.c)
+        started, release, calls = threading.Event(), threading.Event(), []
+        def slow(*args, **kwargs):
+            calls.append(1)
+            started.set()
+            release.wait(5)
+            return {'items': []}
+        def request():
+            return Request({'type': 'http', 'method': 'GET', 'path': '/api/look_back/H-1', 'path_params': {'what': 'look_back/H-1'}, 'query_string': b'', 'headers': []})
+        async def run():
+            with patch.object(web, '_logged_in', return_value=True), patch('web.look_back.lookup', side_effect=slow):
+                first = asyncio.create_task(web.api(request()))
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                    second = asyncio.create_task(web.api(request()))
+                    for _ in range(100):
+                        if web.turns.line: break
+                        await asyncio.sleep(.01)
+                    self.assertEqual(len(web.turns.line), 1)
+                    second.cancel()
+                    await asyncio.gather(second, return_exceptions=True)
+                    for _ in range(100):
+                        if not web.turns.line: break
+                        await asyncio.sleep(.01)
+                    self.assertEqual(web.turns.line, {})
+                    self.assertEqual(len(calls), 1)
+                finally:
+                    release.set()
+                    await first
+                self.assertEqual(web.turns.running, 0)
+        asyncio.run(run())
+
+    def test_cancelled_request_holds_turn_until_thread_finishes(self):
+        import asyncio, threading
+        from unittest.mock import patch
+        from starlette.requests import Request
+        from web import Web
+        web = Web(self.s, self.path.parent / 'unused', chats=self.c)
+        started, release = threading.Event(), threading.Event()
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return {'items': []}
+        def request():
+            return Request({'type': 'http', 'method': 'GET', 'path': '/api/look_back/H-1', 'path_params': {'what': 'look_back/H-1'}, 'query_string': b'', 'headers': []})
+        async def run():
+            with patch.object(web, '_logged_in', return_value=True), patch('web.look_back.lookup', side_effect=slow):
+                first = asyncio.create_task(web.api(request()))
+                try:
+                    self.assertTrue(await asyncio.to_thread(started.wait, 3))
+                    first.cancel()
+                    await asyncio.gather(first, return_exceptions=True)
+                    self.assertEqual(web.turns.running, 1)
+                finally:
+                    release.set()
+                    for _ in range(100):
+                        if not web.turns.running: break
+                        await asyncio.sleep(.01)
+                self.assertEqual(web.turns.running, 0)
+        asyncio.run(run())
+
+class Lineage(Branching):
+    def test_parent_tracks_moved_and_archived_lineage_without_purpose(self):
+        first = self.from_words('H-1', '합성 상위')
+        second = self.from_words('H-1', '합성 옮길 곳')
+        child = self.below(first, '합성 하위')
+        self.go(child, second)
+        self.put_away(second)
+        above = self.read(child)['above'][0]
+        parent = lookup(self.s, child, 'elm')['parent']
+        self.assertEqual(parent['chat'], above['chat'])
+        self.assertTrue(parent['archived'])
+        self.assertNotIn('purpose', parent)
+        self.assertNotIn('messages', parent)
+
+class ToolEntry(__import__('unittest').TestCase):
+    def test_look_back_runs_through_real_mcp_line(self):
+        from test_tool_line import Served
+        served = Served(self)
+        client = served.browser(self)
+        state = client.get('/api/state').json()
+        chat = next(c['id'] for c in state['chats'] if c['who'] == 'elm' and c['base'])
+        async def read(session):
+            return await session.call_tool('look_back', {'chat': chat})
+        result = served.session(read)
+        self.assertFalse(result.isError)
+        self.assertEqual(json.loads(result.content[0].text)['chat'], chat)

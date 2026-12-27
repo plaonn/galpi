@@ -29,6 +29,7 @@ class HistoryWeb(CardCase):
         self.password = self.path.parent / 'web-password'
         write_private(self.password, hash_password(PASSWORD))
         web = self.web = Web(self.s, self.password, chats=self.c)
+        web.turns.patience = 0.1
         server = uvicorn.Server(uvicorn.Config(web, port=0, log_level='error'))
         thread = threading.Thread(target=server.run)
         thread.start()
@@ -69,7 +70,7 @@ class HistoryWeb(CardCase):
             self.assertTrue(entered.wait(5))
             self.assertEqual(httpx.get(self.url + f'/api/look_back/{self.h}').status_code, 401)
             busy = self.get(f'/api/look_back/{self.h}')
-            self.assertEqual((busy.status_code, busy.headers['retry-after']), (503, '1'))
+            self.assertEqual((busy.status_code, busy.headers['retry-after']), (503, '5'))
         finally:
             release.set()
             t.join(5)
@@ -101,6 +102,7 @@ class HistoryWeb(CardCase):
     def test_a_cancelled_request_keeps_the_turn_until_the_reading_ends(self):
         entered, release = self.stall()
         web = Web(self.s, self.password, chats=self.c)  # its own, for the loop below
+        web.turns.patience = 0.1
         scope = {'type': 'http', 'method': 'GET', 'scheme': 'http', 'path': f'/api/look_back/{self.h}', 'root_path': '', 'query_string': b'',
                  'headers': [(b'cookie', self.cookie.encode())], 'client': ('127.0.0.1', 1), 'server': ('127.0.0.1', 1), 'http_version': '1.1'}
 
@@ -121,13 +123,13 @@ class HistoryWeb(CardCase):
             first.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await first
-            during = web.history_turn.locked(), await ask()
+            during = web.turns.running == 1, await ask()
             release.set()
             for _ in range(250):
-                if not web.history_turn.locked():
+                if not web.turns.running:
                     break
                 await asyncio.sleep(0.02)
-            return during, web.history_turn.locked(), await ask()
+            return during, web.turns.running != 0, await ask()
 
         self.assertEqual(asyncio.run(go()), ((True, 503), False, 200))
 

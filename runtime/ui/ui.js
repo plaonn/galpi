@@ -2577,7 +2577,7 @@ function contextItem(chatId, x) {
     h("p", {}, x.kind === "ended_task" ? x.title : `${x.title} → ${value}`),
     x.kind === "ended_task" && value && h("p", {}, value),
     h("p", { class: "dim" }, [x.task_result && TASK_RESULTS[x.task_result], SOURCES[x.source] || x.source, x.at && moment(x.at), `그 뒤 내 말 ${since.count}${since.at_least ? " 이상" : ""}`].filter(Boolean).join(" · ")),
-    x.permission_question && h("p", { class: "dim" }, "그때 그 일에 대한 답"),
+    x.permission_question && h("p", { class: "dim" }, `그때 그 일에 대한 답 · ${EFFECT[x.effect] || NO_EFFECT}`),
     x.same_title_later && h("p", { class: "dim" }, `같은 제목이 뒤에 또 있어요 (${x.same_title_later})`),
     at && h("a", { class: "more", href: chatHash(chatId, at), onclick: (e) => { e.preventDefault(); leadTo({ chat: chatId, message: at }); } }, x.message ? "원문 보기" : "그때 대화 보기"));
 }
@@ -2641,7 +2641,7 @@ function contextBox(data) {
     opened.add(key);
     if (stale()) loadContext(false);
   } }, h("summary", {}, h("b", {}, "맥락"), h("span", { class: "steps-count" }, `정한 것 ${n.decisions} · 답한 질문 ${n.answers} · 끝난 작업 ${n.ended_tasks}`),
-    latest && h("span", { class: "steps-now" }, h("span", { class: "label" }, "최근"), " ", latest.value ? `${latest.title} → ${latest.value}` : latest.title)), box);
+    latest && h("span", { class: "steps-now" }, h("span", { class: "label" }, "최근"), " ", latest.value ? `${latest.title} → ${latest.value}` : latest.title, latest.permission_question && ` · ${EFFECT[latest.effect] || NO_EFFECT}`)), box);
 }
 
 /* ---------- one task ---------- */

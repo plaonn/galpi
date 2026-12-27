@@ -332,7 +332,9 @@ class Access(Seen):
         self.assertEqual({x['id'] for x in self.items(chat, 'elm')}, {early, done})
         with self.assertRaisesRegex(Refused, '읽을 수 있는'):
             self.look(chat, 'lark')
-        self.s.succeed('elm', 'elm', 'lark', '“가비서가 이어받아”')
+        from store import USER
+        preview = self.s.succession_preview('elm')
+        self.s.succeed(USER, 'elm', 'lark', basis=preview['basis'], once='a' * 32, source='web_ui')
         heir = self.home['lark']
         self.c.read(heir, me='lark')  # a write, which lets the open task follow its assistant
         with self.assertRaisesRegex(Refused, '읽을 수 있는'):

@@ -5,6 +5,16 @@ from test_ui import Page
 
 
 class ContextScreen(Page):
+    def test_permission_effect_appears_in_line_and_expanded_item(self):
+        task = self.c.give('elm', '합성 할 일')['task']
+        card = self.c.propose('elm', task, '합성 권한', ['멈춤', '진행'], '', '합성 이유', 'permission', effects=['grant', 'deny'])['decision']['id']
+        self.c.decide(card, '진행')
+        page = self.browser.new_page()
+        page.goto(self.url + '#chat/H-1')
+        page.locator('#context summary').get_by_text('허용하지 않음').wait_for()
+        page.locator('#context summary').click()
+        page.locator('#context .context-item').get_by_text('허용하지 않음', exact=False).wait_for()
+
     def test_keyboard_mobile_open_and_html_is_text(self):
         task = self.c.give('elm', '합성 할 일')['task']
         self.c.propose('elm', task, '<b>가짜 제목</b>', ['가', '나'], '', '합성 이유')

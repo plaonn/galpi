@@ -674,7 +674,7 @@ class Live(unittest.TestCase):
         soon = datetime.now(timezone.utc) + timedelta(hours=3)
         task = self.ok("elm", "reply", chat=branch, messages=[word], text="맡을게요", result="taking", title="되짚을 일", done_when="끝",
                        next_check=soon.isoformat())["task"]["id"]
-        card = self.ok("elm", "propose_decision", task=task, title="합성 형식", options=["가", "나"], advice="", reason="합성 이유")["decision"]["id"]
+        card = self.ok("elm", "propose_decision", task=task, title="합성 형식", options=["가", "나"], advice="", reason="합성 이유", kind="choice")["decision"]["id"]
         send("decide/" + card, choice="나")
         listed = self.ok("elm", "look_back", chat=branch)
         self.assertEqual([(x["title"], x["value"], x["source"]) for x in listed["items"]], [("합성 형식", "나", "사용자가 선택")])

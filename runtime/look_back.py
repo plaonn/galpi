@@ -131,6 +131,13 @@ def summary(db, chat):
                                    "T": "SELECT title,'' FROM tasks WHERE id=?"}[letter], (ident,)).fetchone()
         value, cut = _short(value)
         out["latest"] = {"id": f"{letter}-{ident}", "title": title, "value": value, "cut": cut}
+        if letter in ('D', 'C'):
+            ref = f'{letter}-{ident}'
+            event = ("SELECT data FROM events WHERE ref=(SELECT 'T-'||task FROM decisions WHERE id=?2) AND actor=?3 AND action='결정' AND json_extract(data,'$.decision')=?1 ORDER BY id DESC LIMIT 1" if letter == 'D' else
+                     "SELECT CASE WHEN actor=?3 THEN data END FROM events WHERE ref=?1 AND action='답' ORDER BY id DESC LIMIT 1")
+            permission, data = db.execute("SELECT EXISTS(SELECT 1 FROM events WHERE ref=?1 AND action='카드' AND json_extract(data,'$.kind')='permission'), (" + event + ")", (ref, ident, USER)).fetchone()
+            if permission:
+                out['latest'].update(permission_question=True, effect=json.loads(data).get('effect') if data else None)
     return out
 
 
@@ -138,6 +145,8 @@ def _button_lines(db, rows):
     """Of these messages of the user's, those the program wrote after a button, told as `Chats._written` tells it, all at once."""
     if not rows:
         return set()
+    buttons = {r[0] for r in db.execute("SELECT m.id FROM messages m JOIN events e ON e.ref='C-'||m.contact AND json_extract(e.data,'$.message')=m.id"
+                                      " WHERE m.id IN (SELECT value FROM json_each(?)) AND e.actor=? AND e.action='답'", (_list(m['id'] for m in rows), USER))}
     tasks = _list({m["task"] for m in rows})
     refs = _list(f"T-{i}" for i in {m["task"] for m in rows})
     typed = {r[0] for r in db.execute("SELECT message FROM review_inputs WHERE message IN (SELECT value FROM json_each(?))",
@@ -152,16 +161,18 @@ def _button_lines(db, rows):
         "SELECT id,title,closed_at FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND state='closed' AND result='cancelled'", (tasks,))}
 
     def written(m):
+        if not m['task'] or m['contact'] or m['about']:
+            return False
         closed_at, line = stopped.get(m["task"], (None, None))
         return (m["id"] in consent or (m["task"], m["at"], m["said"]) in chosen or
                 closed_at == m["at"] and m["said"].startswith(line))
-    return {m["id"] for m in rows if m["id"] not in typed and written(m)}
+    return {m["id"] for m in rows if m["id"] in buttons or m["id"] not in typed and written(m)}
 
 
 def _later_words(db, chat):
     """(boundary, at) -> how much the user said after it. The latest messages are read once; of older ones it only says `at_least`."""
     rows = db.execute(
-        "SELECT id,at,sender,task,CASE WHEN sender=?1 AND task IS NOT NULL AND contact IS NULL AND about IS NULL THEN substr(text,1,1400) END said"
+        "SELECT id,at,sender,task,contact,about,CASE WHEN sender=?1 THEN substr(text,1,1400) END said"
         " FROM messages WHERE chat=?2 ORDER BY id DESC LIMIT ?3", (USER, chat, WORDS_LIMIT + 1)).fetchall()
     bounded, rows = len(rows) > WORDS_LIMIT, rows[:WORDS_LIMIT]
     oldest = rows[-1] if rows else None
@@ -218,7 +229,7 @@ def _handed(db, chat, tasks):
         return {}
     return dict(db.execute(
         "SELECT ref,MAX(at) FROM events WHERE ref IN (SELECT value FROM json_each(?2))"
-        " AND (action='승계' OR action='다시 맡김' AND json_extract(data,'$.summary') IS NOT NULL)"
+        " AND (action='승계' AND NOT COALESCE(json_extract(data,'$.requester_only'),0) OR action='다시 맡김' AND json_extract(data,'$.summary') IS NOT NULL)"
         " AND EXISTS (SELECT 1 FROM chats WHERE id=?1 AND base) GROUP BY ref", (chat, _list(tasks))).fetchall())
 
 
@@ -228,11 +239,13 @@ def _decisions(db, ids):
                       " WHERE d.id IN (SELECT value FROM json_each(?))", (_list(ids),)).fetchall()
     tasks = _list(f"T-{i}" for i in {d["task"] for d in rows})
     cards = _list(f"D-{i}" for i in ids)
-    chosen = {}
+    chosen, effects = {}, {}
     for e in db.execute("SELECT actor,data FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='결정'"
                         " AND json_extract(data,'$.decision') IN (SELECT value FROM json_each(?)) ORDER BY id", (tasks, cards)):
         data = json.loads(e["data"])
         chosen[data["decision"]] = e["actor"], data
+        if e['actor'] == USER:
+            effects[data['decision']] = data.get('effect')
     permission = {r[0] for r in db.execute("SELECT ref FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='카드'"
                                            " AND json_extract(data,'$.kind')='permission'", (cards,))}
     same = db.execute("SELECT id,task,title FROM decisions WHERE choice IS NOT NULL AND task IN (SELECT value FROM json_each(?))"
@@ -243,10 +256,12 @@ def _decisions(db, ids):
         actor, data = chosen.get(f"D-{d['id']}", (None, {}))
         later = next((x["id"] for x in same if x["id"] > d["id"] and (x["task"], x["title"]) == (d["task"], d["title"])), None)
         value, cut = _short(d["choice"])
-        out[d["id"]] = dict(kind="decision", title=d["title"], value=value, cut=cut, task=f"T-{d['task']}", task_state=d["state"],
+        item = dict(kind="decision", title=d["title"], value=value, cut=cut, task=f"T-{d['task']}", task_state=d["state"],
                             message=None, source="사용자가 선택" if actor == USER else "모름",  # only the event says who chose
-                            same_title_later=later and f"D-{later}", permission_question=f"D-{d['id']}" in permission), \
-            data.get("messages_through")
+                            same_title_later=later and f"D-{later}", permission_question=f"D-{d['id']}" in permission)
+        if item['permission_question']:
+            item['effect'] = effects.get(f"D-{d['id']}")
+        out[d["id"]] = item, data.get("messages_through")
     return out
 
 
@@ -256,8 +271,8 @@ def _answers(db, chat, ids):
     words = sorted(db.execute("SELECT id,contact,sender,task,at FROM messages WHERE chat=? AND contact IN (SELECT value FROM json_each(?))",
                               (chat, _list(ids))).fetchall(), key=lambda m: m["id"])  # sorted here, so that the index of the contacts is taken
     refs = _list(f"C-{i}" for i in ids)
-    answerer = {r["ref"]: r["actor"] for r in db.execute(
-        "SELECT ref,actor FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='답' ORDER BY id", (refs,))}
+    answerer = {r["ref"]: (r["actor"], json.loads(r["data"])) for r in db.execute(
+        "SELECT ref,actor,data FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='답' ORDER BY id", (refs,))}
     permission = {r[0] for r in db.execute("SELECT ref FROM events WHERE ref IN (SELECT value FROM json_each(?)) AND action='카드'"
                                            " AND json_extract(data,'$.kind')='permission'", (refs,))}
     asked = {}
@@ -268,14 +283,17 @@ def _answers(db, chat, ids):
                              (_list({m["task"] for m in asked.values() if m["task"]}),)).fetchall())
     out = {}
     for q in rows:
-        by, question = answerer.get(f"C-{q['id']}"), asked[q["id"]]
+        (by, data), question = answerer.get(f"C-{q['id']}", (None, {})), asked[q["id"]]
         own = [m["id"] for m in words if m["contact"] == q["id"] and m["sender"] == USER and m["at"] == q["answered_at"]]
         message = own[0] if by == USER and len(own) == 1 else None
         value, cut = _short(q["answer"])
-        out[q["id"]] = dict(kind="answer", title=q["about"], value=value, cut=cut, task=question["task"] and f"T-{question['task']}",
-                            task_state=states.get(question["task"]), message=message,
+        item = dict(kind="answer", title=q["about"], value=value, cut=cut, task=question["task"] and f"T-{question['task']}",
+                            task_state=states.get(question["task"]), message=None if by == USER and data.get('message') == message else message,
                             source="사용자가 답함" if by == USER else "비서가 옮긴 답" if by else "모름",
-                            permission_question=f"C-{q['id']}" in permission), message, question["id"]
+                            permission_question=f"C-{q['id']}" in permission)
+        if item['permission_question']:
+            item['effect'] = data.get('effect') if by == USER else None
+        out[q["id"]] = item, message, question["id"]
     return out
 
 
@@ -321,8 +339,10 @@ def _items(db, chat, keys, me, upto):
             item, boundary = decisions[ident]
         elif letter == "C":
             item, boundary, asked = answers[ident]
-            if me is not None and item["source"] != "비서가 옮긴 답" and (not item["message"] or item["message"] > upto):
+            if me is not None and item["source"] != "비서가 옮긴 답" and (not boundary or boundary > upto):
                 item |= {"value": "", "cut": False, "unread": True, "message": None}
+                if item['permission_question']:
+                    item['effect'] = None
         else:
             item, boundary, written = tasks[ident]
         since = after(boundary, written or at)
