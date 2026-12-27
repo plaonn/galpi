@@ -11,7 +11,7 @@ import httpx
 import review_migration
 import test_cards_screen
 import test_server
-from store import Refused, USER
+from store import Refused, Store, USER
 from test_cards import CardCase
 from test_ui import Page
 
@@ -965,6 +965,26 @@ class Web(unittest.TestCase):
         card = review_migration.approval_card([{"task": t, "message": 1}])
         made = self.ok("elm", "propose_decision", task=t, **card)["decision"]
         self.assertEqual((made["effects"], made["options"]), (["grant", "deny"], review_migration.CARD_OPTIONS))
+
+    def test_the_cleanup_card_put_as_a_choice_approves_nothing_through_the_tool_and_the_screen(self):
+        client = self.browser()
+        t = self.work(client, "종류 다른 정리 카드")
+        manifest = [{"task": t, "message": 1, "owner": "elm"}]
+        card = review_migration.approval_card(manifest)
+        chosen = review_migration.CARD_OPTIONS[0]
+
+        def authorized(ref):
+            with closing(Store(self.data / "handoff.sqlite3", set)._connect()) as db:
+                return review_migration.authorized(db, manifest, ref)
+
+        choice = {k: v for k, v in card.items() if k != "effects"} | {"kind": "choice"}
+        asked = self.ok("elm", "propose_decision", task=t, **choice)["decision"]["id"]
+        self.assertEqual(self.post(client, f"decide/{asked}", {"choice": chosen}).status_code, 200)  # as the button and the box send it
+        with self.assertRaisesRegex(Refused, "kind=permission"):
+            authorized(asked)
+        again = self.ok("elm", "propose_decision", task=t, **card)["decision"]["id"]
+        self.assertEqual(self.post(client, f"decide/{again}", {"choice": chosen, "effect": "grant"}).status_code, 200)
+        self.assertEqual(authorized(again)[1]["choice"], chosen)
 
     def test_no_tool_and_no_claim_in_a_request_gives_an_effect(self):
         client = self.browser()

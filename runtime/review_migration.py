@@ -261,9 +261,14 @@ def authorized(db, manifest, decision):
     d = db.execute("SELECT * FROM decisions WHERE id=?", (number(decision, "D"),)).fetchone()
     ct.require(d and (d["title"], json.loads(d["options"]), d["advice"], d["reason"]) == (card["title"], card["options"], card["advice"], card["reason"]),
                "이 목록으로 만든 승인 카드가 아닙니다.")
+    # The words alone are not the approval card: it has to be on record as asking for a permission. A choice, or an asking that says no kind, approves nothing.
+    said = db.execute("SELECT data FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"D-{d['id']}", CARD)).fetchone()
+    said = json.loads(said["data"]) if said else {}
+    ct.require(said.get("kind") == "permission", "허락을 묻는 카드(kind=permission)로 올린 것이 아니라서 승인이 아닙니다. 그 카드가 아직 기다리면 거두고, "
+               "approval이 낸 card를 kind와 effects까지 그대로 propose_decision에 넣어 새 승인 카드를 올려 주세요.")
     # A card from before there were effects says nothing of them. One that says them has to say them as the list's card does.
-    said = db.execute("SELECT json_extract(data,'$.effects') FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"D-{d['id']}", CARD)).fetchone()
-    ct.require(not said or said[0] is None or json.loads(said[0]) == card["effects"], "허용 여부를 뒤바꿔 표시한 카드는 이 목록의 승인 카드가 아닙니다.")
+    effects = said.get("effects")
+    ct.require(effects is None or effects == card["effects"], "허용 여부를 뒤바꿔 표시한 카드는 이 목록의 승인 카드가 아닙니다.")
     worker = db.execute("SELECT worker FROM tasks WHERE id=?", (d["task"],)).fetchone()[0]
     ct.require(all(x["owner"] == d["actor"] == worker for x in manifest), "담당 비서가 자기 작업의 목록만 물을 수 있습니다.")
     ct.require(d["choice"] == CARD_OPTIONS[0] and d["gone_at"] is None, "사용자가 이 목록을 정리하기로 고르지 않았습니다.")
@@ -272,7 +277,7 @@ def authorized(db, manifest, decision):
                    (f"T-{d['task']}", USER, f"D-{d['id']}", d["choice"])).fetchone()
     ct.require(e, "화면에서 고른 승인 기록이 필요합니다.")
     # On a card that says what its buttons do, the press says it too. Older code takes the choice without showing that, and it approves nothing.
-    ct.require(not said or said[0] is None or json.loads(e["data"]).get("effect") == "grant", "허용 표시를 보고 고른 기록이 아닙니다. 새 승인 카드가 필요합니다.")
+    ct.require(effects is None or json.loads(e["data"]).get("effect") == "grant", "허용 표시를 보고 고른 기록이 아닙니다. 새 승인 카드가 필요합니다.")
     prefix = d["title"] + ": "
     ct.require(not db.execute("SELECT 1 FROM events WHERE actor=? AND action='결정' AND id>? AND substr(json_extract(data,'$.text'),1,?)=?",
                               (USER, e["id"], len(prefix), prefix)).fetchone(), "이 승인 뒤에 같은 목록의 카드에서 다시 골랐습니다.")

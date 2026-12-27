@@ -800,6 +800,48 @@ class Snapshot(CardCase):
             db.commit()
         self.not_applied(manifest, approval, "일치하는 목록")
 
+    def test_only_a_card_recorded_as_a_permission_approves(self):
+        """The same words put as a choice, or with no kind, are a choice and nothing more: no press or writing on them ends a hold."""
+        task, = self.held("표")
+        manifest = self.only(task)
+        for name, choice in (("asked as a choice", migration.CARD_OPTIONS[0]), ("no kind said", migration.CARD_OPTIONS[0]),
+                             ("no card record at all", migration.CARD_OPTIONS[0])):
+            with self.subTest(name):
+                # on a choice card what is written and what is pressed arrive as the same choice
+                asked = self.press(self.propose(manifest, kind="choice" if name == "asked as a choice" else None, effects=None), choice)
+                if name == "no card record at all":
+                    with closing(self.s._connect()) as db:
+                        db.execute("DROP TRIGGER IF EXISTS events_no_delete")
+                        db.execute("DELETE FROM events WHERE ref=? AND action='카드'", (asked,))
+                        db.commit()
+                self.not_applied(manifest, asked, "kind=permission")
+                self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
+
+    def test_a_card_that_comes_after_another_approves_only_if_it_is_recorded_as_a_permission(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        card = migration.approval_card(manifest)
+        for name, first_kind, then_kind, effects, approves in (
+                ("a choice stays a choice", "choice", None, None, False),
+                ("a choice asked again as a permission", "choice", "permission", card["effects"], True),
+                ("a permission keeps its kind unsaid", "permission", None, card["effects"], True),
+                ("a permission cannot be turned into a choice", "permission", "choice", None, True)):
+            with self.subTest(name):
+                first = self.propose(manifest, kind=first_kind, effects=None, advice=card["options"][1])  # another wording, to be replaced
+                asked = self.c.withdraw("elm", first, "문구를 맞춤", card["title"], card["options"], card["advice"], card["reason"],
+                                        then_kind, effects=effects)["new"]["id"]
+                self.press(asked)
+                if approves:
+                    self.look(lambda db: migration.authorized(db, manifest, asked))
+                else:
+                    self.not_applied(manifest, asked, "kind=permission")
+
+    def test_a_card_older_code_made_as_a_permission_without_effects_still_approves(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        self.assertTrue(migration.apply_once(self.s, manifest, self.press(self.propose(manifest, effects=None))))
+        self.assertNotEqual(self.c.about(task)["review_terms"]["state"], "held")
+
     def test_a_card_whose_effects_are_turned_round_is_no_approval(self):
         self.held("표")
         manifest = self.manifest()
