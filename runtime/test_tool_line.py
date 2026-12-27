@@ -327,12 +327,30 @@ class EveryTool(unittest.TestCase):
                 for tool in mcp._tool_manager.list_tools():
                     with self.subTest(name=tool.name):
                         records.threads.clear()
-                        try:
-                            await mcp.call_tool(tool.name, made_up(tool.parameters, tool.parameters.get("$defs", {})))
-                        except ToolError:
-                            pass  # what a tool makes of the made-up answer does not matter here, only where it asked
-                        self.assertTrue(records.threads, "the tool did not get as far as the records")
-                        self.assertNotIn(threading.get_ident(), records.threads)
+                        arguments = made_up(tool.parameters, tool.parameters.get("$defs", {}))
+                        if tool.name == "succeed":
+                            # This compatibility tool now refuses before touching any record.
+                            # Observe the actual refusal on its worker thread instead.
+                            refused_threads = []
+                            real_refused = server.Refused
+
+                            def refused(*args):
+                                refused_threads.append(threading.get_ident())
+                                return real_refused(*args)
+
+                            with mock.patch.object(server, "Refused", side_effect=refused):
+                                with self.assertRaisesRegex(ToolError, "비서 승계는 비서 도구로 실행할 수 없습니다"):
+                                    await mcp.call_tool(tool.name, arguments)
+                            self.assertEqual(records.threads, [])
+                            self.assertEqual(len(refused_threads), 1)
+                            self.assertNotIn(threading.get_ident(), refused_threads)
+                        else:
+                            try:
+                                await mcp.call_tool(tool.name, arguments)
+                            except ToolError:
+                                pass  # what a tool makes of the made-up answer does not matter here, only where it asked
+                            self.assertTrue(records.threads, "the tool did not get as far as the records")
+                            self.assertNotIn(threading.get_ident(), records.threads)
             finally:
                 request_ctx.reset(token)
 
