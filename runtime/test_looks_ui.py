@@ -252,6 +252,8 @@ class Settings(unittest.TestCase):
         context, page = self.open(width)
         press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
         entry = page.locator("#main .looks-open" if width == "narrow" else "#looks-open")
+        for who in ("alpha", "beta"):  # each width starts from the default, also when the one before stopped half way
+            self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True}).status, 200)
         if width == "narrow":
             page.goto(self.url + "/#chats")
         self.assertEqual(entry.inner_text(), "비서 모양 ›")
@@ -295,6 +297,7 @@ class Settings(unittest.TestCase):
                                               data={"who": "beta", "registration": rows["beta"]["registration"], "color": "#8a5a2b"}).status, 200)
         press(waits.locator("button", has_text="모양 적용"))
         page.locator("#toast", has_text="아무것도 바꾸지 않았어요").wait_for()
+        waits.wait_for(state="detached")  # the toast comes before the list is read again; until then the old window is still there
         page.locator("dialog[open] .looked").first.wait_for()
         self.assertEqual(page.locator("dialog section.proposal").count(), 0)
         looks = context.request.get(self.url + "/api/state").json()["looks"]
@@ -315,8 +318,6 @@ class Settings(unittest.TestCase):
         press(waits.locator("button", has_text="버리기"))
         page.wait_for_selector("dialog", state="hidden")
         self.assertEqual(context.request.get(self.url + "/api/looks").json()["proposals"], [])
-        for who in ("alpha", "beta"):  # the next width starts from the default
-            context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True})
         self.assertEqual(self.broken, [])
         context.close()
 
