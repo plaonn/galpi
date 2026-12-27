@@ -977,18 +977,22 @@ class Store:
 
         return self._look(work)
 
+    def _has_worked(self, db, t, who):
+        """Has this assistant been the one doing the task, now or ever? Read from its history: successions move the names on the task."""
+        worker = None
+        for e in db.execute("SELECT action,data FROM events WHERE ref=? ORDER BY id", (f"T-{t['id']}",)):
+            d = json.loads(e["data"])
+            if e["action"] in ("요청", "다시 맡김") or e["action"] == "승계" and d.get("from") == worker:
+                worker = d.get("to")
+                if worker == who:
+                    return True
+        return t["worker"] == who
+
     def _self_checked(self, db, tasks, retired, successor):
-        """What a succession would leave one assistant both doing and checking: a task whose asked-for check goes to its own worker,
-        a waiting result that would be judged by the one who handed it in, and a checked watch whose asker becomes the one running it."""
-        out = []
-        for t in tasks:
-            ref = f"T-{t['id']}"
-            judges_own = False
-            if t["role"] == "reviewer" and t["holder"] == retired:  # by the history: the worker's name may have moved since
-                handed = db.execute("SELECT actor FROM events WHERE ref=? AND action='끝냄' ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
-                judges_own = bool(handed) and handed["actor"] == successor
-            if judges_own or t["review"] and t["requester"] == retired and t["worker"] == successor:
-                out.append(ref)
+        """What a succession would leave the successor checking after doing it itself. It may take over work (as `reassign` to the asker
+        already does), but it does not get the asker's place on work it has done while a check or a decision hangs on it."""
+        out = [f"T-{t['id']}" for t in tasks
+               if (t["review"] or t["role"] == "reviewer") and t["requester"] == retired and self._has_worked(db, t, successor)]
         return out + [f"W-{w['id']}" for w in db.execute(
             "SELECT w.id FROM watches w JOIN runs r ON r.watch=w.id AND r.ended_at IS NULL"
             " WHERE w.review AND w.requester=? AND r.owner=? ORDER BY w.id", (retired, successor))]
@@ -1035,7 +1039,7 @@ class Store:
                 raise Refused("옮길 열린 작업, 메모, 추적 요청이 없습니다.")
             own = self._self_checked(db, tasks, retired, successor)
             if own:
-                raise Refused(f"{successor}이(가) 자기 결과를 스스로 검수하게 되는 항목이 있어 아무것도 넘기지 않았습니다: {', '.join(own)}. "
+                raise Refused(f"{successor}이(가) 자기가 맡았던 일을 스스로 검수하게 되는 항목이 있어 아무것도 넘기지 않았습니다: {', '.join(own)}. "
                               "다른 비서를 받는 비서로 골라 주세요. 고를 비서가 없으면 새 비서를 먼저 연결해 주세요.")
             still_running = [f"W-{r['watch']}" for r in running]
             moved = []

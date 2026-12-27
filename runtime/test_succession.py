@@ -328,6 +328,24 @@ class SuccessionKeepsDoerAndCheckerApart(unittest.TestCase):
         self.hand_over("lark", "spruce")
         self.assertKeptApart("elm", "lark", t)  # spruce is the worker now, but lark did what waits
 
+    def test_two_successions_cannot_leave_the_doer_as_asker_of_unfinished_work(self):
+        for sent_back in (True, False):
+            with self.subTest(sent_back=sent_back):
+                self.setUp()
+                t = self.asked()
+                if sent_back:
+                    self.submit(t)
+                    self.submit(t, "elm", "returned")
+                self.hand_over("lark", "elm")  # elm now asks and does
+                self.assertKeptApart("elm", "lark", t)
+
+    def test_nobody_who_once_did_the_work_becomes_its_asker(self):
+        t = self.asked()
+        self.submit(t)
+        self.submit(t, "elm", "returned")
+        self.s.reassign("lark", t, "spruce", "합성 이관", "이어서")
+        self.assertKeptApart("elm", "lark", t)  # else lark could take it back and close it alone
+
     def test_a_reported_failure_waiting_for_a_decision_is_not_decided_by_who_failed(self):
         t = self.asked(review=False)
         self.submit(t, outcome="not_completed")
