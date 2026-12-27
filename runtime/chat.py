@@ -244,6 +244,15 @@ CREATE TABLE IF NOT EXISTS placed(
 CREATE INDEX IF NOT EXISTS placed_chat ON placed(chat);
 CREATE INDEX IF NOT EXISTS placed_source ON placed(source);
 CREATE TABLE IF NOT EXISTS hidden_assistants(who TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);
+-- how often each name was hidden or shown, so that what was changed and changed back is not what it was (looks.py). Triggers, so that the
+-- count goes with the change itself, also when an earlier version of the program makes it.
+CREATE TABLE IF NOT EXISTS hidden_turns(who TEXT PRIMARY KEY, n INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS hidden_made AFTER INSERT ON hidden_assistants BEGIN
+ UPDATE hidden_turns SET n=n+1 WHERE who=new.who;
+ INSERT INTO hidden_turns SELECT new.who,1 WHERE NOT EXISTS(SELECT 1 FROM hidden_turns WHERE who=new.who); END;
+CREATE TRIGGER IF NOT EXISTS hidden_ended AFTER DELETE ON hidden_assistants BEGIN
+ UPDATE hidden_turns SET n=n+1 WHERE who=old.who;
+ INSERT INTO hidden_turns SELECT old.who,1 WHERE NOT EXISTS(SELECT 1 FROM hidden_turns WHERE who=old.who); END;
 CREATE TABLE IF NOT EXISTS said(once TEXT PRIMARY KEY, message INTEGER NOT NULL UNIQUE REFERENCES messages(id), ended TEXT NOT NULL);
 """
 LATER = """
@@ -3781,11 +3790,24 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             # One whose connection ended still has its conversations in the list, so it can be hidden and shown again too.
             name = who if db.execute("SELECT 1 FROM chats WHERE who=?", (who,)).fetchone() else self.s._member(who)
             if hidden:
-                db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (name, now))
+                changed = db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (name, now)).rowcount
             else:
-                db.execute("DELETE FROM hidden_assistants WHERE who=?", (name,))
+                changed = db.execute("DELETE FROM hidden_assistants WHERE who=?", (name,)).rowcount
             return {}
         return self._run(work)
+
+    @staticmethod
+    def _hiding(db, now=None):
+        return ({r["who"] for r in db.execute("SELECT who FROM hidden_assistants")},
+                {r["who"]: r["n"] for r in db.execute("SELECT who,n FROM hidden_turns")})
+
+    def hiding(self):
+        """(the names the owner has put out of sight, how often each name was hidden or shown), as of one moment."""
+        return self.s._look(self._hiding)
+
+    def holding_hiding(self, work):
+        """work(*hiding()), while nobody is hidden or shown until it is done."""
+        return self._run(lambda db, now: work(*self._hiding(db)))
 
     def say(self, ref, text, task="", reply_to=None, files=None, *, naming=None, cards=None, once=None):
         """task: the one of this conversation the user says it is about. files: what was staged beside it, to go on this message.

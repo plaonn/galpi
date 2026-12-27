@@ -243,6 +243,7 @@ const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
 // else by its place among the assistants.
+const looksLabel = () => (state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -2760,16 +2761,34 @@ async function redrawn(file) {
   return canvas;
 }
 
+/** What an assistant proposed: each one as it looks now and as it would look. Only the button here applies it, all at once. */
+function proposalView(proposal) {
+  const face = (who, look) => (look ? ownFace(look, who.slice(0, 1).toUpperCase(), `own tone-${turnOf(who)}`)
+    : h("span", { class: `avatar ${brandOf(who) ? `brand-${brandOf(who).kind}` : `tone-${turnOf(who)}`}`, "aria-hidden": "true" }, who.slice(0, 1).toUpperCase()));
+  const act = (label, what, done, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick: (e) => send(e.currentTarget,
+    () => api(`${what}/${proposal.proposal}`, {}).catch((err) => { if (err.told) looksDialog(); throw err; }), // refused: show what is there now
+    () => { dialog.close(); toast(done); }) }, label);
+  return h("section", { class: "proposal", "data-proposal": String(proposal.proposal) }, h("h3", {}, `${proposal.by}의 제안`),
+    proposal.reason && h("p", {}, proposal.reason),
+    h("ul", {}, proposal.changes.map((c) => h("li", {}, face(c.who, c.before), h("span", { "aria-hidden": "true" }, "→"), face(c.who, c.after),
+      h("span", {}, h("b", {}, c.who), h("small", { class: "dim" }, c.what.join(" · ")))))),
+    !proposal.ready && h("p", { class: "warn" }, "제안한 뒤에 바뀐 것이 있어 적용할 수 없어요. 버리고 비서에게 다시 제안해 달라고 해 주세요."),
+    h("div", { class: "buttons end" }, act("버리기", "dismiss_looks", "제안을 버렸어요."),
+      proposal.ready && act(`${proposal.changes.length}명 모양 적용`, "apply_looks", "제안한 모양을 적용했어요.", "primary")));
+}
+
 async function looksDialog() {
-  let rows;
-  try { rows = (await api("looks")).looks; } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  let rows, proposals;
+  try { ({ looks: rows, proposals } = await api("looks")); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
   if (dialog.open) dialog.close();
   dialog.className = "";
   const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
     row.look ? ownFace(row.look, row.who.slice(0, 1).toUpperCase(), `own tone-${turnOf(row.who)}`) : avatar(row.who),
     h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, "비서 모양"),
-    h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 로그인한 나에게만 보여요." : NOBODY), rows.map(line), button("닫기", () => dialog.close())));
+  const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
+    h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 이 화면에 쓰이고, 연결된 비서들도 읽을 수 있어요. 숨긴 비서의 모양은 비서에게 보이지 않아요." : NOBODY),
+    (proposals || []).map(proposalView), rows.map(line), button("닫기", () => dialog.close())));
   dialog.showModal();
 }
 
@@ -3522,7 +3541,8 @@ function draw(force = false) {
   }
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
-  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  $("looks-open").textContent = looksLabel();
+  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.look_proposals, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -3570,7 +3590,7 @@ function draw(force = false) {
   const early = earlyPlace(r);
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
-    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, "비서 모양 ›"), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
+    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
   const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const lists = ["steps", "context"].map((id) => keepList(id, same, active));
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway

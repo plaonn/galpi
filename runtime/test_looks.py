@@ -21,7 +21,7 @@ from admin import Tokens, hash_password, write_private
 from chat import Chats
 from grants import ACCESS, GRACE, REFRESH, Grants
 import looks
-from looks import Looks, look_registrations
+from looks import Looks, look_registrations, registration_marks
 from oauth import OAuth
 from server import make_app
 from store import Refused, Store
@@ -116,7 +116,7 @@ class Registrations(unittest.TestCase):
         self.tokens.issue("alpha")
         self.tokens.issue("beta")
         self.current = look_registrations(self.tokens)
-        self.looks = Looks(self.data / "looks.sqlite3", self.current)
+        self.looks = Looks(self.data / "looks.sqlite3", self.current, registration_marks(self.tokens))
 
     def save(self, who, **changes):
         self.looks.save(who, self.current().get(who), changes)
@@ -233,7 +233,7 @@ class Registrations(unittest.TestCase):
                           "login_check": "http://127.0.0.1:1"}, grants.path, self.tokens, clock=grants.clock)
         settings.aud = "aud"
         self.current = look_registrations(self.tokens, settings)
-        self.looks = Looks(self.data / "looks.sqlite3", self.current)
+        self.looks = Looks(self.data / "looks.sqlite3", self.current, registration_marks(self.tokens, settings))
 
     def test_a_new_consent_in_the_same_second_gets_nothing_of_the_earlier_one(self):
         grants = Grants(self.data / "oauth.sqlite3", lambda: self.now)
@@ -456,7 +456,7 @@ class Served(unittest.TestCase):
         self.write(body={"who": "beta", "reset": True})
         self.assertEqual(self.owner.get(f"/{self.task}").text, before)
 
-    def test_assistants_have_no_tool_for_it(self):
+    def test_assistants_only_read_and_propose(self):
         with self.client() as client:
             got = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                               headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"})
@@ -464,8 +464,10 @@ class Served(unittest.TestCase):
         names = list(tools)
         self.assertIn("inbox", names)
         # `look_back` reads a conversation's history: "look" as in looking, not the looks. That one name and no other, and it only reads.
-        self.assertEqual([n for n in names if n != "look_back" and any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))], [])
+        self.assertEqual(sorted(n for n in names if n != "look_back" and any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))),
+                         ["propose_looks", "read_looks"])  # none that writes a look: see test_look_proposals
         self.assertTrue(tools["look_back"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["read_looks"]["annotations"]["readOnlyHint"])
 
 
 class ServedConnection(unittest.TestCase):

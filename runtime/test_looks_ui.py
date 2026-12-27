@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 
+import httpx
 import uvicorn
 
 from admin import Tokens, hash_password, write_private
@@ -52,8 +53,7 @@ class Settings(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.data = Path(folder.name)
         self.tokens = Tokens(self.data / "tokens")
-        for name in ("alpha", "beta"):
-            self.tokens.issue(name)
+        self.keys = {name: self.tokens.issue(name) for name in ("alpha", "beta")}
         write_private(self.data / "web-password", hash_password(PASSWORD))
         write_private(self.data / "oauth.json", json.dumps({"base": "https://localhost", "owner": "owner@example.com", "assistants": ["alpha", "beta"],
                                                             "login_check": "http://127.0.0.1:1/oauth2/auth"}))  # for a sign-in beside a token
@@ -227,6 +227,94 @@ class Settings(unittest.TestCase):
         self.assertEqual(face("alpha").inner_text(), "A")
         self.shot(page, f"{width}-7-reset")
         self.assertEqual(self.broken, [])
+
+    def tool(self, name, **arguments):
+        """As the assistant alpha calls it: its own token, the same server."""
+        got = httpx.post(self.url + "/mcp", verify=False, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+                         headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"}).json()["result"]
+        self.assertFalse(got.get("isError"), got)
+        return json.loads(got["content"][0]["text"])
+
+    def propose(self, **parts):
+        seen = {a["assistant"]: a["seen"] for a in self.tool("read_looks")["assistants"]}
+        return self.tool("propose_looks", reason="지어낸 이유: 한눈에 가리게", changes=[{"assistant": who, "seen": seen[who]} | part for who, part in parts.items()])
+
+    def test_the_owner_sees_what_is_proposed_and_applies_it_once(self):
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                self.proposed(width)
+
+    def proposed(self, width):
+        context, page = self.open(width)
+        press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
+        entry = page.locator("#main .looks-open" if width == "narrow" else "#looks-open")
+        if width == "narrow":
+            page.goto(self.url + "/#chats")
+        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+
+        made = self.propose(alpha={"color": "#7c4dbd", "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode()}, beta={"color": "#1b7f4b"})
+        entry.filter(has_text="제안 1").wait_for(timeout=25_000)  # the open page hears of it by itself
+        press(entry)
+        waits = page.locator(f"dialog section.proposal[data-proposal='{made['proposal']}']")
+        waits.wait_for()
+        self.assertIn("연결된 비서들도 읽을 수 있어요", page.locator("dialog").inner_text())
+        self.assertNotIn("나에게만", page.locator("dialog").inner_text())
+        self.assertEqual((waits.locator("h3").inner_text(), waits.locator("li b").all_inner_texts()), ("alpha의 제안", ["alpha", "beta"]))
+        self.assertEqual(waits.locator("li small").all_inner_texts(), ["색 바꿈 · 그림 넣기", "색 바꿈"])
+        after = waits.locator("li").first.locator(".avatar.own img")
+        page.wait_for_function("() => { const i = document.querySelector('dialog .proposal img'); return i && i.complete && i.naturalWidth === 96; }")
+        address = after.get_attribute("src")
+        box = waits.locator("li .avatar").first.bounding_box()
+        self.assertEqual((box["width"], box["height"]), (40, 40))
+        self.fits(page)
+        self.assertEqual(page.evaluate("document.activeElement.id"), "dialog-title")  # Enter right away neither applies nor puts away
+        self.shot(page, f"{width}-8-proposal")
+        self.assertEqual(context.request.get(self.url + "/api/state").json()["looks"], {})  # seeing it changes nothing
+
+        with page.expect_request(lambda r: "/api/apply_looks/" in r.url and r.method == "POST") as posted:
+            press(waits.locator("button", has_text="2명 모양 적용"))
+        self.assertEqual(posted.value.post_data_json, {})
+        page.wait_for_selector("dialog", state="hidden")
+        face = self.faces(page, width)
+        face("alpha").locator(f"img[src='{address}']").wait_for()
+        page.wait_for_function("() => [...document.querySelectorAll('section.who[aria-label=beta] .root .avatar')].some((a) => a.classList.contains('tinted'))")
+        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+        self.shot(page, f"{width}-9-applied")
+
+        # changed while the preview is open: the press is refused, nothing is written, and what is there now is shown
+        stale = self.propose(alpha={"color": "#c4633f"}, beta={"color": "#c0396b"})
+        press(entry)
+        waits = page.locator(f"dialog section.proposal[data-proposal='{stale['proposal']}']")
+        waits.locator("button", has_text="모양 적용").wait_for()
+        rows = {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
+        self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url},
+                                              data={"who": "beta", "registration": rows["beta"]["registration"], "color": "#8a5a2b"}).status, 200)
+        press(waits.locator("button", has_text="모양 적용"))
+        page.locator("#toast", has_text="아무것도 바꾸지 않았어요").wait_for()
+        page.locator("dialog[open] .looked").first.wait_for()
+        self.assertEqual(page.locator("dialog section.proposal").count(), 0)
+        looks = context.request.get(self.url + "/api/state").json()["looks"]
+        self.assertEqual((looks["alpha"]["color"], looks["beta"]["color"]), ("#7c4dbd", "#8a5a2b"))
+        press(page.locator("dialog button", has_text="닫기"))
+
+        # changed before it is opened: it says so and offers only to put it away
+        late = self.propose(alpha={"picture": ""})
+        rows = {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
+        context.request.post(self.url + "/api/looks", headers={"Origin": self.url},
+                             data={"who": "alpha", "registration": rows["alpha"]["registration"], "color": "#1f6fd6"})
+        press(entry)
+        waits = page.locator(f"dialog section.proposal[data-proposal='{late['proposal']}']")
+        waits.locator(".warn", has_text="적용할 수 없어요").wait_for()
+        self.assertEqual(waits.locator("button").all_inner_texts(), ["버리기"])
+        self.fits(page)
+        self.shot(page, f"{width}-10-stale")
+        press(waits.locator("button", has_text="버리기"))
+        page.wait_for_selector("dialog", state="hidden")
+        self.assertEqual(context.request.get(self.url + "/api/looks").json()["proposals"], [])
+        for who in ("alpha", "beta"):  # the next width starts from the default
+            context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True})
+        self.assertEqual(self.broken, [])
+        context.close()
 
     def test_a_replaced_registration_loses_it_on_the_open_page(self):
         context, page = self.open("wide")
