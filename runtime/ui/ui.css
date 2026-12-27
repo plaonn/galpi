@@ -503,3 +503,13 @@ dialog.version { width: min(560px, calc(100vw - 24px)); overflow-y: auto; }
   .ver-dl dt:first-child { margin-top: 0; }
   .ver-lookup-row input { font-size: 16px; }
 }
+dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto; }
+.succeed-pair { font-size: 14.5px; overflow-wrap: anywhere; }
+.succeed-warn, .succeed-error { padding: 10px 12px; border: 1px solid var(--bad); border-radius: 10px; background: color-mix(in srgb, var(--bad) 8%, var(--surface)); color: var(--bad); font-size: 14px; overflow-wrap: anywhere; }
+.succeed-error { max-height: 30dvh; overflow-y: auto; }
+.succeed-counts { font-size: 13.5px; font-weight: 600; margin-bottom: 6px; }
+.succeed-list, .succeed-stay { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow-wrap: anywhere; }
+.succeed-list { max-height: min(36dvh, 260px); overflow-y: auto; }
+.succeed-group h3, .succeed-stay h3 { font-size: 13.5px; margin-bottom: 4px; }
+.succeed-group ul, .succeed-stay ul { display: grid; gap: 4px; padding-left: 1.2em; list-style: disc; font-size: 13.5px; }
+.succeed-group li, .succeed-stay li { overflow-wrap: anywhere; }

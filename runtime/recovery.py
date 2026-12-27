@@ -23,7 +23,7 @@ import sqlite3
 import time
 
 
-HANDED = "('요청','끝냄','다시 맡김','승계')"
+HANDED = "('요청','끝냄','다시 맡김','승계','종료 보고로 이어 씀')"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recovery_state(
