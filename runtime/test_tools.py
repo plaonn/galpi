@@ -11,13 +11,14 @@ import unittest
 
 from chat import Chats
 from hooks import Hooks
-from server import StepChange, build
+from looks import Looks
+from server import LookChange, StepChange, build
 from store import Refused, Store
 
 NOW = 1_800_000_000
-READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_steps", "list_attachments", "read_attachment", "succeed"}
-DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
-ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
+READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_looks", "read_steps", "list_attachments", "read_attachment", "succeed"}
+DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing", "propose_looks"}
+ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing", "propose_looks"}
 AGAIN = {"new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
 
 
@@ -28,8 +29,10 @@ class World:
         self.now = NOW
         self.store = Store(Path(folder) / "db", lambda: {"elm", "lark"}, lambda: self.now)
         self.hooks, self.chats = Hooks(self.store, "https://x.example"), Chats(self.store, "the registration of {}".format)
-        self.mcp = build(self.store, self.hooks, self.chats)
+        self.looks = Looks(Path(folder) / "looks", lambda: {who: f"the look registration of {who}" for who in ("elm", "lark")})
+        self.mcp = build(self.store, self.hooks, self.chats, self.looks)
         self.chats.state()
+        self.looks.save("lark", "the look registration of lark", {"color": "#1b7f4b"})
         held = self.chats.reserve("H-1", "a.txt", 1)
         self.chats.part_path(held["stored"]).write_bytes(b"a")
         self.chats.say("H-1", "하나", files=[self.chats.stage(held)["id"]]), self.chats.say("H-1", "둘"), self.chats.say("H-1", "셋", reply_to=1)
@@ -70,7 +73,9 @@ class World:
 
     def file(self):
         with closing(self.store._connect()) as db:
-            return list(db.iterdump())
+            records = list(db.iterdump())
+        with closing(self.looks._connect()) as db:
+            return records + list(db.iterdump())
 
     def examples(self):
         T, U, at = self.mine, self.theirs, self.at
@@ -83,6 +88,8 @@ class World:
             "done": [dict(task=T, turn=1, outcome=o, summary="s") for o in ("completed", "not_completed")]
             + [dict(task=self.checked, turn=2, outcome=o, summary="s") for o in ("accepted", "returned", "cancelled")],
             "save_memo": [dict(title="내 메모", body="c", tags=["x"], memo="M-2", version=1), dict(title="새 메모", body="c", tags=["x"])],
+            "read_looks": [{}],
+            "propose_looks": [dict(changes=[LookChange(assistant="lark", seen=self.looks.readable(["lark"], set())[0][3], color="#1f6fd6")], reason="r")],
             "list_attachments": [{}, {"chat": "H-1"}], "read_attachment": [{"file": "F-1"}],
             "read_steps": [{"chat": self.side}], "change_steps": [dict(chat=self.side, version=0, reason="r", changes=[StepChange(do="add", text="첫 걸음")])],
             "my_chats": [{}], "move_chat": [dict(chat=self.side, to=self.other, parent="H-1", last_move=0)],

@@ -64,7 +64,7 @@ The list is kept in memory as it was last made and given again to whoever may se
 
 ## Upgrading an existing installation
 
-The consent, appearance, journal and backup formats are unchanged. The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
+The consent, journal and backup formats are unchanged; the appearance file only gains tables ([How assistants look](#how-assistants-look)). The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
 
 - Pass `--data` to `admin.py` and `server.py`, and set `GALPI_PORT` if the previous port is not `8000`.
 - Set the ChatGPT and Claude origins, the preissued client label and callback, and the login cookie prefix to the values the existing registrations use. `oauth.json` must name the same preissued label. A changed cookie prefix or callback ends that sign-in path.
@@ -124,6 +124,14 @@ A branch can also carry an optional purpose (지향점): one line of at most 200
 - The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
 - The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
 - A record counts only while the branch still belongs to the assistant it was written for.
+
+## How assistants look
+
+The owner sets a colour and a picture for an assistant on the screen (`비서 모양`). They are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.
+
+`propose_looks` puts changes for several assistants together and changes no look. Only the owner applies it, on the same screen, after seeing each one as it is and as it would be. All of it is written in one transaction or none: not if a target's or the proposer's registration, a target's colour or picture, or a target's hiding changed since it was proposed, also when it was changed back. A refused one is closed. The same request sent again answers with the proposal made then; a new one takes the place of that assistant's waiting one. There is no tool that applies or turns down a proposal. A given picture passes the same check as one chosen on the screen (96×96 PNG, written anew from its pixels).
+
+The appearance file gains the tables `revisions`, `proposals` and `proposal_looks` at first use; the `looks` table is unchanged and an earlier program reads and writes it as before, leaving the rest alone. What an earlier program changes meanwhile is still seen, because a proposal is compared with the values as well as the revision. Hiding done by an earlier program is checked only as it stands when applying. After upgrading, refresh the connector's tool list and reload open screens.
 
 ## Assistant succession
 

@@ -19,7 +19,7 @@ RUNTIME = ROOT / "runtime"
 RECOVERY = {"test_backup", "test_exercise_and_trust", "test_journal", "test_recovery_gate",
             "test_restore_integration", "test_review_repros", "test_unified_backup_ops"}
 HTTP = {"test_drop_proof", "test_f3", "test_files", "test_generations", "test_guards",
-        "test_latency", "test_looks", "test_mobile_diag", "test_oauth", "test_preissued", "test_reader", "test_registration",
+        "test_latency", "test_look_proposals", "test_looks", "test_mobile_diag", "test_oauth", "test_preissued", "test_reader", "test_registration",
         "test_server", "test_tools", "test_wait"}
 BROWSERS = tuple(f"browser-{i}" for i in range(4))
 SHARDS = ("core", "http", "recovery", *BROWSERS)
@@ -31,6 +31,7 @@ test_f3.EarlierShapes
 test_chat.Naming.test_after_the_first_answer_its_assistant_is_asked_for_a_real_name_until_it_gives_one
 test_looks.Served.test_it_is_in_no_file_anyone_may_fetch
 test_looks.Served.test_nobody_but_the_owners_session_reads_or_writes
+test_look_proposals.Served
 test_report.ReportConsent.test_a_broad_one_given_before_stays_until_taken_back_and_is_given_no_more
 test_review_terms.ReviewCases.test_d18_result_release_never_transfers_to_changed_conclusion
 test_backup.Copy.test_a_post_quantum_key_works_where_age_has_it

@@ -48,6 +48,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 }
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
+LOOK_WRITES = ("looks", "apply_looks", "dismiss_looks")  # the paths that are about looks.py
 READS = {"chats": 0, "tasks": 1, "look_back": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
@@ -804,6 +805,7 @@ class Web:
             if not isinstance(data, dict):
                 return say({"message": "내용을 읽을 수 없습니다."}, 400)
         c, text = self.chats, lambda key: str(data.get(key) or "")
+        hidden, registered = (c.hidden, c.registered) if c else (set, lambda who: None)
         given = lambda key: text(key) if data.get(key) is not None else None  # a page from before does not know of it
         if "naming" in data and (type(data["naming"]) is not int or data["naming"] != 1):
             return say({"message": "대화 이름 버전을 확인하세요."}, 400)
@@ -812,13 +814,16 @@ class Web:
             ("GET", "state", 1): lambda: (again[1] if again else self._list_of_all(mark)) | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
                 "looks": self.looks.shown() if self.looks else {},
+                "look_proposals": sum(p["ready"] for p in self.looks.waiting(hidden(), registered)) if self.looks else 0,
                 "succession_counts": self.store.succession_counts() if self.store else {}},
             ("GET", "succession", 2): lambda: self.store.succession_preview(what[1]),
             ("POST", "succession", 1): lambda: self._succeed(data),
-            ("GET", "looks", 1): lambda: {"looks": self.looks.settings()},
+            ("GET", "looks", 1): lambda: {"looks": self.looks.settings(), "proposals": self.looks.waiting(hidden(), registered)},
             ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
+            ("POST", "apply_looks", 2): lambda: c.holding_hidden(lambda away: self.looks.apply(self._numbered(what[1]), away, registered)) or {},
+            ("POST", "dismiss_looks", 2): lambda: self.looks.dismiss(self._numbered(what[1])) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
             ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
             ("GET", "tasks", 2): lambda: c.task(what[1]),
@@ -860,7 +865,7 @@ class Web:
         call = calls.get((request.method, what[0], len(what)))
         if not call and request.method == "GET" and what == ["version", "history"]:
             call = lambda: self._version_history(request.query_params)
-        if not call or what[0] == "looks" and not self.looks or what[0] == "succession" and not self.store:
+        if not call or what[0] in LOOK_WRITES and not (self.looks and c) or what[0] == "succession" and not self.store:
             return say({"message": "없는 주소입니다."}, 404)
         mark = again = None
         try:
@@ -907,7 +912,7 @@ class Web:
         except (KeyError, ValueError, TypeError):
             return say({"message": "내용이 올바르지 않습니다."}, 400)
         if request.method == "POST":
-            if what[0] == "looks":  # kept in a file of its own
+            if what[0] in LOOK_WRITES:  # kept in a file of its own
                 self.changes.bump()
             self.wrote()  # wake the assistants' signals now, not at the next tick
             with latency.stage("encode"):
@@ -939,6 +944,12 @@ class Web:
         members, out = self.store.members(), self.chats.state()
         self.list_now.put(mark, members, getattr(out, "holds", 0), out)
         return out
+
+    @staticmethod
+    def _numbered(part):
+        if not re.fullmatch(r"\d{1,12}", part):
+            raise ValueError
+        return int(part)
 
     @staticmethod
     def _whole(value):

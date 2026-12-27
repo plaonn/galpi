@@ -456,7 +456,7 @@ class Served(unittest.TestCase):
         self.write(body={"who": "beta", "reset": True})
         self.assertEqual(self.owner.get(f"/{self.task}").text, before)
 
-    def test_assistants_have_no_tool_for_it(self):
+    def test_assistants_only_read_and_propose(self):
         with self.client() as client:
             got = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                               headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"})
@@ -464,8 +464,10 @@ class Served(unittest.TestCase):
         names = list(tools)
         self.assertIn("inbox", names)
         # `look_back` reads a conversation's history: "look" as in looking, not the looks. That one name and no other, and it only reads.
-        self.assertEqual([n for n in names if n != "look_back" and any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))], [])
+        self.assertEqual(sorted(n for n in names if n != "look_back" and any(word in n for word in ("look", "brand", "avatar", "icon", "color", "theme"))),
+                         ["propose_looks", "read_looks"])  # none that writes a look: see test_look_proposals
         self.assertTrue(tools["look_back"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["read_looks"]["annotations"]["readOnlyHint"])
 
 
 class ServedConnection(unittest.TestCase):

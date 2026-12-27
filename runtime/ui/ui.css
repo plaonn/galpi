@@ -56,6 +56,10 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .avatar.own.pic { background: #fff; } .avatar.own img { width: 100%; height: 100%; object-fit: cover; }
 .looks-open { display: block; flex: none; min-height: 44px; border: 0; background: none; text-align: left; } .sidebar .records + .looks-open { padding-top: 0; }
 .menu > button.looked { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; } .looked b { overflow-wrap: anywhere; } .looked > span:last-child { display: grid; }
+.menu > h2[tabindex]:focus { outline: none; } /* focus rests here so that Enter presses nothing */
+.proposal { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line2); border-radius: 12px; overflow-wrap: anywhere; } .proposal h3 { font-size: 15px; }
+.proposal ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; } .proposal li { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.proposal li .avatar { width: 40px; height: 40px; } .proposal li > span:last-child { display: grid; }
 .look-row { display: flex; align-items: center; gap: 14px; } .look-preview { width: 64px; height: 64px; flex: none; border: 1px solid var(--line2); border-radius: 50%; }
 .field:has(.look-file) { grid-template-columns: minmax(0, 1fr); } .look-file { width: 100%; min-width: 0; min-height: 44px; } /* its own width is wider than a phone leaves */
 .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .swatch { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; cursor: pointer; }

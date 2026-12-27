@@ -518,6 +518,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
         self.s, self.registered = store, registered or (lambda who: None)
         self.journal_at, self.journal_key, self.checkpoint_at = journal, journal_key, checkpoint
+        self.hid = lambda who: None  # told of a name that was just hidden or shown (looks.py)
         with closing(store._connect()) as db:
             prepare(db)
             rv.initialize(db, int(store.clock()))
@@ -3794,11 +3795,25 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             # One whose connection ended still has its conversations in the list, so it can be hidden and shown again too.
             name = who if db.execute("SELECT 1 FROM chats WHERE who=?", (who,)).fetchone() else self.s._member(who)
             if hidden:
-                db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (name, now))
+                changed = db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (name, now)).rowcount
             else:
-                db.execute("DELETE FROM hidden_assistants WHERE who=?", (name,))
+                changed = db.execute("DELETE FROM hidden_assistants WHERE who=?", (name,)).rowcount
+            if changed:
+                self.hid(name)
             return {}
         return self._run(work)
+
+    @staticmethod
+    def _hidden(db, now=None):
+        return {r["who"] for r in db.execute("SELECT who FROM hidden_assistants")}
+
+    def hidden(self):
+        """The names the owner has put out of sight."""
+        return self.s._look(self._hidden)
+
+    def holding_hidden(self, work):
+        """work(the hidden names), while nobody is hidden or shown until it is done."""
+        return self._run(lambda db, now: work(self._hidden(db)))
 
     def say(self, ref, text, task="", reply_to=None, files=None, *, naming=None, cards=None, once=None):
         """task: the one of this conversation the user says it is about. files: what was staged beside it, to go on this message.

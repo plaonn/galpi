@@ -176,7 +176,7 @@ class OffTheLoop(unittest.TestCase):
         waiting.join(PATIENCE)
         self.assertNotEqual(woken[0]["v"], v)
         tools = served.session(lambda session: session.list_tools()).tools
-        self.assertEqual(len(tools), 39)
+        self.assertEqual(len(tools), 41)
 
         self.assertTrue(held.thread.is_alive())  # all of that happened while the tool was still inside
         records.released.set()
@@ -284,7 +284,7 @@ class OffTheLoop(unittest.TestCase):
 
 
 class Recorder:
-    """Records, chats and hooks that do nothing but note which thread asked."""
+    """Records, chats, hooks and looks that do nothing but note which thread asked."""
 
     def __init__(self):
         self.threads, self.bell = [], threading.Event()
@@ -319,7 +319,7 @@ class EveryTool(unittest.TestCase):
     def test_every_registered_tool_runs_off_the_event_loop(self):
         records = Recorder()
         records.s = records
-        mcp = server.build(records, records, records)
+        mcp = server.build(records, records, records, records)
         request = SimpleNamespace(scope={"assistant": "elm"})
 
         async def go():
