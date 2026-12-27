@@ -43,7 +43,7 @@ class World:
         self.call("report_check", watch="W-1", ok=True)
         self.asked = self.call("contact_user", kind="question", about="색 고르기", text="무슨 색?")["contact"]
         self.side, self.other = (self.call("open_chat", title=t)["id"] for t in ("곁", "딴 곳"))
-        self.call("propose_decision", task=self.mine, title="색", options=["가", "나"], reason="r")
+        self.call("propose_decision", task=self.mine, title="색", options=["가", "나"], reason="r", kind="choice")
         self.placed = self.chats.give("elm", "자리를 옮길 일")["task"]
         self.placed_msg = self.chats.show("H-1")["messages"][-1]["id"]
         self.shown = self.chats.give("elm", "보여 준 일")["task"]

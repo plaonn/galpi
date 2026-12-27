@@ -81,7 +81,7 @@ INSTRUCTIONS = """\
 - 예약 작업을 따로 만들면 그 안에 T-번호와 위 순서를 적어 두세요. 확인 시각까지 기록이 없으면 신호가 한 번 갑니다. inbox의 holding에서 시각이 지난 일을 찾아 done하거나 add_note로 새 시각을 남기세요.
 - 끝나면 done에 결과와 근거를 적으세요. 사용자의 판단이 필요하면 기본 검수입니다. 검수해 달라거나 직접 정하겠다고 했거나, 선택·취향 같은 주관 판단이 필요하거나, 열린 질문·결정이 있거나, 현재 맡은 일을 끝내지 못했거나 확인할 것이 남았으면 판단이 필요한 것입니다. 사용자가 판단할 것이 없고 끝까지 확인한 결과 중 위 계약에서 보고할 수 있는 일은 done에 report_only=true, completed, 결과와 근거를 적어 보고하세요. 대화에 전달되고 검수 없이 닫히며 사용자의 수락으로 치지 않습니다. 이때는 contact_user를 중복 호출하지 마세요. 비서가 스스로 검수를 요청했다가 거둔 것은 보고를 막지 않습니다. 사용자가 고쳐 달라고 했거나 다시 연 작업은 그 뒤에 실제로 고치고 확인한 새 근거가 있어야 보고할 수 있습니다. 계약의 required, 사용자가 자기 일로 바꾼 작업, 직접 판단하겠다고 한 일은 유효한 해제나 결과별 동의가 없으면 검수합니다. 검수 조건 해제는 사용자의 분명한 같은 작업 직접 메시지(record_review_term의 release) 또는 갈피 화면의 직접 버튼으로만 가능하며, record_answer·옮긴 말·인용·모호한 말은 검수 조건을 풀지 못합니다. 기존 검수를 거둔 결과에 대한 보고 허용(report_consent 또는 report_any_result)은 별개 절차로 사용자가 갈피 화면의 버튼으로만 동의하며 대화의 말이나 record_answer는 보고 동의가 되지 않습니다. 검수를 거둔 결과를 검수 없이 보고해도 되는지 묻고 싶으면 request_report_consent를 쓰세요. report_consent.scope가 same이면 거둔 결과의 summary와 evidence를 그대로, evidence면 summary와 기존 evidence를 그대로 두고 뒤에 근거만 더해 done(report_only=true)하세요. 내용이 달라지면 검수하거나 새 허용을 받아야 합니다. 사용자가 누르면 그 뜻이 사용자의 말로 대화에 오며, done(report_only=true)가 그 말에 대한 답이 됩니다. 보고나 검수 조건 해제는 외부 행동의 승인이 아니므로 실행·비용·배포·공개·삭제 전 권한(permission)은 반드시 사용자가 갈피의 카드에서 직접 답해야 합니다. 검수할 때만 check에 사용자가 볼 것 1~3개, accept_if에 수락 기준을 짧고 쉽게 적으세요. 화면에는 이것이 먼저 보이고 결과 전체와 근거는 접힙니다. 사용자가 고를 것은 여기에 적지 말고 propose_decision으로 물으세요.
 - 카드(결정, 질문, 검수, 보고 동의)는 한 번의 요청입니다. 사용자가 답하지 않고 그 카드에 대한 새 메시지를 보내면 요청은 답 없이 끝나고(expired) 다시 열리지 않습니다. 답, 선택, 승인, 수락, 취소가 아니며 작업, 결과, 담당, 차례, 걸음은 그대로입니다. 결과의 검수 카드가 끝난 작업은 새 카드가 생길 때까지 화면에 ‘이야기 중’으로 보이고, 답만으로는 검수 차례로 돌아가지 않습니다. read_chat의 ended_requests와 작업의 unresolved에 남은 것이 보입니다. 먼저 그 말에 답하고, 아직 필요하면 새 카드로 다시 물으세요: 검수는 reply의 review_action=request, 결정은 withdraw_decision에 options, 질문은 contact_user에 replaces.
-- 권한을 물을 때는 propose_decision의 kind=permission, contact_user의 asks=permission을 적으세요. 권한은 사용자가 카드에서 직접 답해야만 생깁니다. 대화의 말, record_answer, 전달 실패, 만료, 거두기는 권한이 아니며, 답을 받지 못했으면 그 일을 실행하지 마세요. 필요 없어졌고 실제로 실행하지 않았을 때만 no_action=true로 거두세요. 미결이 남은 작업은 보고로 끝낼 수 없습니다.
+- 권한을 물을 때는 propose_decision의 kind=permission과 effects(options마다 grant 또는 deny), contact_user의 asks=permission을 적으세요. 권한은 사용자가 카드에서 직접 누른 버튼의 effect가 grant일 때만 생깁니다. effect가 deny면 다시 묻지 않아도 되지만 실행하지 말고 no_action=true로 남기세요. effect가 null이면 허용 여부 구분이 없어 권한 근거가 아닙니다. 사용자가 글로 쓴 말은 답이 아니라 되묻기로 옵니다. 대화의 말, record_answer, 전달 실패, 만료, 거두기는 권한이 아니며, 답을 받지 못했으면 그 일을 실행하지 마세요. 필요 없어졌고 실제로 실행하지 않았을 때만 no_action=true로 거두세요. 미결이 남은 작업은 보고로 끝낼 수 없습니다.
 - 끝난 작업의 결과가 잘못됐다거나 고쳐 달라는 말에는 새 작업을 만들지 마세요. read_chat의 can_go_on에 그 작업이 있으면 reply에 task, review_action=revise, review_turn, next_action, next_check를 적어 같은 작업을 이어 가세요. 앞의 결과와 수락 기록은 남습니다. 같은 대화에 해당할 수 있는 작업 후보가 둘 이상이면 사용자가 해당 작업을 직접 지정하거나 그 결과에 답장한 말로만 다시 열 수 있습니다. 사용자가 그만둔 작업은 다시 열지 않고, 정말 다른 일일 때만 새로 맡으세요.
 - 사용자가 골라야 할 것은 propose_decision, 물어볼 것은 contact_user를 쓰세요. 필요 없어지거나 선택지가 달라진 결정은 withdraw_decision으로 거두거나 바꾸세요.
 - 메시지에 asks_about이 있으면 그 결정이나 질문에 대해 되물은 말입니다. 답이나 선택으로 여기지 말고 answered로 답하세요. 답할 때까지 그 결정은 멈춰 있습니다.
@@ -237,7 +237,8 @@ def build(store, hooks, chats):
 
     @mcp.tool(annotations=LOOKS)
     def get_record(ctx: Context, ref: str) -> dict:
-        """T-(작업), M-(메모), W-(추적), C-(사용자 질문·알림) 하나의 전체 내용, 상위·하위 작업, 이력을 읽습니다."""
+        """T-(작업), M-(메모), W-(추적), C-(사용자 질문·알림) 하나의 전체 내용, 상위·하위 작업, 이력을 읽습니다.
+        결정과 질문의 effect는 사용자가 누른 버튼의 뜻입니다(grant·deny). null은 허용 여부 구분이 없다는 뜻이며 권한 근거가 아닙니다."""
         record = store.get(ref)
         if ref.strip().upper().startswith("T-"):
             reader = me(ctx)
@@ -439,11 +440,13 @@ def build(store, hooks, chats):
         options: Annotated[list[str], Field(description="서로 다른 선택지 2~5개")],
         reason: Annotated[str, Field(description="왜 정해야 하고 선택지가 어떻게 다른지")],
         advice: Annotated[str, Field(description="추천하는 선택지. options 중 하나")] = "",
-        kind: Annotated[Literal["choice", "permission"] | None, Field(description="permission: 실행·공개·비용·삭제처럼 허락을 받아야 하는 일. choice: 허락과 관계없는 선택. 비우면 permission으로 봅니다")] = None,
+        kind: Annotated[Literal["choice", "permission"] | None, Field(description="반드시 적습니다. permission: 실행·공개·비용·삭제처럼 허락을 받아야 하는 일. choice: 허락과 관계없는 선택")] = None,
+        effects: Annotated[list[Literal["grant", "deny"]], Field(description="permission에만, 반드시. options와 같은 순서와 개수로 고르면 허락인 선택은 grant, 허락하지 않는 선택(보류 포함)은 deny. 둘 다 하나 이상. 화면에 선택마다 ‘허용’·‘허용하지 않음’으로 보입니다")] = [],
     ) -> dict:
         """맡은 작업에서 사용자가 골라야 할 것을 묻습니다. 사용자가 정하면 작업의 대화로 알려 줍니다.
-        사용자가 고르지 않고 이야기를 이어 가면 카드는 답 없이 끝나며 다시 열리지 않습니다. 아직 필요하면 새 카드로 물으세요. 같은 제목이면 끝난 카드와 이어집니다."""
-        return chats.propose(me(ctx), task, title, options, advice, reason, kind)
+        사용자가 고르지 않고 이야기를 이어 가면 카드는 답 없이 끝나며 다시 열리지 않습니다. 아직 필요하면 새 카드로 물으세요. 같은 제목이면 끝난 카드와 이어집니다.
+        permission의 허락은 사용자가 effects가 grant인 버튼을 누른 것뿐입니다. 글로는 고를 수 없고 되묻기로 옵니다. deny를 고르면 그 일을 실행하지 말고 withdraw_decision에 no_action=true로 남기세요."""
+        return chats.propose(me(ctx), task, title, options, advice, reason, kind, effects, stated=True)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def withdraw_decision(
@@ -455,11 +458,13 @@ def build(store, hooks, chats):
         advice: Annotated[str, Field(description="새로 추천하는 선택지. options 중 하나")] = "",
         kind: Annotated[Literal["choice", "permission"] | None, Field(description="새 결정의 종류. 비우면 전과 같고, permission이던 것은 바뀌지 않습니다")] = None,
         no_action: NoAction = False,
+        effects: Annotated[list[Literal["grant", "deny"]], Field(description="새 결정이 permission일 때 반드시. 새 options와 같은 순서와 개수의 grant 또는 deny, 둘 다 하나 이상")] = [],
     ) -> dict:
         """내가 맡은 작업에서 필요 없어지거나 선택지가 달라진 결정을 거둡니다. options를 적으면 그 자리에 새 결정을 냅니다.
         답 없이 끝난 결정(expired)은 options를 적어 새 카드로 다시 묻거나(선택지가 같아도 됨) 거두세요. 권한을 물은 것이나 종류를 적지 않은 것은 no_action=true로 거둬야 미결로 남지 않습니다.
-        거둔 결정은 다시 열 수 없고 기록에는 남습니다. 사용자가 되물었을 뿐 선택지가 그대로면 쓰지 말고 reply로 답하세요."""
-        return chats.withdraw(me(ctx), decision, why, title, options, advice, reason, kind, no_action)
+        거둔 결정은 다시 열 수 없고 기록에는 남습니다. 사용자가 되물었을 뿐 선택지가 그대로면 쓰지 말고 reply로 답하세요.
+        사용자가 ‘허용하지 않음’(effect=deny)을 고른 결정은 options 없이 no_action=true로 실행하지 않았다고 남깁니다. 사용자의 선택은 그대로입니다."""
+        return chats.withdraw(me(ctx), decision, why, title, options, advice, reason, kind, no_action, effects, stated=True)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def withdraw_request(
@@ -661,12 +666,14 @@ def build(store, hooks, chats):
         ref: Annotated[str, Field(description="관련 기록 T-, W-, M-번호")] = "",
         repeat_reason: Annotated[str, Field(description="이미 묻거나 알린 일에 새 사정이 생겼을 때만")] = "",
         chat: Annotated[str, Field(description="보낼 대화 H-번호. 비우면 기본 대화. ref가 내가 맡은 작업이면 그 작업의 대화로 갑니다. 추적으로 표시한 작업의 notice만 예외로, 사용자가 새 소식을 받을 갈래를 정했으면 여기 적은 대화로 갑니다")] = "",
-        asks: Annotated[Literal["answer", "permission"] | None, Field(description="질문일 때만. permission: 실행해도 되는지 허락을 묻는 것(ref에 T-번호 필수, 답은 사용자가 카드에서만). answer: 사실이나 의견을 묻는 것. 비우면 permission으로 봅니다")] = None,
+        asks: Annotated[Literal["answer", "permission"] | None, Field(description="질문일 때만. 작업(T-)에 대한 질문에는 반드시 적습니다. permission: 실행해도 되는지 허락을 묻는 것(ref에 T-번호 필수, 사용자는 ‘허용’·‘허용하지 않음’ 버튼으로만 답합니다). answer: 사실이나 의견을 묻는 것")] = None,
         replaces: Annotated[str, Field(description="질문일 때만. 답 없이 끝났거나 전달되지 않은 내 질문(C-)을 새로 물을 때 그 번호. 같은 주제와 ref면 비워도 이어집니다")] = "",
         contract: ct.Notice = None,
     ) -> dict:
         """사용자에게 갈피의 대화로 묻거나 알립니다. proceed가 true면 이미 보냈으니 다른 곳에서 다시 보내지 마세요.
-        false면 보내지 않았으니 existing의 답을 쓰세요. related도 같은 내용인지 확인하세요."""
+        false면 보내지 않았으니 existing의 답을 쓰세요. related도 같은 내용인지 확인하세요. 권한 질문의 답은 effect(grant·deny)로 읽고, 글이나 answer의 문장으로 허락을 판단하지 마세요."""
+        if kind == "question" and not asks and ref.strip().upper().startswith("T-"):
+            raise Refused("작업에 대한 질문에는 asks를 적어 주세요. 실행해도 되는지 묻는 것이면 permission, 사실이나 의견을 묻는 것이면 answer입니다.")
         return chats.contact(me(ctx), kind, about, text, ref, repeat_reason, chat, contract=contract, asks=asks, replaces=replaces)
 
     @mcp.tool(annotations=ENDS)

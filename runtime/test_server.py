@@ -624,7 +624,7 @@ class Live(unittest.TestCase):
         task = send("give", who="elm", text="숙소 고르기 시험").json()["task"]
         soon = datetime.fromtimestamp(int(time.time()) + 3600, timezone.utc).isoformat()
         self.ok("elm", "ack", task=task, turn=1, next_check=soon)
-        first = self.ok("elm", "propose_decision", task=task, title="숙소", options=["가", "나"], reason="r")["decision"]["id"]
+        first = self.ok("elm", "propose_decision", task=task, title="숙소", options=["가", "나"], reason="r", kind="choice")["decision"]["id"]
         chat = send("ask/" + first, text="조식 돼?").json()["chat"]
         self.assertEqual(send("decide/" + first, choice="가").status_code, 409)
         read = self.ok("elm", "read_chat", chat=chat)
@@ -633,7 +633,7 @@ class Live(unittest.TestCase):
         self.ok("elm", "reply", chat=chat, messages=[ident], result="answered", text="되는 곳으로 바꿨어요.")
         self.assertEqual(send("decide/" + first, choice="가").status_code, 409)
         self.assertEqual(send("decide/" + new, choice="다").status_code, 200)
-        asked = self.ok("elm", "contact_user", kind="question", about="시험 결제", text="결제할까요?", ref=task)["contact"]
+        asked = self.ok("elm", "contact_user", kind="question", about="시험 결제", text="결제할까요?", ref=task, asks="answer")["contact"]
         old = send("answer/" + asked, text="오늘 회의 몇 시야")  # a page from before answers had their own card
         self.assertEqual((old.status_code, "새로고침" in old.json()["message"], self.ok("elm", "get_record", ref=asked)["status"]), (409, True, "open"))
         self.assertEqual(send("ask/" + asked, text="얼마야?").status_code, 200)

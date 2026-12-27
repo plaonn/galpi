@@ -133,6 +133,12 @@ If a later failure makes review mandatory, `done` leaves the task open whenever 
 
 The MCP `succeed` tool keeps its name and arguments for older clients, is annotated read-only/idempotent, makes no state change, and refuses with instructions to use the web assistant menu. Existing `승계` events from earlier versions remain readable unchanged. Earlier server binaries (such as `375c1b8`) can open a database containing new `승계` events without schema or rendering errors, but rolling back to an earlier binary re-exposes the old MCP `succeed` write path.
 
+## Permission cards
+
+A permission comes only from a button the user presses. A decision asked with `propose_decision(kind="permission")` needs `effects`, one `grant` or `deny` per option; a question asked with `contact_user(asks="permission")` gets two fixed buttons. Written text on such a card is a question back to the assistant, not an answer. Work between assistants cannot be completed while a permission card is still waiting. An MCP call has to name `kind` for a decision and `asks` for a question about a task. A succession keeps what holds a task: whoever now does the work records that nothing was done. Records made before this have no effect (`null`) and are not reinterpreted. See [the rules and rollback limits](../docs/review-boundary.md#권한-카드의-효과) (Korean).
+
+After upgrading, refresh the connector's tool list and reload open screens.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.
