@@ -324,15 +324,37 @@ def _tasks(db, chat, ids):
     return out
 
 
+def _unread(db, chat, upto, notices):
+    """Of these choices, those whose notice (what was said for the user when they chose) is in this conversation past the read mark.
+    notices: {decision: (messages_through of the choice or None, second, words)}. SQLite compares the words. It looks at one message where the
+    record names the place and else at those of that second, never at all that is unread or at the whole conversation."""
+    first, ranges, found = None, {}, set()
+    for ident, (boundary, at, words) in notices.items():
+        if boundary is not None:  # the notice was written next, in the same transaction: the first message here past the boundary
+            hit = db.execute("SELECT id>? AND sender=? AND at=? AND text=? FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT 1",
+                             (upto, USER, at, words, chat, boundary)).fetchall()
+        else:  # an older record: found by its second. Where seconds are out of order too it can be missed; get_record gives the same value
+            if first is None:
+                first = db.execute("SELECT at FROM messages WHERE chat=? AND id>? ORDER BY id LIMIT 1", (chat, upto)).fetchall()
+            if not first or first[0][0] > at:  # nothing unread, or only of later seconds
+                continue
+            if at not in ranges:
+                ranges[at] = max(upto, _last_by(db, chat, at - 1)), _last_by(db, chat, at)
+            hit = db.execute("SELECT EXISTS(SELECT 1 FROM messages WHERE chat=? AND id>? AND id<=? AND sender=? AND at=? AND text=?)",
+                             (chat, *ranges[at], USER, at, words)).fetchall()
+        if hit and hit[0][0]:
+            found.add(ident)
+    return found
+
+
 def _items(db, chat, keys, me, upto):
     """The items of these keys, in their order. me: the assistant reading, or None for the user."""
     of = defaultdict(list)
     for _, letter, ident in keys:
         of[letter].append(ident)
     decisions = _decisions(db, of["D"]) if of["D"] else {}
-    unread = set()  # what was said for the user past the read mark, read once for all the choices that are no option of their card
-    if me is not None and any('_notice' in item for item, _ in decisions.values()):
-        unread = {(r['at'], r['text']) for r in db.execute("SELECT at,text FROM messages WHERE chat=? AND id>? AND sender=?", (chat, upto, USER))}
+    notices = {ident: (boundary, *item.pop('_notice')) for ident, (item, boundary) in decisions.items() if '_notice' in item}
+    unread = _unread(db, chat, upto, notices) if me is not None else ()
     answers = _answers(db, chat, of["C"]) if of["C"] else {}
     tasks = _tasks(db, chat, of["T"]) if of["T"] else {}
     after = _later_words(db, chat) if keys else None
@@ -343,7 +365,7 @@ def _items(db, chat, keys, me, upto):
         asked = written = None
         if letter == "D":
             item, boundary = decisions[ident]
-            if item.pop('_notice', None) in unread:
+            if ident in unread:
                 item |= {'value': '', 'cut': False, 'unread': True}
         elif letter == "C":
             item, boundary, asked = answers[ident]

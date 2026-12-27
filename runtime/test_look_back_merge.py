@@ -2,7 +2,7 @@
 from contextlib import closing
 import json
 from test_permission_effects import Permissions
-from look_back import lookup, _handed, _button_lines, _ends, _found, _items
+from look_back import lookup, _handed, _button_lines, _ends, _last_by
 from test_purpose import Branching
 
 class HistoryIntegration(Permissions):
@@ -96,42 +96,107 @@ class HistoryIntegration(Permissions):
         with self.assertRaises(Refused):
             lookup(self.s, self.h, 'lark')
 
-    def test_free_text_choices_share_one_unread_message_query(self):
-        t = self.work()
-        for i in range(3):
-            d = self.decision(t, effects=None, options=['가', '나'], title=f'선택 {i}', kind='choice')
-            self.c.decide(d, f'직접 입력 {i}')
-        statements = []
-        with closing(self.s._connect()) as db:
-            keys = _found(db, int(self.h[2:]))
-            db.set_trace_callback(statements.append)
-            _items(db, int(self.h[2:]), keys, 'elm', 0)
-        queries = [s for s in statements if 'SELECT at,text FROM messages WHERE chat=' in s]
-        self.assertEqual(len(queries), 1)
-
-    def test_only_the_users_unread_notice_of_that_second_hides_a_choice(self):
-        t = self.work()
-        d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
+    def typed(self, title, old):
+        """A choice typed by the user and not yet received -> (the decision, the number of its notice, how the assistant sees it).
+        old: its event as written before events named the decision and the place."""
+        t = self.work(title)
+        d = self.decision(t, effects=None, options=['가', '나'], title=title, kind='choice')
         self.c.decide(d, '직접 입력')
-        self.c.read(self.h, me='elm')
-        other = self.work('다른 일')
-        notice = '‘합성 선택’은(는) 이렇게 정했어: 직접 입력'
         with closing(self.s._connect()) as db:
-            decided = db.execute('SELECT decided_at FROM decisions WHERE id=?', (int(d[2:]),)).fetchone()[0]
-
-        def said(sender, text, at, task):
-            with closing(self.s._connect()) as db:
-                db.execute('INSERT INTO messages(chat,sender,text,at,task) VALUES(?,?,?,?,?)', (int(self.h[2:]), sender, text, at, int(task[2:])))
+            notice = db.execute('SELECT MAX(id) FROM messages').fetchone()[0]
+            if old:
+                db.executescript('BEGIN; DROP TRIGGER IF EXISTS events_no_update; DROP TRIGGER IF EXISTS review_epoch_UPDATE;')
+                db.execute("UPDATE events SET data=json_remove(data,'$.decision','$.messages_through') WHERE ref=? AND action='결정'", (t,))
+                db.execute('UPDATE review_epoch SET through_event=(SELECT MAX(id) FROM events)')
+                db.execute('COMMIT')
 
         def seen():
             item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
             return item['value'], item.get('unread', False)
+        return d, notice, seen
 
-        said('user', '같은 시각의 다른 사용자 말', decided, t)
-        said('elm', notice, decided, t)  # the same words, not said for the user
-        said('user', notice, decided + 1, t)  # the same words, of another second
+    def rewritten(self, ident, column, value):
+        """Writes `value` there and returns what was there."""
+        with closing(self.s._connect()) as db:
+            was = db.execute(f'SELECT {column} FROM messages WHERE id=?', (ident,)).fetchone()[0]
+            db.execute(f'UPDATE messages SET {column}=? WHERE id=?', (value, ident))
+        return was
+
+    def test_only_the_users_unread_notice_of_that_second_hides_a_choice(self):
+        for old in (False, True):
+            with self.subTest(old=old):
+                other = int(self.work(f'다른 일 {old}')[2:])  # made first: making it reads the conversation
+                _, notice, seen = self.typed(f'합성 선택 {old}', old)
+                self.assertEqual(seen(), ('', True))
+                with closing(self.s._connect()) as db:
+                    at, words = db.execute('SELECT at,text FROM messages WHERE id=?', (notice,)).fetchone()
+                for column, value in (('sender', 'elm'), ('at', at + 1), ('text', words + ' 다른 말')):
+                    was = self.rewritten(notice, column, value)
+                    self.assertEqual(seen(), ('직접 입력', False), column)
+                    self.rewritten(notice, column, was)
+                    self.assertEqual(seen(), ('', True), column)
+                self.rewritten(notice, 'task', other)  # which task it is of does not tell
+                self.assertEqual(seen(), ('', True))
+                self.c.read(self.h, me='elm')
+                self.assertEqual(seen(), ('직접 입력', False))
+                self.now += 60
+
+    def test_the_same_line_of_that_second_is_taken_for_the_notice_only_where_the_record_names_no_place(self):
+        for old in (False, True):
+            with self.subTest(old=old):
+                _, notice, seen = self.typed(f'합성 선택 {old}', old)
+                self.c.read(self.h, me='elm')
+                with closing(self.s._connect()) as db:
+                    db.execute('INSERT INTO messages(chat,sender,text,at,task) SELECT chat,sender,text,at,task FROM messages WHERE id=?', (notice,))
+                self.assertEqual(seen(), ('', True) if old else ('직접 입력', False))
+                self.c.read(self.h, me='elm')
+                self.assertEqual(seen(), ('직접 입력', False))
+                self.now += 60
+
+    def test_where_no_place_is_named_the_read_mark_and_the_second_still_count(self):
+        _, notice, seen = self.typed('합성 선택', True)
+        with closing(self.s._connect()) as db:
+            chat, at, words = db.execute('SELECT chat,at,text FROM messages WHERE id=?', (notice,)).fetchone()
+
+        def said(text, second):
+            with closing(self.s._connect()) as db:
+                return db.execute("INSERT INTO messages(chat,sender,text,at) VALUES(?,'user',?,?)", (chat, text, second)).lastrowid
+
+        self.c.read(self.h, me='elm')
+        said('같은 초의 다른 합성 말', at)  # something of that second is unread, the notice itself is not
         self.assertEqual(seen(), ('직접 입력', False))
-        said('user', notice, decided, other)  # which task it is of does not tell: it can change under a notice
+        # The same words of a later second among the numbers of this one, as when seconds are out of order: not the notice.
+        later = said(words, at + 1)
+        with closing(self.s._connect()) as db:
+            for _ in range(8):
+                said('같은 초의 합성 말', at)
+                if _last_by(db, chat, at) > later:
+                    break
+            self.assertGreater(_last_by(db, chat, at), later)
+        self.assertEqual(seen(), ('직접 입력', False))
+
+    def test_a_notice_saved_after_words_of_a_later_second_is_still_hidden(self):
+        """A write takes its second before its turn to write, so another of a later second can be saved first and have the smaller number."""
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='합성 선택', kind='choice')
+        self.c.say(self.h, '받은 합성 말', cards=[])
+        self.c.read(self.h, me='elm')
+        clock, second = self.s.clock, self.now
+
+        def another_is_saved_first():
+            self.s.clock = lambda: second + 1
+            self.c.say(self.h, '그 사이 저장된 합성 말', cards=[])
+            self.s.clock = lambda: second
+            return second
+        self.s.clock = another_is_saved_first
+        try:
+            self.c.decide(d, '직접 입력')
+        finally:
+            self.s.clock = clock
+
+        def seen():
+            item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+            return item['value'], item.get('unread', False)
         self.assertEqual(seen(), ('', True))
         self.c.read(self.h, me='elm')
         self.assertEqual(seen(), ('직접 입력', False))

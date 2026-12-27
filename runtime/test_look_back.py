@@ -612,6 +612,68 @@ class Load(Seen):
             if item['kind'] == 'ended_task':
                 self.assertLessEqual(item['near'], old)
 
+    def as_before(self, card):
+        """Its event as written before events named the decision and the place."""
+        with closing(self.s._connect()) as db:
+            db.executescript('BEGIN; DROP TRIGGER IF EXISTS events_no_update; DROP TRIGGER IF EXISTS review_epoch_UPDATE;')
+            db.execute("UPDATE events SET data=json_remove(data,'$.decision','$.messages_through') WHERE action='결정' AND json_extract(data,'$.decision')=?", (card,))
+            db.execute('UPDATE review_epoch SET through_event=(SELECT MAX(id) FROM events)')
+            db.execute('COMMIT')
+
+    def hidden(self, chat, cards):
+        found = {x['id']: x for x in self.look(chat, 'elm')['items']}
+        return [(found[card]['value'], found[card].get('unread', False)) for card in cards]
+
+    def typed_among_unread(self, name, unread, mark):
+        """A branch where a choice of each kind of record was typed, with `unread` words of the user's not received before and after them.
+        mark: whether the assistant has received anything there at all."""
+        chat = self.c.open('elm', name)['id']
+        task = self.take(f'{name} 일')['id']
+        self.move(task, chat)
+        if mark:
+            self.c.say(chat, '받은 합성 말', cards=[])
+            self.c.read(chat, me='elm')
+        self.now += 60
+
+        def words():
+            self.filler(chat, unread, sender='user')
+            self.filler(chat, 20, '합성 긴 말 ' * 2000, sender='user')
+            self.filler(chat, unread, sender='user')
+            self.now += 60
+        words()
+        cards = [self.chosen(task, f'{name} 새 선택', '직접 새로'), self.chosen(task, f'{name} 옛 선택', '직접 예전')]
+        self.as_before(cards[1])
+        words()
+        with closing(self.s._connect()) as db:
+            read = db.execute('SELECT upto FROM reads WHERE chat=?', (int(chat.split('-')[1]),)).fetchone()
+        self.assertEqual(bool(read and read[0]), mark)
+        return chat, cards
+
+    def test_what_is_unread_adds_nothing_to_hiding_a_typed_choice(self):
+        for mark in (False, True):
+            with self.subTest(mark=mark):
+                measured = []
+                for name, unread in ((f'적게 {mark}', 1500), (f'많이 {mark}', 12000)):  # past the 2,000 that are counted at most, both of them
+                    chat, cards = self.typed_among_unread(name, unread, mark)
+                    self.assertEqual(self.hidden(chat, cards), [('', True)] * 2)
+                    measured.append((self.vm_steps(lambda: self.look(chat, 'elm')), self.statements(lambda: self.look(chat, 'elm'))))
+                (few, few_said), (many, many_said) = measured
+                self.assertLess(many, few * 1.2 + 100, measured)
+                self.assertLess(many_said, few_said + 12, measured)  # halving an index that is eight times as long
+
+    def test_a_full_page_of_typed_choices_not_received_has_a_bound_of_statements(self):
+        chat = self.home['elm']
+        task = self.take()['id']
+        cards = [self.chosen(task, f'형식 {i}', f'직접 입력 {i}') for i in range(20)]
+        self.assertEqual(self.hidden(chat, cards), [('', True)] * 20)
+        new = self.statements(lambda: self.look(chat, 'elm'))
+        for card in cards:
+            self.as_before(card)
+        self.assertEqual(self.hidden(chat, cards), [('', True)] * 20)
+        old = self.statements(lambda: self.look(chat, 'elm'))
+        self.assertLess(new, 100)  # one for each choice, beside what any page takes
+        self.assertLess(old, 600)  # and for each second the halving that finds it: two, of a step for each doubling of the conversation
+
     def test_what_a_read_leaves_out_is_counted_only_so_far_back(self):
         chat = self.home['elm']
         ident = int(chat.split('-')[1])
