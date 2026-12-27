@@ -489,7 +489,7 @@ class Snapshot(CardCase):
             self.cards_on = getattr(self, "cards_on", None) or self.work("정리 승인 받기")
             task = self.cards_on
         card = migration.approval_card(manifest) | wording
-        return c.propose(who, task, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+        return c.propose(who, task, card["title"], card["options"], card["advice"], card["reason"], card["kind"], effects=card.get("effects"))["decision"]["id"]
 
     def press(self, ref, choice=None, chats=None):
         """The user's button."""
@@ -535,7 +535,7 @@ class Snapshot(CardCase):
         copy = store.Store(data / "handoff.sqlite3", self.s.members, self.s.clock)
         c = chat.Chats(copy)
         self.assertEqual(c.about(t)["review_terms"]["state"], "held")
-        d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"])["decision"]["id"]
+        d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"], effects=card["effects"])["decision"]["id"]
         apply = ("apply", "--manifest", manifest, "--decision", d, "--writes-stopped")
         self.assertIn("고르지 않았", run(*apply, ok=False))
         c.decide(d, card["options"][0])
@@ -718,6 +718,9 @@ class Snapshot(CardCase):
         self.press(asked, migration.CARD_OPTIONS[1])
         with self.assertRaises(Refused):
             migration.apply_once(self.s, manifest, asked)
+        # On a permission card from before effects nothing but the choice itself says that the list was not to be cleaned up.
+        older = self.press(self.propose(manifest, effects=None), migration.CARD_OPTIONS[1])
+        self.not_applied(manifest, older, "고르지 않았")
         self.assertEqual(self.c.about(t)["review_terms"]["origin"], "legacy_snapshot")
 
     def held(self, *names):
@@ -799,6 +802,67 @@ class Snapshot(CardCase):
             self.s._log(db, int(self.s.clock()), "elm", task, "업무 범위 변경", 1)
             db.commit()
         self.not_applied(manifest, approval, "일치하는 목록")
+
+    def test_only_a_card_recorded_as_a_permission_approves(self):
+        """The same words put as a choice, or with no kind, are a choice and nothing more: no press or writing on them ends a hold."""
+        task, = self.held("표")
+        manifest = self.only(task)
+        for name, choice in (("asked as a choice", migration.CARD_OPTIONS[0]), ("no kind said", migration.CARD_OPTIONS[0]),
+                             ("no card record at all", migration.CARD_OPTIONS[0])):
+            with self.subTest(name):
+                # on a choice card what is written and what is pressed arrive as the same choice
+                asked = self.press(self.propose(manifest, kind="choice" if name == "asked as a choice" else None, effects=None), choice)
+                if name == "no card record at all":
+                    with closing(self.s._connect()) as db:
+                        db.execute("DROP TRIGGER IF EXISTS events_no_delete")
+                        db.execute("DELETE FROM events WHERE ref=? AND action='카드'", (asked,))
+                        db.commit()
+                self.not_applied(manifest, asked, "kind=permission")
+                self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
+
+    def test_a_card_that_comes_after_another_approves_only_if_it_is_recorded_as_a_permission(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        card = migration.approval_card(manifest)
+        for name, first_kind, then_kind, effects, approves in (
+                ("a choice stays a choice", "choice", None, None, False),
+                ("a choice asked again as a permission", "choice", "permission", card["effects"], True),
+                ("a permission keeps its kind unsaid", "permission", None, card["effects"], True),
+                ("a permission cannot be turned into a choice", "permission", "choice", None, True)):
+            with self.subTest(name):
+                first = self.propose(manifest, kind=first_kind, effects=None, advice=card["options"][1])  # another wording, to be replaced
+                asked = self.c.withdraw("elm", first, "문구를 맞춤", card["title"], card["options"], card["advice"], card["reason"],
+                                        then_kind, effects=effects)["new"]["id"]
+                self.press(asked)
+                if approves:
+                    self.look(lambda db: migration.authorized(db, manifest, asked))
+                else:
+                    self.not_applied(manifest, asked, "kind=permission")
+
+    def test_a_card_older_code_made_as_a_permission_without_effects_still_approves(self):
+        task, = self.held("표")
+        manifest = self.only(task)
+        self.assertTrue(migration.apply_once(self.s, manifest, self.press(self.propose(manifest, effects=None))))
+        self.assertNotEqual(self.c.about(task)["review_terms"]["state"], "held")
+
+    def test_a_card_whose_effects_are_turned_round_is_no_approval(self):
+        self.held("표")
+        manifest = self.manifest()
+        asked = self.press(self.propose(manifest, effects=["deny", "grant"]))  # "clean up" shown as not allowed
+        with self.assertRaisesRegex(Refused, "승인 카드"):
+            migration.apply_once(self.s, manifest, asked)
+
+    def test_a_press_that_older_code_took_without_showing_the_effect_is_no_approval(self):
+        task = self.held("표")[0]
+        manifest = self.manifest()
+        approval = self.approval(manifest)
+        with closing(self.s._connect()) as db:  # as older code records a press on this card: the choice, and nothing of an effect
+            db.execute("DROP TRIGGER IF EXISTS events_no_update")
+            db.execute("UPDATE events SET data=json_remove(data,'$.effect') WHERE action='결정' AND json_extract(data,'$.decision')=?", (approval,))
+            db.commit()
+        with self.assertRaisesRegex(Refused, "허용"):
+            migration.apply_once(self.s, manifest, approval)
+        self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
 
     def test_only_the_exact_approval_card_is_left_out_of_what_a_list_was_made_against(self):
         task, other = self.held("표", "보고서")

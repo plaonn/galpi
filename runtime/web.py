@@ -185,7 +185,7 @@ RESULT = {"completed": "완료", "not_completed": "끝내지 못함", "accepted"
 LABEL = {
     "text": "내용", "summary": "상황", "evidence": "근거", "reason": "이유", "outcome": "결과", "to": "받는 비서", "from": "넘긴 비서",
     "next_action": "다음 행동", "next_check": "다음 확인", "user_quote": "사용자 발언", "source": "출처", "note": "메모", "until": "종료 예정", "run": "실행",
-    "about": "주제", "check": "확인할 것", "accept_if": "수락 기준", "repeat_reason": "다시 알린 이유", "contact": "질문·알림", "title": "제목", "body": "본문", "tags": "태그", "version": "버전",
+    "about": "주제", "check": "확인할 것", "accept_if": "수락 기준", "repeat_reason": "다시 알린 이유", "contact": "질문·알림", "title": "제목", "body": "본문", "tags": "태그", "version": "버전", "effect": "허용 여부", "effects": "선택별 허용 여부",
 }
 SOURCE = {"web_ui": "사용자 화면"}
 HIDDEN_DETAIL = {"once", "basis", "still_run_by_retired", "requester_only"}
@@ -837,9 +837,9 @@ class Web:
             ("POST", "place", 2): lambda: c.shift(what[1], text("to"), text("from"), self._whole(data["turn"]), self._whole(data["seen"])),
             ("POST", "track", 2): lambda: c.track(what[1], self._whole(data["turn"]), self._sure(data["tracking"])),
             ("POST", "unmove", 2): lambda: c.move_back(what[1], self._whole(data["seen"])),
-            ("POST", "answer", 2): lambda: c.answer(what[1], text("text")) if data.get("card") is True else self._old_page(),
+            ("POST", "answer", 2): lambda: c.answer(what[1], text("text"), data.get("effect"), data.get("seen")) if data.get("card") is True else self._old_page(),
             ("POST", "ask", 2): lambda: c.ask(what[1], text("text")),
-            ("POST", "decide", 2): lambda: c.decide(what[1], text("choice"), data.get("seen"), data.get("despite") or ()),
+            ("POST", "decide", 2): lambda: c.decide(what[1], text("choice"), data.get("seen"), data.get("despite") or (), data.get("effect")),
             ("POST", "give", 1): lambda: c.give(text("who"), text("text"), text("title")),
             ("POST", "take", 2): lambda: c.give_message(what[1], text("title"), naming=data.get("naming")),
             ("POST", "dismiss", 2): lambda: c.dismiss(what[1]),

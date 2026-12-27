@@ -427,7 +427,8 @@ class Permission(CardCase):
         t = self.work()
         self.c.contact("elm", "question", "배포", "해도 돼요?", t, asks="permission")
         self.refused("직접", self.s.record_answer, "lark", "C-1", "된대")
-        self.c.answer("C-1", "응")
+        self.refused("버튼", self.c.answer, "C-1", "응")  # nor do the user's own words
+        self.c.answer("C-1", effect="grant")
         self.clear()
         self.tell(t)
         t = self.work("둘")
