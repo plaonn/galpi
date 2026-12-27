@@ -176,7 +176,7 @@ class OffTheLoop(unittest.TestCase):
         waiting.join(PATIENCE)
         self.assertNotEqual(woken[0]["v"], v)
         tools = served.session(lambda session: session.list_tools()).tools
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 39)
 
         self.assertTrue(held.thread.is_alive())  # all of that happened while the tool was still inside
         records.released.set()
@@ -318,6 +318,7 @@ def made_up(schema, defs):
 class EveryTool(unittest.TestCase):
     def test_every_registered_tool_runs_off_the_event_loop(self):
         records = Recorder()
+        records.s = records
         mcp = server.build(records, records, records)
         request = SimpleNamespace(scope={"assistant": "elm"})
 
@@ -328,6 +329,8 @@ class EveryTool(unittest.TestCase):
                     with self.subTest(name=tool.name):
                         records.threads.clear()
                         arguments = made_up(tool.parameters, tool.parameters.get("$defs", {}))
+                        if tool.name == 'look_back':
+                            arguments['chat'] = 'H-1'
                         if tool.name == "succeed":
                             # This compatibility tool now refuses before touching any record.
                             # Observe the actual refusal on its worker thread instead.

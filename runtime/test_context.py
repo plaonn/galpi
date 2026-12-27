@@ -80,7 +80,9 @@ class Context(ChatCase):
         ids = self.chain(8)
         child = self.branch(ids[-1])
         waiting = self.read("H-1")["waiting"][-1]
-        self.assertEqual((len(waiting["ancestors"]), "chain" in waiting), (NEAR, False))
+        self.assertEqual(len(waiting["ancestors"]), NEAR)
+        self.assertEqual(waiting["chain"]["total"], 7)
+        self.assertIn("look_back", waiting["chain"]["next"])
         shown = self.c.show(child)
         self.assertEqual((len(shown["start"]["ancestors"]), "chain" in shown["start"], "origin" in shown), (NEAR, False, False))
 

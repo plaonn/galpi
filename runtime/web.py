@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from contextvars import ContextVar
+import asyncio
 from datetime import datetime
 import gzip
 import hashlib
@@ -29,6 +30,7 @@ from files import THUMB
 import images
 from kept import Kept
 import latency
+import look_back
 from store import KST, LOOK, USER, Refused
 from turns import Crowded, Turns
 from version_info import VersionMetadataError, VersionRegistry
@@ -46,7 +48,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 }
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
-READS = {"chats": 0, "tasks": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
+READS = {"chats": 0, "tasks": 1, "look_back": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
 @media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#222220;--text:#ecece7;--dim:#a3a39b;--line:#3a3a36;--warn:#f0986f;--link:#8ab8ec;--new:#57491c}}
@@ -818,6 +820,7 @@ class Web:
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
+            ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
             ("GET", "tasks", 2): lambda: c.task(what[1]),
             ("POST", "say", 2): lambda: c.say(what[1], text("text"), text("task"), data.get("reply_to"), data.get("files"), naming=data.get("naming"), cards=data.get("cards"), once=data.get("once")),
             ("GET", "sent", 2): lambda: c.sent(what[1]),
@@ -862,7 +865,28 @@ class Web:
         mark = again = None
         try:
             latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
-            if request.method == "GET" and what[0] in READS:
+            if request.method == "GET" and what[0] == "look_back":
+                started = False
+                async def history_read():
+                    nonlocal started
+                    async with self.turns.turn(READS['look_back']):
+                        if not self._logged_in(request):
+                            return None
+                        version = self.changes.version()
+                        started = True
+                        return version, await run_in_threadpool(latency.queued(call))
+                reading = asyncio.create_task(history_read())
+                try:
+                    result = await asyncio.shield(reading)
+                except asyncio.CancelledError:
+                    if not started:
+                        reading.cancel()
+                    reading.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+                    raise
+                if result is None:
+                    return say({"message": "다시 로그인해 주세요."}, 401)
+                mark, out = result
+            elif request.method == "GET" and what[0] in READS:
                 again = what[0] == "state" and self._still()
                 async with nullcontext() if again else self.turns.turn(READS[what[0]]):
                     if not self._logged_in(request):  # the session ran out, or the password was changed, while it waited

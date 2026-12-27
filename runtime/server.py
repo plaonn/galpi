@@ -32,6 +32,7 @@ from files import registration
 import mcp_contract
 from hooks import Hooks
 import latency
+import look_back as history
 from looks import Looks, look_registrations
 from oauth import OAuth, load
 from purpose import Purpose
@@ -258,7 +259,7 @@ def build(store, hooks, chats):
         steps는 내 갈래에 둔 걸음 목록의 요약입니다(상태, 진행 중, 다음 걸음). 전체는 read_steps로 읽습니다.
         started_from은 이 대화가 시작된 다른 대화의 메시지이고, threads는 그 메시지에서 갈라진 대화입니다.
         메시지마다 그것이 있는 대화에서 답하세요.
-        chain은 함께 실은 앞선 답장(ancestors)에서 빠지거나 잘린 양이고, 나머지는 read_context로 읽습니다.
+        chain은 함께 실은 앞선 답장(ancestors)에서 빠지거나 잘린 양입니다. 갈래가 처음 갈라진 말의 chain은 read_context로, 기다리는 말의 chain은 그 안의 next대로 읽습니다.
         origin은 처음 갈라진 자리이고, later는 그 뒤 그 대화에 오간 말의 개수입니다.
         archive는 내 대화를 지금 보관할 수 있는지입니다(읽기만 하며 보관하지 않음).
         메시지의 files는 사용자가 나에게 보여 준 첨부입니다. 내용은 read_attachment로 읽습니다.
@@ -297,6 +298,20 @@ def build(store, hooks, chats):
         한 번에 10개, 말마다 2000자, 모두 8000자까지입니다. left가 있으면 cursor로 이어 읽고, cut이 붙은 말은 message로 전문을 읽습니다.
         그 밖의 말, 뒤에 이어진 말, 다른 대화와 다른 비서의 말은 나오지 않습니다. 읽기만 하며 '읽음'으로 표시하지 않습니다."""
         return chats.context(me(ctx), chat, cursor, message, presented(ctx))
+
+    @mcp.tool(annotations=LOOKS)
+    def look_back(
+        ctx: Context, chat: Annotated[str, Field(description="내 대화의 H-번호")],
+        query: Annotated[str | None, Field(description="원문에서 찾을 낱말들")] = None,
+        message: Annotated[int | None, Field(strict=True, description="이 대화에서 볼 메시지 번호")] = None,
+        cursor: Annotated[str | None, Field(description="같은 조회의 이어보기 표식")] = None,
+    ) -> dict:
+        """내 대화 하나에 남은 것을 읽습니다. 세 가지로 씁니다: chat만 주면 고른 선택·답한 질문·끝난 작업, query를 주면 원문에서 낱말 찾기,
+        message를 주면 그 말과 앞뒤 말. 0건이거나 못 찾아도 정한 적이 없었다는 뜻은 아닙니다(다른 낱말로 말했거나 다른 갈래일 수 있습니다).
+        상위 갈래는 parent.chat으로 따로 읽습니다. 항목의 message는 그 말 자체이고 near는 그때 대화를 읽을 자리입니다.
+        권한 항목의 effect는 그때 사용자가 누른 버튼의 뜻이며 지금의 허락이 아닙니다. 뒤에 다른 말이 있을 수 있습니다.
+        읽음 표시는 바꾸지 않으며, 아직 받지 않은 말은 찾아보지 않고 unread에 수만 적습니다."""
+        return history.lookup(chats.s, chat, me(ctx), query, message, cursor)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def reply(

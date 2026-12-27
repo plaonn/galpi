@@ -4,7 +4,7 @@ English · [한국어](README.ko.md)
 
 Galpi keeps conversations, tasks, decisions and review together while preserving who said what and who is responsible. See [the vision and development principles](VISION.md).
 
-The [Galpi runtime](runtime/README.md) serves the web workspace and 38 MCP tools over HTTP. Start there for product development, configuration and [synthetic checks](runtime/README.md#verification).
+The [Galpi runtime](runtime/README.md) serves the web workspace and 39 MCP tools over HTTP. Start there for product development, configuration and [synthetic checks](runtime/README.md#verification).
 
 ## Original stdio prototype
 
