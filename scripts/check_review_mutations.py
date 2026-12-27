@@ -18,6 +18,7 @@ TERMS = "test_review_terms."
 SNAPSHOT = "test_review_v2.Snapshot.test_snapshot_and_exact_partial_retirement_once"
 CHANGED = "test_review_v2.Snapshot.test_words_or_changes_about_a_listed_task_need_a_new_approval"
 TAKEN_BACK = "test_review_v2.Snapshot.test_taking_back_or_replacing_the_approval"
+BODY = "test_body_authority."
 PROBES = [
     ("pending", chat.Chats, "_report", "if rv.pending(", "if False and rv.pending(",
      BOUNDARY + "test_ambiguous_ownership_survives_assistant_selection"),
@@ -64,6 +65,23 @@ PROBES = [
      BOUNDARY + "test_a_successor_gets_no_words_of_the_old_conversation_from_review_terms"),
     ("planned cleanup", migration, "eligible", 'or plan and plan["plan"]["review"] == "required"', "",
      "test_review_v2.Snapshot.test_work_planned_for_review_is_never_offered_for_cleanup"),
+    # What the words of a message may change.
+    ("label stored", chat.Chats, "reply", "None if loose else made or about", "made or about",
+     BODY + "SaidUnder.test_all_the_words_on_one_task"),
+    ("label from some of the words", chat.Chats, "_said_under", "None not in tasks and len(set(tasks)) == 1", "len(set(tasks) - {None}) == 1",
+     BODY + "SaidUnder.test_one_of_the_words_without_a_task_names_none"),
+    ("quoted release", chat.Chats, "record_review_term", 'within_quotes=term == "hold" and scope == "task"', 'within_quotes=scope == "task"',
+     BODY + "Hold.test_a_release_still_takes_no_quoted_words"),
+    ("quoted result hold", chat.Chats, "record_review_term", 'within_quotes=term == "hold" and scope == "task"', 'within_quotes=term == "hold"',
+     BODY + "Hold.test_one_result_still_takes_no_quoted_words"),
+    ("any other number", chat.Chats, "record_review_term",
+     'and not (scope == "task" and self._direct_reopen_bound(db, t, m) and self._same_line(db, t, m))', 'and not scope == "task"',
+     BODY + "Hold.test_said_on_their_own_other_numbers_still_refuse"),
+    ("reopen on a reply", chat.Chats, "_revision_source", """if _mentioned_task_ids(m["text"]) - {t["id"]} and not db.execute(""",
+     """if _mentioned_task_ids(m["text"]) - {t["id"]} and not db.execute("SELECT 1 FROM reply_edges WHERE message=?", (m["id"],)).fetchone() and not db.execute(""",
+     BODY + "Reopen.test_a_reply_alone_does_not"),
+    ("candidate dropped", review, "_also_named", "for i in named if", "for i in () if",
+     BODY + "Reopen.test_words_the_user_put_on_it_reopen_it"),
 ]
 
 

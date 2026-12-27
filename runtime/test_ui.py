@@ -4547,5 +4547,41 @@ class Attached(Page):
                     self.assertEqual([e for e in errors if "404" not in e and "500" not in e], [])
                     page.context.close()
 
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class LooseAnswers(Page):
+    def test_a_loose_answer_to_words_put_on_a_task_is_named_after_it(self):
+        self.take("표 정리"), self.take("목록 정리")
+        taken = next(x["id"] for x in self.c.show("H-1")["messages"] if x["from"] == "elm")
+        tasks = {t["title"]: ref for ref, t in self.c.show("H-1")["tasks"].items()}
+
+        def say(words, **more):
+            self.c.say("H-1", words, cards=[], **more)
+            return self.c.read("H-1")["waiting"][-1]["id"]
+
+        def answer(message, text):
+            self.c.reply("elm", "H-1", [message], text, "answered")
+            return self.c.show("H-1")["messages"][-1]["id"]
+
+        on_table = say("표는 언제 돼?", task=tasks["표 정리"])
+        by_reply = say("이건 어때?", reply_to=taken)  # answered to that task's taking, not put on it by the user
+        on_list = say("목록 먼저?", task=tasks["목록 정리"])
+        named = answer(on_table, "내일 알려드릴게요.")
+        plain = answer(by_reply, "곧 알려드릴게요.")
+        answer(on_list, "네.")
+        for width in (390, 1200):
+            with self.subTest(width=width):
+                page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500).new_page()
+                page.set_default_timeout(8000)
+                page.goto(self.url + "#chat/H-1")
+                label = page.locator(f'.message[data-message="{named}"] .about button')
+                label.wait_for()
+                self.assertEqual(label.inner_text(), "‘표 정리’ 작업")
+                self.assertEqual(page.locator(f'.message[data-message="{plain}"] .about').count(), 0)
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                label.tap() if width < 500 else label.click()
+                page.locator(f"#own-{tasks['표 정리']}").wait_for()  # the task of this conversation is opened beside the words
+                page.context.close()
+
+
 if __name__ == "__main__":
     unittest.main()

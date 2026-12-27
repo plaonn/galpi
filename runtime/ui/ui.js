@@ -2153,7 +2153,8 @@ function bubbles(data, target) {
     if (!line && m.from !== "user" && m.id > data.read0) { line = true; items.push(h("li", { class: "new-line" }, "새 메시지")); }
     const mine = m.from === "user", twin = messages.findLast((x) => x.task === m.task && x.how === "taken" && x.from === "user");
     const plain = mine && m.how !== "taken" && !m.asks_about, question = !mine && m.contact && data.questions.find((q) => q.id === m.contact);
-    const named = m.task && m.how !== "taken" && m.task !== subject && (many || !data.own.includes(m.task)) && tasks[m.task];
+    const under = m.task || m.said_under; // said_under: a loose answer to words the user put on that task. It names it here and nowhere else.
+    const named = under && m.how !== "taken" && under !== subject && (many || !data.own.includes(under)) && tasks[under];
     const became = fate(m, tasks, twin === m, here, shownResult), beside = after(m.id, messages[i + 1]?.id ?? Infinity);
     const carded = [...data.decisions, ...data.results].findLast((x) => x.after >= m.id && x.after < (messages[i + 1]?.id ?? Infinity));
     subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
