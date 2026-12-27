@@ -39,11 +39,11 @@ The folder holds `latency.jsonl` and up to three rotated files of at most 1 MB e
 
 - `wait_ms` is the time `GET /api/wait` was asked to hold the request. It is left out of `active_ms`, the slow threshold and the percentiles.
 - `recv_ms` is time waiting for the request body, so a slow upload shows here. `to_response_ms` runs until the response starts and `send_ms` from there to its end.
-- `auth_ms` is finding who the token belongs to and may contain database steps. `queue_ms` is waiting for a thread (screen calls). `encode_ms` is making the response.
+- `auth_ms` is finding who the token belongs to and may contain database steps. `queue_ms` is waiting for a thread (screen calls and MCP tools; for a tool this includes the tools ahead of it). `encode_ms` is making the response.
 - `db_open_ms`, `db_lock_ms` (waiting to write), `db_exec_ms`, `db_commit_ms` and `db_read_ms` are summed over a request's transactions in the record and sign-in stores. A read's lock wait is inside `db_read_ms`. `db_failed` names the step where SQLite raised.
 - `gate_ms` is waiting for a turn to read, where reading is limited. `db_reads` counts transactions that only read and `db_tx` those that may write. `sent_bytes` is what the answer held after packing, without its headers, and `not_modified` counts answers of 304.
 - `wal_bytes` is the largest write-ahead log a request met in the record store, looked at before its connection closed: the last connection to close empties the file. What is written outside a request is not looked at.
-- MCP tools run on the event loop, so one that waits for a lock holds up every other request. Those wait before they can be timed. Look for a `loop_lag` line or a `loop_lag_ms` on a slow line.
+- MCP tools run on a thread, one at a time in the order they came. A tool that waits for a lock or the disk holds up the tools behind it, which shows as their `queue_ms`, but not screens or other requests. Finding who a token belongs to and the `/records` pages still run on the event loop: what holds that up waits before it can be timed, so look for a `loop_lag` line or a `loop_lag_ms` on a slow line.
 - A failed MCP tool call answers 200, so `errors` counts it only if SQLite raised.
 
 Percentiles are the top of the histogram step they fall in. At most 120 `slow` and `loop_lag` lines are written per window; all requests are still counted. A request still running when the process is killed leaves nothing. To compare with host metrics sampled every 30 seconds, round `start` and `end` down to 30 seconds. Time spent in the proxy or on the network is not measured.

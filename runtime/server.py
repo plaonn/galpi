@@ -6,6 +6,7 @@ Run behind a TLS reverse proxy; it listens on loopback only by default.
 
 import argparse
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import sys
 from typing import Annotated, Literal
 from urllib.parse import parse_qs
 
+import anyio
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -159,6 +161,18 @@ def checked_arguments(model):
 
 def build(store, hooks, chats):
     class AssistantMCP(FastMCP):
+        # A tool may wait for a lock or the disk, so it runs on a thread and not on the event loop. Still one at a time, in the order
+        # they came: a tool that reads and then writes in two transactions relies on no other tool coming between.
+        line = anyio.CapacityLimiter(1)
+
+        def add_tool(self, fn, *args, **kwargs):
+            @functools.wraps(fn)  # the SDK reads the name, signature and description through it
+            async def off_the_loop(*given, **named):
+                work = latency.queued(functools.partial(fn, *given, **named))
+                return await anyio.to_thread.run_sync(work, limiter=self.line)  # one that is cancelled here never ran; one that started finishes
+
+            super().add_tool(off_the_loop, *args, **kwargs)
+
         async def call_tool(self, name, arguments):
             ran = True
             try:

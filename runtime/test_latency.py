@@ -118,15 +118,18 @@ class Running(unittest.TestCase):
         held.join(10)
         self.assertEqual(answer[0].status_code, 200)
 
-        # somebody else writing: a tool call and a screen's read, each kept from its answer
+        # somebody else writing: a tool call is kept from its answer, and it alone
         results = []
         with closing(sqlite3.connect(root / "data" / "handoff.sqlite3", isolation_level=None)) as other:
             other.execute("BEGIN IMMEDIATE")
             blocked = threading.Thread(target=lambda: results.extend(self.tools(url, ("inbox", {}))))
             blocked.start()
             time.sleep(2.5)
+            read = client.get("/api/version")  # a tool waiting for the records holds up nobody else
+            still_waiting = blocked.is_alive()
             other.execute("COMMIT")
         blocked.join(20)
+        self.assertEqual((read.status_code, still_waiting), (200, True))
         self.assertFalse(results[0].isError)
 
         # words of a caller everywhere a request takes them
@@ -156,7 +159,7 @@ class Running(unittest.TestCase):
         self.assertGreaterEqual(one["db_tx"], 2)
         self.assertRegex(one["start"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
         self.assertGreater(one["sent_bytes"], 0)
-        self.assertTrue([r for r in records if r["kind"] == "loop_lag" and r["lag_ms"] > 1000])  # a tool holds up everything else
+        self.assertIn("queue_ms", one)  # a tool stands in a line of its own, off the event loop
         self.assertGreater(max(r["wal_max_bytes"] for r in records if r["kind"] == "window"), 0)  # something was written, and seen before it was emptied
         waits = windows(records, "wait")
         self.assertEqual(sum(w["slow"] for w in waits), 0)
@@ -407,6 +410,41 @@ class Recording(unittest.TestCase):
         with latency.stage("db_lock"):
             latency.route("x")
             latency.waited(1)
+
+    def test_a_loop_that_answers_late_is_written_and_named_on_the_request(self):
+        folder, record = self.recorder(slow=0.2)
+
+        async def app(scope, receive, send):
+            if scope["type"] == "lifespan":
+                while (await receive())["type"] != "lifespan.shutdown":
+                    await send({"type": "lifespan.startup.complete"})
+                return await send({"type": "lifespan.shutdown.complete"})
+            await asyncio.sleep(0)  # the watch is waiting for its next look
+            time.sleep(latency.TICK + 0.3)  # work that never gives the loop back
+            await asyncio.sleep(0.05)  # the watch looks before this request is over
+            await answer(send)
+
+        wrapped = latency.timed(app, record)
+
+        async def go():
+            events, started = asyncio.Queue(), asyncio.Event()
+
+            async def send(message):
+                started.set()
+
+            events.put_nowait({"type": "lifespan.startup"})
+            lifespan = asyncio.create_task(wrapped({"type": "lifespan"}, events.get, send))
+            await started.wait()
+            await request(wrapped)
+            events.put_nowait({"type": "lifespan.shutdown"})
+            await lifespan
+
+        asyncio.run(go())
+        records = written(folder)
+        late = [r for r in records if r["kind"] == "loop_lag"]
+        self.assertTrue(late and late[0]["lag_ms"] >= 250, records)
+        self.assertEqual(late[0]["inflight"], 1)
+        self.assertGreaterEqual(next(r for r in records if r["kind"] == "slow")["loop_lag_ms"], 250)
 
 
 if __name__ == "__main__":
