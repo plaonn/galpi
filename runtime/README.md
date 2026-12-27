@@ -50,6 +50,12 @@ Percentiles are the top of the histogram step they fall in. At most 120 `slow` a
 
 `python scripts/latency_report.py FOLDER --from TIME --to TIME` sums up such a folder, and `--against` sets another stretch of time beside it. It only reads these files. Compare stretches with a similar number of requests, a day or more each, and set apart the ones in which the host itself was short of memory or disk. A figure from before a program recorded it is shown as missing.
 
+## Reading for the screens
+
+The first screen, a conversation and a task are read from a snapshot that never waits for a write and holds none up. A write that was answered before the request arrived is always in it; one that is still under way is not, and the screen asks again when it is told of it. What has to be settled first, such as a deadline that passed, is looked for in the same snapshot, and only then is a write made.
+
+One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list, but whoever has waited 2 seconds goes before all who came later. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
+
 ## Upgrading an existing installation
 
 The consent, appearance, journal and backup formats are unchanged. The record store gains one table, `said`, by which a message sent again is recognised. It is made at the first start; the program from before it reads and writes the records and leaves it alone. Deployment values that were built into earlier private builds are now settings, so supply them before the first start. A missing value refuses the affected sign-in route or command.
