@@ -71,6 +71,15 @@ A screen that is looked at keeps one `GET /api/wait?v=` request open. The server
 - What another process writes to the data directory is not announced. Screens still ask for everything every 30 seconds.
 - On SIGTERM waiting requests are answered at once. Uploads and writes under way are finished first and the server sets no time limit on them, so the service manager's stop timeout is what bounds a stop.
 
+## The record store's open connection
+
+From its first read the server keeps one connection to `handoff.sqlite3` open for reading, so `handoff.sqlite3-wal` and `handoff.sqlite3-shm` stay beside the file while it runs.
+
+- The file alone can be behind what was answered as saved. Copy a running server with `backup_files.py`, never by copying `handoff.sqlite3`.
+- Put another database file in its place only with the server stopped. A log left beside it would be read into the new file.
+- About once a minute, after the settling of overdue watches, the log is emptied without waiting for a read or write under way, so that deleted or shortened words do not stay in it. A minute without writes writes nothing. A restored copy that awaits confirmation is left alone.
+- A normal stop waits up to 5 seconds for the background loop, closes the connection and removes both files. After a kill they stay and the next start reads the log.
+
 ## Branch steps and task compatibility
 
 Every task in a branch has one current home in `step_homes`, keyed by task ID. A step may own several tasks. `tasks.chat` remains the conversation pointer for older clients, history, access checks and movement. Base conversations retain direct tasks, and work without a conversation remains unplaced. Moving a task changes its home in the same transaction. The existing handoff rules determine whether the entire branch follows or the task returns to a base conversation.
