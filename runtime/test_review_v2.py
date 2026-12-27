@@ -718,6 +718,9 @@ class Snapshot(CardCase):
         self.press(asked, migration.CARD_OPTIONS[1])
         with self.assertRaises(Refused):
             migration.apply_once(self.s, manifest, asked)
+        # On a permission card from before effects nothing but the choice itself says that the list was not to be cleaned up.
+        older = self.press(self.propose(manifest, effects=None), migration.CARD_OPTIONS[1])
+        self.not_applied(manifest, older, "고르지 않았")
         self.assertEqual(self.c.about(t)["review_terms"]["origin"], "legacy_snapshot")
 
     def held(self, *names):
