@@ -980,7 +980,7 @@ function consentDialog(t, offered) {
       h("label", {}, h("input", { type: "radio", name: "scope", value: s, required: true, "data-focus": i === 0 }), h("span", {}, h("b", {}, SCOPES[s][0]), h("small", {}, SCOPES[s][1])))))),
     h("ul", { class: "terms" }, [
       "내가 수락한 것으로 치지 않아요. 이 결과에 한 번만 쓰여요.",
-      "결론이 달라지면 이 동의는 쓸 수 없어요. 작업 전체의 검수 조건은 따로 바꿀 수 있어요.",
+      "결과 내용이 달라지거나 비서가 새 결과를 내면 이 동의는 쓸 수 없어요. 작업 전체의 검수 조건은 따로 바꿀 수 있어요.",
       "이 작업에 대해 말하거나, 작업의 대화에서 어느 일인지 표시 없이 말하면 동의가 풀려요. 다른 작업으로 표시한 말은 괜찮아요.",
       "확인하지 못했거나 실패한 결과, 정하거나 답할 것이 남은 작업은 이렇게 끝나지 않아요.",
     ].map((x) => h("li", {}, x))),
@@ -1779,7 +1779,6 @@ function settledLine(m) {
 function fate(m, tasks, isLast, here, shownResult) {
   if (m.from !== "user") {
     const extra = [
-      m.conclusion_changed && h("p", { class: "fate conclusion-diff" }, "이전 결과와 결론이 달라졌어요. ", m.task && link("비교 보기", taskHash(m.task))),
       m.findings?.length > 0 && h("p", { class: "fate" }, `조사 결과 ${m.findings.length}건 분리 기록됨 · `, m.task && link("내용 보기", taskHash(m.task))),
     ].filter(Boolean);
     if (m.attested) return [h("p", { class: "fate" }, attestedReport, " ", link("근거 보기", taskHash(m.task))), ...extra];
@@ -2677,9 +2676,6 @@ function taskScreen(t) {
     reviewTermsBox(t),
     consentBox(t),
     t.state !== "open" && card("", h("h3", {}, t.standing_id ? `지속 역할로 전환됨 (${t.standing_id})` : t.view === "cancelled" ? "그만둠" : "결과"), prose(t.summary, "said", "p"),
-      t.conclusion_changed && h("div", { class: "conclusion-diff" },
-        h("p", { class: "warn" }, "이전 결과와 결론이 달라졌어요."),
-        fold(`diff/${t.id}/${t.turn}`, "이전 결론과 비교", h("p", { class: "dim" }, "이전 결론"), prose(t.conclusion_changed.prior_summary, "said", "p"))),
       scopeNote(end?.contract || t.contract),
       t.result === "completed" && t.requester === "user" && !end?.contract?.attestation && h("p", { class: "dim" }, "비서가 확인하고 보고한 결과예요. 내가 수락한 것은 아니에요."),
       end?.contract?.attestation && h("div", { class: "evidence" }, h("p", { class: "dim" }, attestedReport),
