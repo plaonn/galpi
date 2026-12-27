@@ -21,6 +21,7 @@ import uvicorn
 from admin import Tokens, hash_password, write_private
 from chat import Chats
 from grants import Grants
+import recovery
 from server import make_app
 from store import Store
 from test_looks import PASSWORD, png
@@ -230,10 +231,13 @@ class Settings(unittest.TestCase):
 
     def tool(self, name, **arguments):
         """As the assistant alpha calls it: its own token, the same server."""
-        got = httpx.post(self.url + "/mcp", verify=False, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
-                         headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"}).json()["result"]
+        got = self.called(name, **arguments)
         self.assertFalse(got.get("isError"), got)
         return json.loads(got["content"][0]["text"])
+
+    def called(self, name, **arguments):
+        return httpx.post(self.url + "/mcp", verify=False, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+                          headers={"Authorization": f"Bearer {self.keys['alpha']}", "Accept": "application/json, text/event-stream"}).json()["result"]
 
     def propose(self, **parts):
         seen = {a["assistant"]: a["seen"] for a in self.tool("read_looks")["assistants"]}
@@ -313,6 +317,74 @@ class Settings(unittest.TestCase):
         self.assertEqual(context.request.get(self.url + "/api/looks").json()["proposals"], [])
         for who in ("alpha", "beta"):  # the next width starts from the default
             context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True})
+        self.assertEqual(self.broken, [])
+        context.close()
+
+    def test_after_a_restore_the_owner_says_who_stays_hidden(self):
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                self.restored(width)
+
+    def restored(self, width):
+        context, page = self.open(width)
+        press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
+        records = self.data / "handoff.sqlite3"
+        state = lambda: context.request.get(self.url + "/api/state").json()
+
+        def post(path, data):
+            self.assertEqual(context.request.post(self.url + path, headers={"Origin": self.url}, data=data).status, 200)
+
+        recovery.prepare_restore(records, real_recovery=True)  # what a recovery leaves in the records; the server reads them anew
+        page.goto(self.url + "/")
+        card = page.locator("#main section.look-check")
+        card.wait_for()
+        self.assertIn("숨길 비서를 확인", self.called("read_looks")["content"][0]["text"])
+        self.shot(page, f"{width}-restore-1-now")
+        press(card.locator("button", has_text="숨길 비서 확인하기"))
+        asked = page.locator("dialog[open] fieldset[data-who]")
+        asked.first.wait_for()
+        self.assertEqual(asked.locator("legend").all_inner_texts(), ["alpha", "beta"])
+        self.assertEqual(page.locator("dialog input:checked").count(), 0)  # nothing is chosen for the owner
+        self.fits(page)
+        self.assertEqual([h for h in page.locator("dialog .choices span").evaluate_all("(all) => all.map((e) => e.getBoundingClientRect().height)") if h < 43.5], [])
+        self.shot(page, f"{width}-restore-2-asked")
+        sent = []
+        page.on("request", lambda r: r.method == "POST" and r.url.endswith("/api/look_check") and sent.append(r.url))
+        go = page.locator("dialog button[type=submit]")
+
+        def pick(who, label):
+            press(page.locator(f"dialog fieldset[data-who={who}] label", has_text=label))
+
+        press(go)  # nothing chosen, then only one: nothing is sent
+        pick("alpha", "숨기기")
+        press(go)
+        page.wait_for_timeout(300)
+        self.assertEqual((sent, asked.count()), ([], 2))
+
+        pick("beta", "보이기")
+        post("/api/hide/beta", {"hidden": True})  # hidden from another tab while this one is open
+        press(go)
+        page.locator("dialog[open] [role=alert]", has_text="바뀌었거나 다시 복원됐어요").wait_for()  # said where the dialog does not cover it
+        page.locator("dialog[open] fieldset[data-who=beta]", has_text="복원된 기록: 숨김").wait_for()
+        self.assertEqual((page.locator("dialog input:checked").count(), state()["hidden"], state()["look_check"]), (0, ["beta"], "owner"))
+        self.shot(page, f"{width}-restore-3-changed")
+        pick("alpha", "숨기기")
+        pick("beta", "보이기")
+        press(go)
+        page.wait_for_selector("dialog", state="hidden")
+        self.assertEqual((state()["hidden"], state()["look_check"]), (["alpha"], "confirm"))
+        card.wait_for(state="detached")
+
+        if width == "narrow":
+            page.goto(self.url + "/#chats")
+        press(page.locator("#main .looks-open" if width == "narrow" else "#looks-open"))
+        page.locator("dialog[open] .warn", has_text="복원 확인이 끝나기 전").wait_for()
+        self.fits(page)
+        self.shot(page, f"{width}-restore-4-confirming")
+        press(page.locator("dialog button", has_text="닫기"))
+        recovery.confirm_restore(records)
+        self.assertEqual([a["assistant"] for a in self.tool("read_looks")["assistants"]], ["beta"])
+        post("/api/hide/alpha", {"hidden": False})  # the next width starts from nobody hidden
         self.assertEqual(self.broken, [])
         context.close()
 

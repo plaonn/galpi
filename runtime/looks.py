@@ -8,7 +8,9 @@ changes together as one proposal (server.py). Nothing of a proposal is shown as 
 then all of it is written or none: not if, since it was made, the registration, the look or the hiding of anyone in it changed, also when it
 was changed back. The registration a look belongs to says only what a name stands for now, so it can come again; for a proposal there are
 marks that do not (registration_marks, the triggers below, and those in chat.py and grants.py). Proposals are kept in this same file, so
-applying one is one transaction. Nothing here changes who did what in the records. Standard library only.
+applying one is one transaction. Records put back from a backup bring an older list of the hidden with them: until the owner has said anew
+who stays hidden (chat.py check_looks) nothing is read, proposed or applied, and what was proposed before stays closed. Nothing here
+changes who did what in the records. Standard library only.
 """
 
 import base64
@@ -98,15 +100,18 @@ def _file(path):
     return [s.st_dev, s.st_ino, s.st_mtime_ns, s.st_ctime_ns, s.st_size]
 
 
-def registration_marks(tokens, oauth=None):
+def registration_marks(tokens, oauth=None, restored=None):
     """() -> (name -> a mark of everything its registration has been through). Unlike look_registrations it never comes back to what it was:
-    it moves when the token file or oauth.json is written again, by anybody and for any name, and with every new consent for the name. A
+    it moves when the token file or oauth.json is written again, by anybody and for any name, with every new consent for the name, and with
+    every restore of the records (restored: () -> what tells that restore from every other, None for records never put back). A
     connection that only ends needs no mark, as nothing but a new consent brings one back. Read it before the registrations when something is
     kept to be compared with, and after them when comparing: then what changes in between counts as a change."""
     def marks():
         files = [_file(tokens.path), _file(tokens.path.parent / "oauth.json")]
         made = oauth.grants.consent_marks() if oauth else {}
-        return lambda who: hashlib.sha256(json.dumps(["galpi-look-mark", files, made.get(""), made.get(who)]).encode()).hexdigest()[:24]
+        back = restored() if restored else None
+        put_back = [back] if back else []  # records never restored keep the marks they had
+        return lambda who: hashlib.sha256(json.dumps(["galpi-look-mark", files, made.get(""), made.get(who), *put_back]).encode()).hexdigest()[:24]
     return marks
 
 
@@ -502,6 +507,33 @@ class Looks:
             db.execute("UPDATE proposals SET status='dismissed' WHERE id=?", (number,))
             self._tidy(db)
             db.execute("COMMIT")
+
+    # After records were put back (chat.py check_looks)
+
+    def asked(self, names, hidden, turned, restored):
+        """(basis, who is asked about): every registered name and every hidden one. basis changes when any of this does, also when it is
+        changed back, and with every restore: an answer counts only for what the owner was shown."""
+        try:
+            marks = self.marks()  # before the registrations
+            current = self.registrations(include_dual=True)
+        except UNREAD:
+            raise Refused(AGAIN_LATER)
+        listed = sorted(set(names) | set(hidden))
+        basis = json.dumps(["galpi-look-check", restored, [[who, current.get(who), marks(who), who in hidden, turned.get(who, 0)] for who in listed]])
+        return hashlib.sha256(basis.encode()).hexdigest(), [{"who": who, "connected": who in names, "hidden": who in hidden} for who in listed]
+
+    def end_waiting(self):
+        """Closes every proposal that waits, for good."""
+        if not self.path.exists():
+            return
+        try:
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE proposals SET status='stale' WHERE status='pending'")
+                self._tidy(db)
+                db.execute("COMMIT")
+        except (OSError, sqlite3.Error):
+            raise Refused("외형 파일을 쓸 수 없어 확인을 저장하지 않았어요. 잠시 뒤 다시 해 주세요.")
 
     def image(self, ident):
         """The PNG at that address, while it belongs to the registration its name has now or is part of a proposal that waits; else None."""
