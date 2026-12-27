@@ -265,7 +265,7 @@ def _decisions(db, ids):
                             same_title_later=later and f"D-{later}", permission_question=f"D-{d['id']}" in permission)
         if item['permission_question']:
             item['effect'] = effects.get(f"D-{d['id']}")
-        if actor == USER and d['choice'] not in json.loads(d['options']):
+        if d['choice'] not in json.loads(d['options']):
             notice = notices.get(data.get('messages_through'))
             item['_notice'] = dict(notice) if notice and notice['sender'] == USER and notice['task'] == d['task'] and notice['at'] == d['decided_at'] and notice['text'] == f"‘{d['title']}’은(는) 이렇게 정했어: {d['choice']}" else None
         out[d["id"]] = item, data.get("messages_through")

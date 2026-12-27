@@ -57,6 +57,17 @@ class HistoryIntegration(Permissions):
         item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
         self.assertEqual(item['value'], '직접 적은 합성 선택')
 
+    def test_legacy_decision_without_id_hides_unreceived_free_text(self):
+        t = self.work()
+        d = self.decision(t, effects=None, options=['가', '나'], title='옛 합성 선택', kind='choice')
+        self.c.decide(d, '옛 직접 입력')
+        with closing(self.s._connect()) as db:
+            db.execute('DROP TRIGGER events_no_update')
+            db.execute("UPDATE events SET data=json_remove(data,'$.decision','$.messages_through') WHERE ref=? AND action='결정'", (t,))
+            db.commit()
+        item = next(x for x in lookup(self.s, self.h, 'elm')['items'] if x['id'] == d)
+        self.assertEqual((item['value'], item['unread']), ('', True))
+
     def test_requester_only_succession_does_not_hide_talk(self):
         t = self.work()
         with closing(self.s._connect()) as db:
