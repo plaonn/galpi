@@ -448,6 +448,7 @@ class OnceScreen(test_ui.Page):
         self.box(page).fill("보낸 말 그 사이에 쓴 글")  # in another box than the one it was sent from
         go(branch)
         self.shown(page, "긴 대화 39").wait_for()
+        self.box(page).wait_for()  # the conversation itself, no longer what was read of it before
         page.locator("main .scroll").evaluate("(e) => { e.scrollTop = 0; }")
         route.continue_()
         self.until(0, lambda: page.evaluate("sending.size"))

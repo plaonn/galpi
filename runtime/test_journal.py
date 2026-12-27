@@ -28,6 +28,7 @@ class Level(unittest.TestCase):
 
     def opened(self):
         c = Chats(Store(self.root / "handoff.sqlite3", lambda: {"elm", "lark"}), lambda who: self.now_as.get(who))
+        self.addCleanup(c.s.close)
         c.tidy()
         return c
 
@@ -128,6 +129,7 @@ class Level(unittest.TestCase):
             db.backup(older)
         self.c.delete(secret)
         self.c.share(other, "lark", False)
+        self.c.s.close()  # the server is stopped while a copy is put back: a running one keeps a connection and its log beside the file
         for name in ("handoff.sqlite3-wal", "handoff.sqlite3-shm"):
             (self.root / name).unlink(missing_ok=True)
         shutil.copy(self.root / "older", self.root / "handoff.sqlite3")

@@ -832,6 +832,56 @@ class Live(unittest.TestCase):
         self.assertEqual(send("chats/" + side, title="내 이름").json()["title"], "내 이름")
         self.assertTrue(self.call("elm", ("change_chat", {"chat": side, "title": "또 바꿈"}))[0].isError)
 
+    def test_a_purpose_over_the_real_tool_and_the_screen_route(self):
+        client, origin = self.browser(), {"Origin": self.url}
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers=origin)
+        home = next(c["id"] for c in client.get("/api/state").json()["chats"] if c["base"] and c["who"] == "elm")
+        send("say/" + home, text="베란다 텃밭 이야기")
+        began = self.ok("elm", "read_chat", chat=home)["waiting"][-1]["id"]
+        side = send("chats", who="elm", text="상추부터", message=began).json()["id"]
+        read = lambda: self.ok("elm", "read_chat", chat=side)
+        change = lambda **args: self.call("elm", ("change_chat", {"chat": side} | args))[0]
+        self.assertNotIn("purpose", read())
+        schema = {t.name: t for t in self.call("elm")}["change_chat"].inputSchema
+        self.assertNotIn("purpose", schema.get("required", []))
+        first = self.ok("elm", "change_chat", chat=side, purpose={"text": "봄까지 상추 키우기", "message": began, "seen": 0})
+        had = read()["purpose"]
+        self.assertEqual(first["purpose"], had | {"changed": True})
+
+        # what an app fills in for what it was not told asks for nothing
+        for blank in ("", None, {}, {"text": "", "message": None, "seen": None}, {"text": "", "message": 0, "seen": 0}):
+            with self.subTest(blank=blank):
+                done = change(title="텃밭", purpose=blank)
+                self.assertFalse(done.isError, done.content)
+                self.assertNotIn("purpose", json.loads(done.content[0].text))
+                self.assertEqual(read()["purpose"], had)
+        for wrong in ({"text": "바꿈", "message": str(began), "seen": had["seen"]}, {"text": "바꿈", "message": True, "seen": had["seen"]},
+                      {"text": 5, "message": began, "seen": had["seen"]}, {"text": "바꿈", "message": began, "seen": had["seen"], "by": "user"},
+                      {"text": "바꿈"}, "봄까지"):
+            with self.subTest(wrong=wrong):
+                self.assertTrue(change(title="바뀌면 안 됨", purpose=wrong).isError)
+                self.assertEqual((read()["title"], read()["purpose"]), ("텃밭", had))
+
+        mine = send("purpose/" + side, text="내가 먹을 만큼만", seen=had["seen"])
+        self.assertEqual((mine.status_code, mine.json()), (200, {"changed": True}))
+        self.assertEqual(send("purpose/" + side, text="내가 먹을 만큼만", seen=had["seen"]).json(), {"changed": False})  # an answer lost, sent again
+        late = send("purpose/" + side, text="늦은 글", seen=had["seen"])
+        self.assertEqual(late.status_code, 409)
+        self.assertIn("쓴 글은 그대로", late.json()["message"])
+        self.assertEqual([send("purpose/" + side, **x).status_code for x in ({"text": "x", "seen": "1"}, {"text": 5, "seen": 0}, {"text": "x"}, {"seen": 0})], [400] * 4)
+        self.assertEqual(client.post("/api/purpose/" + side, json={"text": "x", "seen": 0}, headers={"Origin": "https://evil.example"}).status_code, 403)
+        outside = origin | {"Authorization": f"Bearer {TEST_TOKENS['elm']}"}
+        self.assertEqual(httpx.post(f"{self.url}/api/purpose/{side}", json={"text": "x", "seen": 0}, headers=outside).status_code, 401)
+
+        # a screen from before this knows nothing of it: its saves leave it alone
+        self.assertEqual(send("chats/" + side, title="내 텃밭").status_code, 200)
+        self.assertEqual(send("chats/" + side, title="내 텃밭", purpose="").status_code, 200)
+        shown = client.get("/api/chats/" + side).json()["purpose"]
+        self.assertEqual((shown["text"], shown["by"]), ("내가 먹을 만큼만", "user"))
+        self.assertEqual([(p["text"], p["by"], p["source"]) for p in shown["past"]], [("봄까지 상추 키우기", "elm", {"chat": home, "message": began})])
+        self.assertNotIn("내가 먹을 만큼만", client.get("/api/state").text)
+        self.assertEqual(read()["purpose"]["text"], "내가 먹을 만큼만")
+
     def test_writes_need_the_session_and_this_page(self):
         client, good = self.browser(), {"Origin": self.url}
         body = {"who": "elm", "text": "시험"}

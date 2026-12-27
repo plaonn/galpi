@@ -15,9 +15,9 @@ from server import StepChange, build
 from store import Refused, Store
 
 NOW = 1_800_000_000
-READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "read_steps", "list_attachments", "read_attachment"}
-DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
-ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "succeed", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
+READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "read_steps", "list_attachments", "read_attachment", "succeed"}
+DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing"}
+ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing"}
 AGAIN = {"new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
 
 
@@ -121,7 +121,11 @@ class Hints(unittest.TestCase):
             before = w.file()
             for name in READ:
                 for args in w.examples()[name]:
-                    w.call(name, **args)
+                    if name == "succeed":
+                        with self.assertRaisesRegex(Refused, "비서 메뉴"):
+                            w.call(name, **args)
+                    else:
+                        w.call(name, **args)
                     self.assertEqual(w.file(), before, (name, args, later))
         w.store.settle()
         self.assertNotEqual(w.file(), before)  # there was something to settle, and reading left it alone

@@ -79,6 +79,16 @@ A screen that is looked at keeps one `GET /api/wait?v=` request open. The server
 - What another process writes to the data directory is not announced. Screens still ask for everything every 30 seconds.
 - On SIGTERM waiting requests are answered at once. Uploads and writes under way are finished first and the server sets no time limit on them, so the service manager's stop timeout is what bounds a stop.
 
+## The record store's open connection
+
+From its first read the server keeps one connection to `handoff.sqlite3` open for reading, so `handoff.sqlite3-wal` and `handoff.sqlite3-shm` stay beside the file while it runs.
+
+- The file alone can be behind what was answered as saved. Copy a running server with `backup_files.py`, never by copying `handoff.sqlite3`.
+- Put another database file in its place only with the server stopped. A log left beside it would be read into the new file.
+- Usually about once a minute, after the settling of overdue watches, the server tries to empty the log without waiting for a read or write under way, so that deleted or shortened words do not stay in it. A busy loop can delay the next try to nearly two minutes; slow deliveries or a busy database can delay it longer. A minute without writes writes nothing. A restored copy that awaits confirmation is left alone.
+- A normal stop waits up to 5 seconds for the background loop, closes the connection and removes both files. After a kill they stay and the next start reads the log.
+- If background work does not finish within 5 seconds, the server stops without waiting for it; records already answered as saved remain, and any remaining log is read at the next start.
+
 ## Branch steps and task compatibility
 
 Every task in a branch has one current home in `step_homes`, keyed by task ID. A step may own several tasks. `tasks.chat` remains the conversation pointer for older clients, history, access checks and movement. Base conversations retain direct tasks, and work without a conversation remains unplaced. Moving a task changes its home in the same transaction. The existing handoff rules determine whether the entire branch follows or the task returns to a base conversation.
@@ -90,6 +100,28 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 - A screen left open across the upgrade does not know `dropped` and would stop updating. The web answer for a conversation shows such a step as `stopped` unless the request sends `X-Step-Homes: 1`, as the current screen does. The record and the assistant tools keep `dropped`.
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
+
+## Where a branch hangs
+
+`read_chat` without `before` tells the branch's assistant `above`: the branches it hangs under now, nearest first. It is followed on each reading and never stored, so it changes with a move and back again. It stops at the base conversation and at another assistant's conversation, and marks archived ones. All that is added to the reading stays within 8,000 characters as written out in JSON; the farthest are left out and counted in `above_omitted`. A branch right below the base conversation, the screens and readings with `before` are as before.
+
+A branch can also carry an optional purpose (지향점): one line of at most 200 characters on what it is for, beside its title. It is a note to read. No review term, permission, report consent, archiving, step, signal or task record is decided by it, it is never inherited from the branch above, and it is in no list, search or inbox. It is kept only as `지향점` records in the append-only `events` table (ref `H-n`), the newest being the current one and its number the version, so no schema changes and an earlier version keeps the records and shows nothing of them.
+
+- The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
+- The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
+- A record counts only while the branch still belongs to the assistant it was written for.
+
+## Assistant succession
+
+Transferring an assistant's open tasks, memos and watch requests to another registered assistant is a logged-in user screen action only, reached from the assistant menu (`⋯`) when that assistant has at least one movable item (including disconnected assistants). Before confirming, the screen shows both assistants, the movable items, any watches still run by the retiring assistant (not transferred), an active-connection warning when the assistant is still registered, and that conversations and registrations stay untouched. Execution validates a server-computed snapshot `basis` and request `once` token inside one SQLite transaction, records append-only `승계` events with `actor="user"` and `source="web_ui"`, and adds no tables or columns.
+
+A succession cannot make a current or former worker the requester of a task that requires a check or awaits a decision. The server reads the task history across reassignments and successive transfers. A refusal stops the whole transfer. The confirmation dialog shows the reason and affected IDs so the user can pick another assistant. On ordinary tasks the requester may still take over the work, as with `reassign`. The user's own reviews stay with the user.
+
+An active watch requires separate review if requested up front, if a lookup failure remains unresolved, or if there is an uncovered interval. The preview and transfer check this against the active run, including any open repair that will become its report. A healthy watch without a review requirement may still pass to its runner. Ending without a single successful lookup also requires review. A repair that becomes the end report keeps its ID and history and starts a new worker turn, so an old repair decision cannot accept the report.
+
+If a later failure makes review mandatory, `done` leaves the task open whenever the requester ran the watch or worked on the task. No replacement is chosen automatically. The user can transfer the requester's responsibilities from the assistant menu to an eligible registered assistant. When the same assistant holds both roles on such a task, the preview explicitly says that only review moves for that item. The event records `requester_only`, the worker stays assigned, and the worker can submit for the new requester's review. The rest of the previewed items move together as usual. With no eligible assistant, the task stays open.
+
+The MCP `succeed` tool keeps its name and arguments for older clients, is annotated read-only/idempotent, makes no state change, and refuses with instructions to use the web assistant menu. Existing `승계` events from earlier versions remain readable unchanged. Earlier server binaries (such as `375c1b8`) can open a database containing new `승계` events without schema or rendering errors, but rolling back to an earlier binary re-exposes the old MCP `succeed` write path.
 
 ## Verification
 
