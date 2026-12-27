@@ -2265,25 +2265,17 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             if not contract and not (released and terms["scope"] == "result"):
                 raise Refused("보고에 구조화된 완료 계약이 필요합니다. 초기 계약이 없으면 late=true를 사용하세요. 도구를 새로 고치거나 기본 검수를 사용하세요.")
         ct.require(evidence, "완료 근거를 적어 주세요.")
-        prev = self._last_submitted_result(db, t)
-        prev_findings = list(((prev.get("contract") or {}).get("findings") or [])) if prev else []
-        cur_findings = list((contract.findings or [])) if contract and contract.findings is not None else []
-        changed = bool(prev and (prev["summary"] != summary or prev_findings != cur_findings))
         db.execute("UPDATE messages SET handled_at=?,how='answered' WHERE id=? AND handled_at IS NULL", (now, notice))  # the report is the answer to it
         message = self._post(db, now, self._home(db, t), me, summary, t["id"])
         if contract:  # a reply link never crosses conversations; words said elsewhere are bound by the plan's `origin`
             home = self._home(db, t)
             self._replies(db, home, message, [m for m in self._asked(db, t["id"]) if m["chat"] == home["id"]])
         self.s._log(db, now, me, ref, "끝냄", turn, outcome="completed", summary=summary, evidence=evidence, report_message=message,
-                    authorization=grant and grant["id"], review_term=release_event, contract=contract and contract.model_dump(),
-                    conclusion_changed=True if changed else None,
-                    prior_summary=prev["summary"] if changed else None,
-                    prior_result_event=prev["event"] if changed else None)
+                    authorization=grant and grant["id"], review_term=release_event, contract=contract and contract.model_dump())
         db.execute("UPDATE tasks SET summary=? WHERE id=?", (summary, t["id"]))
         self.s._close(db, now, t, "completed")
         steps = self._steps_label(db, t["chat"])
         return ({"message": message, "task": self.s._brief(self.s._task(db, t["id"]), now)}
-                | ({"conclusion_changed": {"prior_summary": prev["summary"], "prior_result_event": prev["event"]}} if changed else {})
                 | ({"steps": steps} if steps else {}))
 
     # review terms (hold / release / aside) and standing roles
@@ -2397,7 +2389,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                         if superseded:
                             applicable, lapse_why = False, "결과가 변경되거나 보완되어 이전 결과 한정 해제는 적용되지 않아요."
                         elif summary is not None and summary != data.get("result_summary"):
-                            applicable, lapse_why = False, "결론이 달라져 특정 결과 한정 해제는 새 결과로 이어지지 않아요."
+                            applicable, lapse_why = False, "결과 요약이 달라져 특정 결과 한정 해제는 새 결과로 이어지지 않아요."
                         elif evidence is not None and list(evidence) != prior_ev:
                             applicable, lapse_why = False, "기존 근거가 달라져 특정 결과 한정 해제는 새 결과로 이어지지 않아요."
                         elif summary is not None and (cur_f or []) != prior_f:
@@ -3465,8 +3457,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 rt.pop("entries", None)
             end_row = self._spoken(db, t, "끝냄") if t["state"] == "closed" else None
             end_data = json.loads(end_row["data"]) if end_row else {}
-            extra_closed = (({"conclusion_changed": {"prior_summary": end_data["prior_summary"], "prior_result_event": end_data.get("prior_result_event")}} if end_data.get("conclusion_changed") else {})
-                            | ({"standing_id": end_data["standing"]} if end_data.get("standing") else {}))
+            extra_closed = {"standing_id": end_data["standing"]} if end_data.get("standing") else {}
             home = db.execute("SELECT h.step FROM step_homes h JOIN chats c ON c.id=? WHERE h.task=? AND (? IS NULL OR c.who=?)",
                               (t["chat"], t["id"], reader, reader)).fetchone()
             return ({"home_step": home["step"]} if home else {}) | ({"unresolved": left} if left else {}) | ({"review_terms": rt} if rt else {}) | ({"late_evidence_event": late_ev} if late_ev else {}) | extra_closed | ({"work_contract": info} if info else {}) | ({"report_only": mode["action"]} if mode and t["state"] == "open" else {}) | consent | ({"registered_by": noted["actor"]} if noted else {}) | ({"adopted": True} if adopted else {}) | {"asked": [self._message(m) | {"chat": f"H-{m['chat']}"} for m in asked], "decisions": self._decisions(db, t["id"])} | (
@@ -3540,8 +3531,6 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             closed_ev = self._spoken(db, t, "끝냄")
             if closed_ev:
                 cd = json.loads(closed_ev["data"])
-                if cd.get("conclusion_changed"):
-                    out["conclusion_changed"] = {"prior_summary": cd["prior_summary"], "prior_result_event": cd.get("prior_result_event")}
                 if cd.get("standing"):
                     out["standing_id"] = cd["standing"]
                 if cd.get("contract"):
@@ -3738,8 +3727,6 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             "WHERE m.chat=? AND e.action='끝냄' AND json_extract(e.data,'$.report_message')=m.id", (c["id"],)):
             rd = json.loads(row["data"])
             meta = {}
-            if rd.get("conclusion_changed"):
-                meta["conclusion_changed"] = {"prior_summary": rd.get("prior_summary", "")}
             if (rd.get("contract") or {}).get("findings"):
                 meta["findings"] = rd["contract"]["findings"]
             if meta:

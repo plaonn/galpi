@@ -473,7 +473,6 @@ body:has(.went) .chats { padding-bottom: 72px; }
 .standing-box > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .standing-item { list-style: none; margin-left: -18px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: grid; gap: 4px; }
 .standing-item.ended { opacity: .68; }
-.conclusion-diff { padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; margin: 6px 0; }
 @media (max-height: 520px) { #under, .steps, .standing-box, .return { display: none; } } /* a keyboard is up: room for what is being written */
 
 /* owner-only runtime version info dialog (low-clutter secondary disclosure) */

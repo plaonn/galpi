@@ -14,7 +14,7 @@ Reproduction matrix (D01-D22):
   D15: Chronological user source precedence (m1 hold -> m2 release -> m3 hold -> button release -> m4 hold)
   D16: Unscoped side remark (aside) prevents false-positive regex hold with alarm, never releases active hold
   D17: Reopen/resume lifecycle: cycle-1 result-scoped hold ends; task-scoped hold persists
-  D18: Conclusion/scope change: result-scoped release never transfers to changed conclusion; unheld/task-released marks conclusion_changed
+  D18: Conclusion/scope change: result-scoped release never transfers to changed conclusion; earlier results stay in history
   D19: Expired old review card + current explicit user hold + unresolved permissions/decisions/children/new-evidence
   D20: _observation skips legitimate review-term events while protecting original evidence_event and _words_after binding
   D21: H7 multi-candidate reopen blocked without direct user task binding; direct binding opens only target
@@ -53,6 +53,17 @@ H4_SEVEN = (
 def span(text, quote):
     start = text.index(quote)
     return quote, start, start + len(quote)
+
+
+def as_marked_before(store, prior_summary):
+    """Results are kept as an earlier version wrote them when it took other words for another conclusion. The records only take additions."""
+    log = store._log
+
+    def write(db, now, actor, ref, action, turn=None, **data):
+        if action == "끝냄":
+            data |= {"conclusion_changed": True, "prior_summary": prior_summary}
+        return log(db, now, actor, ref, action, turn, **data)
+    return patch.object(store, "_log", write)
 
 
 class ReviewCases(CardCase):
@@ -290,7 +301,7 @@ class ReviewCases(CardCase):
                     self.classify(t)
                     out = self.c.done("elm", t, 3, "completed", "2차 결과", ["근거 2"], report_only=True, contract=ct.result(m1, outside="none"))
                     self.assertEqual(out["task"]["result"], "completed")
-                    self.assertEqual(out["conclusion_changed"]["prior_summary"], "1차 결과")
+                    self.assertEqual([e["summary"] for e in self.s.get(t)["history"] if e["action"] == "끝냄" and e["actor"] == "elm"], ["1차 결과", "2차 결과"])
 
     def test_d18_result_release_never_transfers_to_changed_conclusion(self):
         # Held task with result-scoped release on R1: same conclusion succeeds; changed conclusion refused!
@@ -310,9 +321,8 @@ class ReviewCases(CardCase):
             self.c.done("elm", t, 3, "completed", "결론 A", ["근거 1", "근거 2"], report_only=True, contract=ct.result(m1, outside="none"))
         out = self.c.done("elm", t, 3, "completed", "결론 A", ["근거 1"], report_only=True, contract=ct.result(m1, outside="none"))
         self.assertEqual(out["task"]["result"], "completed")
-        self.assertNotIn("conclusion_changed", out)
 
-        # Unheld task with changed conclusion after reopen: reportable AND marks conclusion_changed!
+        # Unheld task with changed conclusion after reopen: reportable, and both results stay in the history.
         h2, m3, t2 = self.typed_take("가격 비교", outside="none")
         self.classify(t2)
         self.c.done("elm", t2, 1, "completed", "후보 A가 최저가", ["표 1"], report_only=True, contract=ct.result(m3, outside="none"))
@@ -320,8 +330,8 @@ class ReviewCases(CardCase):
         self.s.ack("elm", t2, 2, self.at(200))
         self.classify(t2)
         out2 = self.c.done("elm", t2, 2, "completed", "세금 포함 시 후보 B가 최저가", ["표 2"], report_only=True, contract=ct.result(m3, outside="none"))
-        self.assertEqual(out2["conclusion_changed"]["prior_summary"], "후보 A가 최저가")
-        self.assertEqual(self.c.task(t2)["conclusion_changed"]["prior_summary"], "후보 A가 최저가")
+        self.assertEqual(out2["task"]["result"], "completed")
+        self.assertEqual([e["summary"] for e in self.s.get(t2)["history"] if e["action"] == "끝냄"], ["후보 A가 최저가", "세금 포함 시 후보 B가 최저가"])
 
     def test_d19_expired_card_stays_expired_while_user_hold_and_permissions_persist(self):
         h, m1, t = self.typed_take("보고서", review="required", outside="none")
@@ -897,7 +907,7 @@ class CurrentAuthority(CardCase):
 class ReviewTermsScreen(test_ui.Page):
     """Playwright Chrome & WebKit UI verification (390px mobile + 1200px desktop)."""
 
-    def test_review_terms_findings_conclusion_diff_and_standing_in_chrome_and_webkit(self):
+    def test_review_terms_findings_history_and_standing_in_chrome_and_webkit(self):
         errors = []
         engines = list(test_ui.AskedAgain.engines(self))
         self.assertEqual([name for name, _ in engines], ["chrome", "webkit"])
@@ -960,17 +970,28 @@ class ReviewTermsScreen(test_ui.Page):
                     self.assertEqual(self.c.task(t)["review_terms"]["state"], "released")
 
                     check_state("검수 없이 보고 가능", ["검수 필요로 잠그기"])
-                    # Findings + conclusion changed display after reopen
+                    # Findings and earlier result display after reopen
                     self.c.done("elm", t, 3, "completed", "1차 결론", ["근거 1"], report_only=True,
                                 contract=ct.result(m1, outside="none", findings=["과거 실패 1건"]))
                     self.c.act(t, 3, "reopen", "다시 확인해 줘")
                     self.s.ack("elm", t, 4, due)
                     self.classify(t)
-                    self.c.done("elm", t, 4, "completed", "2차 새 결론", ["근거 2"], report_only=True,
-                                contract=ct.result(m1, outside="none", findings=["과거 실패 1건 재확인"]))
+                    with as_marked_before(self.s, "1차 결론"):  # such a record is shown like any other
+                        self.c.done("elm", t, 4, "completed", "2차 새 결론", ["근거 2"], report_only=True,
+                                    contract=ct.result(m1, outside="none", findings=["과거 실패 1건 재확인"]))
+                    unwarned = lambda: [self.assertNotIn(words, page.locator("body").text_content()) for words in ("결론이 달라졌어요", "이전 결론", "비교 보기")]
+                    page.goto(self.url + f"#chat/{h}")
                     page.reload()
-                    page.locator(".conclusion-diff").get_by_text("이전 결과와 결론이 달라졌어요").wait_for()
+                    page.get_by_text("2차 새 결론").first.wait_for()
+                    page.get_by_text("1차 결론").first.wait_for()
+                    unwarned()
+                    page.goto(self.url + f"#task/{t}")
+                    page.reload()
                     page.locator(".findings").get_by_text("과거 실패 1건 재확인").first.wait_for()
+                    unwarned()
+                    steps = "".join(page.locator("ol.history").all_text_contents())
+                    for said in ("1차 결론", "2차 새 결론"):
+                        self.assertIn(said, steps)
                     test_ui.AskedAgain.fits(self, page)
 
                     # Two archived side remarks must never render two more hold buttons.
@@ -1060,6 +1081,143 @@ class ReviewTermsScreen(test_ui.Page):
                         self.assertEqual(errors, [])
                     finally:
                         page.context.close()
+
+
+class ResultLifetime(CardCase):
+    """A new result is told apart by the result it is, never by reading its words: what was asked or agreed about an earlier one stays with
+    that one, what the user said of the whole task stays, and no result is said to conclude otherwise than the one before."""
+
+    typed_take, record_term = ReviewCases.typed_take, ReviewCases.record_term
+
+    def submit(self, t, turn, summary="항목은 둘입니다.", evidence=("표",), **more):
+        return self.c.done("elm", t, turn, "completed", summary, list(evidence), **more)
+
+    def take_back(self, t, turn):
+        self.c.withdraw_request("elm", t, "한 번 더 확인", turn, "확인", self.at(200))
+
+    def held(self):
+        """A result under a hold on the task, taken back: what may be asked about."""
+        t = self.work("표 정리", hold=True)
+        self.submit(t, 1)
+        self.take_back(t, 2)
+        return t
+
+    def offer(self, t):
+        return self.c.task(t).get("report_consent")
+
+    def agree(self, t, turn, offer, **more):
+        return self.c.act(t, turn, "consent_report", scope="same", basis=offer["basis"], seen=offer["seen"], **more)
+
+    def summaries(self, t):
+        return [e["summary"] for e in self.s.get(t)["history"] if e["action"] == "끝냄"]
+
+    def unwarned(self, *views):
+        for view in views:
+            text = json.dumps({k: v for k, v in view.items() if k != "history"}, ensure_ascii=False)  # the history keeps what was written
+            self.assertNotIn("conclusion_changed", text)
+            self.assertNotIn("prior_summary", text)
+
+    def test_a_request_about_an_earlier_result_and_its_card_end_with_that_result(self):
+        t = self.held()
+        self.c.ask_report("elm", t, 3, "이 결과를 검수 없이 알려도 될까요?")
+        old, card = self.offer(t), self.cards()["consent"]
+        self.submit(t, 3, "다시 세니 셋입니다.", ("다시 센 표",))
+        self.assertIsNone(self.offer(t))
+        self.assertEqual(set(self.cards()), {"review"})
+        before = self.rows()
+        for turn in (3, 4):
+            self.refused("바뀌어", self.agree, t, turn, old, card=card)
+            self.refused("바뀌어", self.c.act, t, turn, "decline_report", basis=old["basis"], card=card)
+        self.assertEqual(before, self.rows())
+
+        first = self.cards()["review"]
+        self.take_back(t, 4)
+        new = self.offer(t)
+        self.assertEqual((new["asked"], new["granted"], new["lapsed"]), (None, None, None))  # nothing is asked for the user by itself
+        self.assertNotEqual(new["basis"], old["basis"])
+        self.assertNotIn("consent", self.cards())
+        self.refused("바뀌어", self.agree, t, 5, old, card=card)
+        self.assertTrue(self.c.ask_report("elm", t, 5, "새 결과는 검수 없이 알려도 될까요?")["requested"])
+        self.assertNotEqual(self.cards()["consent"], card)
+        self.refused("끝났습니다", self.agree, t, 5, self.offer(t), card=card)  # the old card on the new result
+        self.submit(t, 5, "다시 세니 셋입니다.", ("다시 센 표",))  # the same words again are still another result
+        self.assertNotEqual(self.cards()["review"], first)
+        self.refused(".", self.c.act, t, 6, "accept", card=first)
+        self.assertEqual(self.s.get(t)["state"], "open")
+
+    def test_what_was_agreed_about_an_earlier_result_does_not_tell_a_new_one(self):
+        t = self.held()
+        self.agree(t, 3, self.offer(t))
+        self.answer(*[m["id"] for m in self.c.read(self.h, me="elm")["waiting"]])
+        self.submit(t, 3, "항목은 둘입니다.", ("표",))
+        self.take_back(t, 4)
+        self.assertIsNone(self.offer(t)["granted"])
+        for summary, evidence in (("항목은 둘입니다.", ("표",)), ("다시 세니 셋입니다.", ("다시 센 표",))):
+            self.refused("허용", self.submit, t, 5, summary, evidence, report_only=True)
+        self.assertEqual(self.s.get(t)["state"], "open")
+
+    def test_a_result_release_stays_with_its_result_and_a_task_hold_stays_with_the_task(self):
+        h, m, t = self.typed_take("자료 분석", review="required", outside="none")
+        done = dict(contract=ct.result(m, outside="none"))
+        self.submit(t, 1, **done)
+        first = self.s._look(lambda db, now: db.execute("SELECT MAX(id) FROM events WHERE ref=? AND action='끝냄'", (t,)).fetchone()[0])
+        self.take_back(t, 2)
+        words = "이 결과만 검수 없이 보고해 줘"
+        said, _ = self.words(words, chat=h, task=t)
+        self.answer(said, chat=h)
+        self.record_term(t, said, words, words, "release", scope="result", result_event=first)
+        self.submit(t, 3, **done)
+        self.take_back(t, 4)
+        self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
+        self.refused("허용 없이는", self.submit, t, 5, report_only=True, **done)
+
+        h2, m2, held = self.typed_take("다른 분석", outside="none")
+        words = "이 작업은 계속 내가 검수할게"
+        said, _ = self.words(words, chat=h2, task=held)
+        self.answer(said, chat=h2)
+        self.record_term(held, said, words, words, "hold")
+        done = dict(contract=ct.result(m2, outside="none"))
+        self.submit(held, 1, **done)
+        self.c.act(held, 2, "accept", card=self.cards(h2)["review"])
+        self.c.act(held, 2, "reopen", "항목을 더 채워 줘")
+        self.s.ack("elm", held, 3, self.at(200))
+        self.classify(held)
+        self.assertEqual(self.c.task(held)["review_terms"]["state"], "held")
+        self.refused(".", self.submit, held, 3, "셋입니다.", ("새 표",), report_only=True, **done)
+
+    def test_the_same_result_sent_again_is_one_result(self):
+        t = self.work("표 정리", hold=True)
+        self.submit(t, 1)
+        before = self.rows()
+        self.assertTrue(self.submit(t, 1)["already_done"])
+        self.assertEqual(before, self.rows())
+
+        h, m, told = self.typed_take("가격 비교", outside="none")
+        self.classify(told)
+        send = lambda: self.submit(told, 1, report_only=True, contract=ct.result(m, outside="none"))
+        first = send()
+        before = self.rows()
+        again = send()
+        self.assertEqual((again["already_done"], again["message"]), (True, first["message"]))
+        self.assertEqual((before, self.summaries(told)), (self.rows(), ["항목은 둘입니다."]))
+
+    def test_earlier_results_stay_in_the_history_and_none_is_said_to_conclude_otherwise(self):
+        h, m, t = self.typed_take("가격 비교", outside="none")
+        self.classify(t)
+        self.submit(t, 1, "후보 A가 최저가", report_only=True, contract=ct.result(m, outside="none", findings=["표 1장"]))
+        self.c.act(t, 1, "reopen", "세금을 넣어 다시 봐 줘")
+        self.s.ack("elm", t, 2, self.at(200))
+        self.classify(t)
+        second = dict(report_only=True, contract=ct.result(m, outside="none", findings=["표 2장"]))
+        with as_marked_before(self.s, "후보 A가 최저가"):
+            out = self.submit(t, 2, "세금을 넣으면 후보 B가 최저가", ("새 표",), **second)
+        # A record an earlier version marked is kept as written and no longer read as a warning.
+        self.assertEqual(self.s.get(t)["history"][-1]["prior_summary"], "후보 A가 최저가")
+        self.unwarned(out, self.c.task(t), self.c.show(h))
+        self.assertEqual(self.summaries(t), ["후보 A가 최저가", "세금을 넣으면 후보 B가 최저가"])
+        told = [x for x in self.c.show(h)["messages"] if x["from"] == "elm"]
+        self.assertIn("후보 A가 최저가", [x["text"] for x in told])
+        self.assertEqual(told[-1]["findings"], ["표 2장"])
 
 
 class AuditCase1To16(CardCase):
@@ -1587,7 +1745,6 @@ class AuditCase1To16(CardCase):
         out = self.c.done("elm", t, 3, "completed", "새로운 결론 B", ["근거 1", "새 근거 2"], report_only=True,
                           contract=ct.result(m1, outside="none"))
         self.assertEqual(out["task"]["result"], "completed")
-        self.assertEqual(out["conclusion_changed"]["prior_summary"], "결론 A")
 
         # Case B: User gave result consent (same), THEN clicks direct UI task-level release button -> new conclusion B reportable!
         h2, m3, t2 = self.setup_held(title="동의 후 버튼 해제")
