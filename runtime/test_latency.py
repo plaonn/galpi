@@ -28,6 +28,7 @@ from test_server import PASSWORD, TEST_TOKENS, register
 
 HERE = Path(__file__).resolve().parent
 SECRET = "canary7f3a"  # put wherever a caller can put words; it may not come out anywhere in the record
+STILL = 1_000_000_200.0  # a moment on a five-minute boundary; a clock kept here never passes into another window
 
 
 def written(folder):
@@ -161,9 +162,12 @@ class Running(unittest.TestCase):
         self.assertGreater(one["sent_bytes"], 0)
         self.assertIn("queue_ms", one)  # a tool stands in a line of its own, off the event loop
         self.assertGreater(max(r["wal_max_bytes"] for r in records if r["kind"] == "window"), 0)  # something was written, and seen before it was emptied
-        waits = windows(records, "wait")
+        waits = windows(records, "wait")  # one window, or two when a five-minute boundary fell between the two waits
+        self.assertEqual(sum(w["count"] for w in waits), 2)
         self.assertEqual(sum(w["slow"] for w in waits), 0)
-        self.assertGreater(max(w["wait_max_ms"] for w in waits), 1200)
+        held = [w["wait_max_ms"] for w in waits if "wait_max_ms" in w]  # 0 is left out: the wait answered at once says nothing
+        self.assertEqual(len(held), 1)
+        self.assertGreater(held[0], 1200)
         self.assertLess(max(w["max_ms"] for w in waits), 1000)
         for route in ("mcp_tool_create_task", "mcp_tool_unknown", "mcp_initialize", "login", "other", "api_other", "api_GET_chats", "file", "mcp"):
             self.assertTrue(windows(records, route), route)
@@ -283,7 +287,7 @@ class Recording(unittest.TestCase):
         self.assertEqual([r["kind"] for r in written(folder)], ["window"])
 
     def test_a_flood_stays_within_its_files_and_lines(self):
-        folder, record = self.recorder(slow=0, size=3000)
+        folder, record = self.recorder(slow=0, size=3000, clock=lambda: STILL)  # the limits are those of one window
 
         def flood(n):
             for _ in range(n):
@@ -303,7 +307,7 @@ class Recording(unittest.TestCase):
         self.assertEqual(record.inflight, 0)
 
     def test_windows_fall_on_utc_boundaries_and_percentiles_on_steps(self):
-        now = [1_000_000_200.0]  # a multiple of 300
+        now = [STILL]
         folder, record = self.recorder(clock=lambda: now[0])
         for ms in [8] * 90 + [400] * 9 + [2400]:
             record.started()
@@ -315,8 +319,22 @@ class Recording(unittest.TestCase):
         self.assertEqual((first["start"][-10:], first["end"][-10:]), ("50:00.000Z", "55:00.000Z"))
         self.assertEqual(first["routes"]["app"], {"count": 100, "slow": 1, "errors": 0, "p50_ms": 10, "p95_ms": 500, "max_ms": 2400.0})
 
+    def test_a_window_without_a_held_wait_leaves_the_figure_out(self):
+        now = [STILL]
+        folder, record = self.recorder(clock=lambda: now[0])
+        for held in (0.0, 1.3):  # the first answered at once; the second was held, in the window after
+            trace = latency.Trace("wait")
+            trace.wait = held
+            record.started()
+            record.finished(trace, 0, now[0], held + 0.001, "GET", 200, "ok", 1, held + 0.001, False)
+            now[0] += 300
+        record.close()
+        first, second = windows(written(folder), "wait")
+        self.assertEqual((first["count"], first["slow"], "wait_max_ms" in first), (1, 0, False))
+        self.assertEqual((second["count"], second["slow"], second["wait_max_ms"]), (1, 0, 1300.0))
+
     def test_reads_turns_and_bytes_are_counted_by_window(self):
-        folder, record = self.recorder(slow=0.2)
+        folder, record = self.recorder(slow=0.2, clock=lambda: STILL)  # both requests in one window
         file = folder.parent / "records.sqlite3"
         keep = sqlite3.connect(file, isolation_level=None)
         self.addCleanup(keep.close)
