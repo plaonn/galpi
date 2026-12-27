@@ -70,11 +70,10 @@ ENDED = """(SELECT f.at FROM events f
             AND (EXISTS (SELECT 1 FROM tasks z WHERE 'T-'||z.id=f.ref AND z.state='closed' AND z.turn=f.turn)
               OR EXISTS (SELECT 1 FROM events r WHERE r.ref=f.ref AND r.action='다시 엶' AND r.turn=f.turn))
             ORDER BY f.id LIMIT 1)"""
-CONTACT_END = ENDED.format("task_ref(c.ref)", "c.at", "'C-'||c.id", "1")
+CONTACT_END = ENDED.format("c.ref", "c.at", "'C-'||c.id", "1")
 
 
 def ended_after(db, task, at, card, before_turn=None):
-    task = task_ref(task)
     return db.execute("SELECT " + ENDED.format("?1", "?2", "?3", "(?4 IS NULL OR f.turn<?4)"), (task, at, card, before_turn)).fetchone()[0] is not None
 
 
@@ -126,7 +125,8 @@ def number(ref, prefix):
 
 
 def task_ref(ref):
-    """The record a question is about. Older code stored it as it was typed, and T-02 is T-2: it is read so, and the row stays as it is."""
+    """The record a question is about. Older code stored it as it was typed, and T-02 is T-2. Read so only where that holds a permission back:
+    what is unsettled, what may still be granted, and what it is asked anew in the place of. Everything else takes the row as it is."""
     kind, _, digits = (ref or "").partition("-")
     return f"{kind}-{int(digits)}" if kind in ("T", "W", "M") and digits.isdecimal() else ref
 
@@ -160,7 +160,7 @@ class Store:
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
-        db.create_function("task_ref", 1, task_ref, deterministic=True)  # for looking questions up by their work
+        db.create_function("task_ref", 1, task_ref, deterministic=True)  # for finding an unsettled permission by its work
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")  # what is deleted or shortened is overwritten, not left in free space
         return db
@@ -830,7 +830,7 @@ class Store:
     def _contact(self, db, c):
         by, gone = self._answerer(db, c), c["status"] == "open" and c["gone_at"]
         return {"id": f"C-{c['id']}", "kind": c["kind"], "about": c["about"], "text": c["text"], "by": c["actor"],
-                "at": stamp(c["at"]), "status": ("expired" if self._ended_card(db, f"C-{c['id']}") else "withdrawn") if gone else c["status"], "answer": c["answer"], "ref": task_ref(c["ref"])} | ({"answered_by": by} if by else {}) | (
+                "at": stamp(c["at"]), "status": ("expired" if self._ended_card(db, f"C-{c['id']}") else "withdrawn") if gone else c["status"], "answer": c["answer"], "ref": c["ref"]} | ({"answered_by": by} if by else {}) | (
             {"effect": self._effect(db, c)} | ({"permission": True} if self._permission(db, f"C-{c['id']}") else {}) if c["kind"] == "question" else {}) | (
             {"why": c["gone_why"], "withdrawn_at": stamp(c["gone_at"])} if gone else {})
 
@@ -904,7 +904,7 @@ class Store:
             db.execute("UPDATE contacts SET status=?,answer=?,answered_at=? WHERE id=?", (status, answer or None, now, c["id"]))
             self._log(db, now, me, f"C-{c['id']}", "전달 실패" if not_delivered else "답", text=answer, corrects=c["answer"] if answered else None)
             if c["ref"] and not not_delivered:
-                self._log(db, now, me, task_ref(c["ref"]), "사용자의 답", contact=f"C-{c['id']}", text=answer, corrects=c["answer"] if answered else None)
+                self._log(db, now, me, c["ref"], "사용자의 답", contact=f"C-{c['id']}", text=answer, corrects=c["answer"] if answered else None)
             return self._contact(db, db.execute("SELECT * FROM contacts WHERE id=?", (c["id"],)).fetchone())
 
         return self._run(work)

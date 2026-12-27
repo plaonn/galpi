@@ -155,7 +155,7 @@ def _is_quoted_span(text, start, end):
     return sq_before % 2 == 1 and sq_after > 0
 
 DECISION_END = ENDED.format("t.ref", "d.at", "'D-'||d.id", "1")
-QUESTION_END = ENDED.format("task_ref(q.ref)", "q.at", "'C-'||q.id", "1")
+QUESTION_END = ENDED.format("q.ref", "q.at", "'C-'||q.id", "1")
 
 SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing and is no news
 # What can still be going on in a conversation when it is to be put away. The user is asked about it and may put it away all the
@@ -694,7 +694,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _quiet(self, db, t):
         """Such a task that goes on by itself: its assistant is there and has taken it, and nothing of it waits for the user. A late one is late wherever its branch is."""
         return (self._tracks(db, t) and t["acked_at"] is not None and t["worker"] in self.s.members() and not any(d["status"] in WAITS for d in self._decisions(db, t["id"]))
-                and all(self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND status='open'", (f"T-{t['id']}",)).fetchall()))
+                and all(self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE ref=? AND status='open'", (f"T-{t['id']}",)).fetchall()))
 
     def _below(self, db, chat):
         """The branches still open below one. Those below a branch that was put away count too."""
@@ -1867,7 +1867,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _waits_on(self, db, t):
         """Something still to be chosen or answered, or work below still open."""
         return (any(d["status"] in WAITS for d in self._decisions(db, t["id"]))
-                or any(not self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND status='open'", (f"T-{t['id']}",)))
+                or any(not self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE ref=? AND status='open'", (f"T-{t['id']}",)))
                 or bool(db.execute("SELECT 1 FROM tasks WHERE parent=? AND state='open'", (t["id"],)).fetchone()))
 
     def _pending(self, db, t, but=0):
@@ -1914,9 +1914,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                                " AND (m.id>? AND (m.task=? OR o.task=? OR (m.chat IN (?,?) AND o.task IS NULL)) OR m.chat=? AND o.task IS NULL AND m.id>?)",
                                (USER, seen, t["id"], t["id"], t["chat"], placed and placed["chat"], placed and placed["source"], asked_until or seen)).fetchone())
 
-    def _consentable(self, db, t):
+    def _consentable(self, db, t, held=True):
         """The result taken back from review that the user may now agree to be told of, with the basis of such an agreement: a mark of all it would
-        be about. None where there is nothing to agree to, also while something is to be chosen or answered."""
+        be about. None where there is nothing to agree to, also while something is to be chosen or answered.
+        held=False: what an agreement already given is compared by and taken back with. Something unsettled does not hide it; the report itself is what is held."""
         if not self._follow_up(db, t) or not t["acked_at"] or t["run"] or self._tracks(db, t) or t["worker"] not in self.s.members():
             return None
         result, later = self._since_review(db, t)
@@ -1931,7 +1932,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 return None
         elif not summary or not evidence:
             return None
-        if self._waits_on(db, t) or self._unresolved(db, t) or self._unresolved_below(db, t) or self._not_pressed(db, t):
+        if self._waits_on(db, t) or held and (self._unresolved(db, t) or self._unresolved_below(db, t) or self._not_pressed(db, t)):
             return None
         facts = [t["id"], t["turn"], t["worker"], t["goal"], t["done_when"], result["event"], summary, evidence,
                  [[d["id"], d["status"]] for d in self._decisions(db, t["id"])],  # what was chosen or asked since is another situation
@@ -1966,7 +1967,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         if terms["event"] != e["id"] and terms.get("_pos", (0, 0, 0)) > (data.get("seen", 0), 1, e["id"]):
             return None, "그 뒤에 검수 조건이 바뀌었어요."
         old = e["action"] == "보고 허용"
-        if not old and data["basis"] != (self._consentable(db, t) or {}).get("basis"):
+        if not old and data["basis"] != (self._consentable(db, t, held=False) or {}).get("basis"):
             return None, "그 뒤에 결과나 작업 상황이 바뀌었어요."
         scope = ("any" if data.get("follow") else "same") if old else data["scope"]
         return {"id": e["id"], "at": stamp(e["at"]), "scope": scope, "old": old, "message": data.get("message", 0)}, None
@@ -2089,7 +2090,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             grant, _ = self._consent(db, t)
             if t["turn"] != turn or not grant or grant["id"] != consent:
                 raise Refused("그 사이 상황이 바뀌었어요. 다시 확인해 주세요.")
-            basis = (self._consentable(db, t) or {}).get("basis")
+            basis = (self._consentable(db, t, held=False) or {}).get("basis")
             message = self._tell_of(db, now, t, UNCONSENTED)
             self.s._log(db, now, USER, f"T-{t['id']}", "보고 동의 취소", turn, consent=consent, basis=basis, message=message)
             return {}
@@ -3012,7 +3013,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             name = f"T-{t['id']}"
             if any(d["status"] in WAITS for d in self._decisions(db, t["id"])):
                 raise Refused("아직 정하지 않은 결정이 있는 작업은 옮길 수 없습니다. 정하거나 거둔 뒤 옮겨 주세요.")
-            if any(not self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND status='open'", (name,)).fetchall()):
+            if any(not self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE ref=? AND status='open'", (name,)).fetchall()):
                 raise Refused("아직 답하지 않은 질문이 있는 작업은 옮길 수 없습니다. 답한 뒤 옮겨 주세요.")
             by = "" if me == USER else "비서가 "
             gone = self._post(db, now, c, SYSTEM, f"{by}‘{t['title']}’ 작업을 다른 대화로 옮겼어요.", t["id"])
@@ -3301,7 +3302,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             db.execute("UPDATE contacts SET gone_at=COALESCE(gone_at,?),gone_why=? WHERE id=?", (now, why, q["id"]))
             self.s._log(db, now, me, ref, TOOK, reason=why)
             if q["ref"]:
-                self.s._log(db, now, me, task_ref(q["ref"]), "기록", contact=ref, text=f"사용자에게 물은 것을 거둠: {q['about']} ({why})")
+                self.s._log(db, now, me, q["ref"], "기록", contact=ref, text=f"사용자에게 물은 것을 거둠: {q['about']} ({why})")
             if no_action:
                 self._not_done(db, now, me, ref, why)
             return {"withdrawn": True, "question": view()} | still()
@@ -3471,7 +3472,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             out |= {"tracking": None if t["run"] is not None else self._tracks(db, t), "quiet": self._quiet(db, t)}
         if t["state"] == "open":  # questions about it, still to be answered where it belongs
             out |= {"goes_along": self._goes(db, t), "to_answer": db.execute(
-                "SELECT COUNT(*) FROM contacts q JOIN messages m ON m.contact=q.id AND m.sender<>? WHERE task_ref(q.ref)=? AND q.status='open' AND q.gone_at IS NULL AND m.chat=?"
+                "SELECT COUNT(*) FROM contacts q JOIN messages m ON m.contact=q.id AND m.sender<>? WHERE q.ref=? AND q.status='open' AND q.gone_at IS NULL AND m.chat=?"
                 f" AND {QUESTION_END} IS NULL AND NOT EXISTS(SELECT 1 FROM messages WHERE about='C-'||q.id AND handled_at IS NULL)", (USER, ref, t["chat"])).fetchone()[0]}
         first = next(iter(self._asked(db, t["id"])), None)
         return out | {"chat": f"H-{t['chat']}" if t["chat"] else None, "chat_move": self._shift(db, t["id"]), "origin": {"chat": f"H-{first['chat']}", "message": first["id"]} if first else None}
@@ -3885,6 +3886,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 raise Refused("이미 끝난 일의 질문이라 답하지 않아도 됩니다.")
             if permission and (effect not in EFFECTS or text):
                 raise Refused(USE_BUTTONS.format("질문", "답"))
+            if permission and effect == "grant" and ended_after(db, task_ref(q["ref"]), q["at"], f"C-{q['id']}"):
+                raise Refused("이미 끝난 일의 질문이라 허용은 받지 않습니다. 하지 않아도 되면 ‘허용하지 않음’을 눌러 주세요.")
             if not permission and effect is not None:
                 raise Refused("권한을 묻는 질문이 아니라 허용 여부는 받지 않습니다.")
             words = ANSWERS[effect] if permission else clean("답", text, limit=4000)
@@ -3905,7 +3908,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             button = {"effect": effect, "message": sent} if permission else {}
             self.s._log(db, now, USER, f"C-{q['id']}", "답", text=words, corrects=q["answer"], **button)
             if q["ref"]:
-                self.s._log(db, now, USER, task_ref(q["ref"]), "사용자의 답", contact=f"C-{q['id']}", text=words, corrects=q["answer"], **button)
+                self.s._log(db, now, USER, q["ref"], "사용자의 답", contact=f"C-{q['id']}", text=words, corrects=q["answer"], **button)
             if not permission:  # what a button wrote is no word of the user for review
                 rv.route(db, sent, c["id"], asked["task"] if asked else None, named=_mentioned_task_ids(words))
             return {"chat": f"H-{c['id']}"}

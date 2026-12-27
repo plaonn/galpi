@@ -172,6 +172,11 @@ class Cards:
                        (number(ref, "D"), USER, ref)).fetchone()
         return json.loads(e["data"]).get("effect") if e else None
 
+    def _questions(self, db, name):
+        """The questions of a work. One whose number older code stored as typed counts only if it asked for a permission."""
+        return [q for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' ORDER BY id", (name,)).fetchall()
+                if q["ref"] == name or self._kind(db, f"C-{q['id']}") == "permission"]
+
     def _unresolved(self, db, t, hard=False):
         """What was asked for this work and never got an answer of the user, though no card waits any more. Of what was asked before the work last ended only a
         permission is left, or what nobody said was none: accepting the result and opening the work again answers no permission.
@@ -190,7 +195,7 @@ class Cards:
                     out.append((f"D-{d['id']}", d["title"], False, before, effect))
             elif d["gone_at"] or before or left_open(f"D-{d['id']}"):
                 out.append((f"D-{d['id']}", d["title"], bool(d["gone_at"]), before, None))
-        for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' ORDER BY id", (name,)).fetchall():
+        for q in self._questions(db, name):
             before = ended_after(db, name, q["at"], f"C-{q['id']}", t["turn"])
             answered = q["status"] == "answered" and self.s._answerer(db, q) == USER
             effect = self.s._effect(db, q) if answered else None
@@ -220,8 +225,8 @@ class Cards:
         waiting = []
         for x in [t, *self._descendants(db, t)]:
             waiting += [d["id"] for d in self._decisions(db, x["id"]) if d["status"] in WAITS and d["permission"]]
-            waiting += [f"C-{q['id']}" for q in db.execute("SELECT * FROM contacts WHERE task_ref(ref)=? AND kind='question' AND status='open' ORDER BY id", (f"T-{x['id']}",))
-                        if not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
+            waiting += [f"C-{q['id']}" for q in self._questions(db, f"T-{x['id']}")
+                        if q["status"] == "open" and not self._over(db, q) and self._kind(db, f"C-{q['id']}") == "permission"]
         return waiting
 
     def _settled_first(self, db, t, hard=False, permissions=False):

@@ -425,7 +425,8 @@ class OlderRecords(Permissions):
 
 
 class NumbersAsTyped(Permissions):
-    """Older code stored the number of the work the way the assistant typed it. T-02 is T-2 wherever it is looked up."""
+    """Older code stored the number of the work the way the assistant typed it. Where a permission is held back, T-02 is T-2.
+    Everything else about such a row stays as it was: what it was compared by, sent once by, and read with."""
 
     def typed(self, q):
         with closing(self.s._connect()) as db:
@@ -447,7 +448,7 @@ class NumbersAsTyped(Permissions):
         self.c.answer(q, effect="deny")
         self.settle_words()
         self.assertEqual(self.c.task(t)["unresolved"], [{"id": q, "title": "공개 여부", "kind": "permission", "status": "denied"}])
-        self.assertEqual((self.s.get(q)["ref"], self.data(t, "사용자의 답")[-1]["contact"]), (t, q))
+        self.assertEqual(self.s.get(q)["ref"], t.replace("T-", "T-0"))  # the row stays as it was stored
         with self.assertRaisesRegex(Refused, f"{HELD}.*{q}"):
             self.done(t)
         self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
@@ -478,17 +479,48 @@ class NumbersAsTyped(Permissions):
         with self.assertRaisesRegex(Refused, "이미 끝난 일"):
             self.c.answer(q, effect="grant")
         self.assertEqual(self.data(q, "답"), [])
+        self.c.answer(q, effect="deny")  # it is still shown, so it can still be said no to
+        self.assertEqual(self.s.get(q)["effect"], "deny")
 
-
-    def test_a_task_opened_again_has_no_question_left_to_answer(self):
-        for asks in ("permission", "answer"):
+    def test_a_task_opened_again_has_no_question_that_cannot_be_answered(self):
+        for asks, how in (("permission", {"effect": "deny"}), ("answer", {"text": "네"})):
             with self.subTest(asks):
                 t = self.work(f"다시 열기 {asks}")
                 q = self.typed(self.c.contact("elm", "question", f"게시 {asks}", "게시할까요?", t, asks=asks)["contact"])
-                self.assertEqual(self.c.task(t)["to_answer"], 1)  # while it waits it is counted
+                self.assertEqual(self.c.task(t)["to_answer"], 0)  # not counted by a row stored as typed, as before
                 self.c.act(t, 1, "finish")
                 self.c.act(t, 1, "reopen", "다시 봐 줘")
+                self.c.answer(q, **how)
                 self.assertEqual(self.c.task(t)["to_answer"], 0)
+
+    def test_the_same_asking_is_not_sent_again(self):
+        t = self.own("중복 연락")
+        q = self.typed(self.question(t, "지우기"))
+        self.c.done("elm", t, 1, "not_completed", "못 함")
+        again = self.c.contact("elm", "question", "지우기", "공개해도 될까요?", t.replace("T-", "T-0"), asks="permission")
+        self.assertEqual((again["proceed"], again["existing"][0]["id"]), (False, q))
+
+    def test_words_older_records_left_open_are_not_given_to_another_result(self):
+        first = self.work("먼저 일")
+        self.typed(self.question(first, "먼저 물음"))
+        self.c.act(first, 1, "stop")
+        second = self.work("다음 일", hold=True)
+        self.c.done("elm", second, 1, "completed", "결과", ["근거"])
+        self.now += 60
+        self.c.say(self.h, "숫자를 다시 봐 줘")
+        m = self.c.read(self.h, me="elm")["waiting"][-1]["id"]
+        self.assertFalse(self.c.task(second).get("review_messages"))
+        with self.assertRaisesRegex(Refused, "어느 검수에 대한 말인지"):
+            self.c.reply("elm", self.h, [m], "다시 볼게요", "answered", task=second, review_action="revise", review_turn=2,
+                         next_action="다시 확인", next_check=self.at(100))
+        self.assertEqual(self.s.get(second)["holder"], USER)
+
+    def test_a_question_that_is_no_permission_is_left_as_it_was(self):
+        t = self.work()
+        self.typed(self.c.contact("elm", "question", "시각", "언제?", t, asks="answer")["contact"])
+        self.words()  # the user talks on, which ends the card without an answer
+        self.settle_words()
+        self.passes(t)
 
     def test_an_offer_the_user_refused_stays_refused(self):
         """What a consent is compared by is worked out as before: a row older code left out of it stays out."""
@@ -722,6 +754,34 @@ class Screens(Permissions):
         with self.assertRaises(Refused):
             self.c.act(t, 3, "consent_report", scope="same", basis=basis, seen=self.c.show(self.h)["messages"][-1]["id"])
         self.assertFalse(self.data(t, "보고 동의"))
+
+    def test_an_agreed_report_stays_to_be_seen_and_taken_back_while_something_below_is_unsettled(self):
+        for name, cancel in (("취소", True), ("그대로", False)):
+            with self.subTest(name):
+                t = self.withdrawn_result(f"동의 {name}")
+                below = self.s.create_task("elm", f"하위 {name}", "목적", "끝", "elm", parent=t, next_check=self.at(100))["task"]["id"]
+                self.c.done("elm", below, 1, "not_completed", "못 함")
+                if self.s.get(below)["state"] == "open":
+                    self.c.done("elm", below, 2, "cancelled", "그만")
+                self.settle_words()
+                self.c.ask_report("elm", t, 3, "검수 없이 알려도 될까요?")
+                self.c.act(t, 3, "consent_report", scope="same", basis=self.offered(t)["basis"], seen=self.c.show(self.h)["messages"][-1]["id"])
+                self.settle_words()
+                given = self.offered(t)["granted"]["id"]
+                q = self.question(below, f"하위에 뒤늦게 {name}")
+                self.settle_words()
+                self.assertEqual(self.offered(t)["granted"]["id"], given)  # it is still there to be taken back
+                with self.assertRaisesRegex(Refused, f"{q}"):
+                    self.c.done("elm", t, 3, "completed", "결과", ["근거"], report_only=True, contract=self.late(t) if not self.c.task(t).get("contract") else None)
+                if cancel:
+                    self.c.act(t, 3, "cancel_report", consent=given)
+                    self.c.withdraw_request("elm", q, "실행하지 않음", no_action=True)
+                    self.settle_words()
+                    self.assertIsNone((self.offered(t) or {}).get("granted"))
+                    with self.assertRaisesRegex(Refused, "취소"):
+                        self.c.done("elm", t, 3, "completed", "결과", ["근거"], report_only=True)
+                    with self.assertRaises(Refused):  # and it is not asked for again
+                        self.c.ask_report("elm", t, 3, "다시 여쭤요")
 
     def test_the_sentence_of_a_button_is_not_made_into_work(self):
         t = self.work()
