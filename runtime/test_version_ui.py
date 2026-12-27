@@ -126,6 +126,7 @@ class VersionScreen(test_looks_ui.Settings):
     test_a_replaced_registration_loses_it_on_the_open_page = None
     test_a_token_and_a_sign_in_together_say_why_the_look_is_the_default = None
     test_the_owner_sees_what_is_proposed_and_applies_it_once = None
+    test_after_a_restore_the_owner_says_who_stays_hidden = None
 
     def open_version_dialog(self, page, width):
         if width == "narrow":

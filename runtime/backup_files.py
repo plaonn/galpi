@@ -30,7 +30,8 @@ verify-journal. Releasing quarantined files without a trusted current journal is
 informed user permission and is not automated.
 
 Every restored database starts quarantined (confirmed=0): hooks webhooks, new-work counters, and background watch settlement are held until
-explicit `confirm`. Tokens, web-password, oauth.json, oauth.sqlite3, brands.json, looks.sqlite3, and the journal key are never backed up.
+explicit `confirm`. Assistants are also not told how others look until the owner has said on the screen, after that restore,
+who stays hidden (README, "After records are restored"). Tokens, web-password, oauth.json, oauth.sqlite3, brands.json, looks.sqlite3, and the journal key are never backed up.
 """
 
 import argparse

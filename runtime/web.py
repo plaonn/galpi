@@ -48,7 +48,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 }
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
-LOOK_WRITES = ("looks", "apply_looks", "dismiss_looks")  # the paths that are about looks.py
+LOOK_WRITES = ("looks", "apply_looks", "dismiss_looks", "look_check")  # the paths that are about looks.py
 READS = {"chats": 0, "tasks": 1, "look_back": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
@@ -815,6 +815,7 @@ class Web:
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
                 "looks": self.looks.shown() if self.looks else {},
                 "look_proposals": sum(p["ready"] for p in self.looks.waiting(*hiding(), registered)) if self.looks else 0,
+                "look_check": c.looks_held() if self.looks and c else None,
                 "succession_counts": self.store.succession_counts() if self.store else {}},
             ("GET", "succession", 2): lambda: self.store.succession_preview(what[1]),
             ("POST", "succession", 1): lambda: self._succeed(data),
@@ -822,7 +823,9 @@ class Web:
             ("GET", "version", 1): lambda: self.version.current_payload(),
             ("POST", "looks", 1): lambda: (self.looks.reset(text("who")) if data.get("reset") is True else
                                            self.looks.save(text("who"), text("registration"), data)) or {},
-            ("POST", "apply_looks", 2): lambda: c.holding_hiding(lambda away, turned: self.looks.apply(self._numbered(what[1]), away, turned, registered)) or {},
+            ("POST", "apply_looks", 2): lambda: c.holding_sharing(lambda away, turned: self.looks.apply(self._numbered(what[1]), away, turned, registered)) or {},
+            ("GET", "look_check", 1): lambda: c.look_check(self.looks),
+            ("POST", "look_check", 1): lambda: c.check_looks(self.looks, text("basis"), data.get("hidden")),
             ("POST", "dismiss_looks", 2): lambda: self.looks.dismiss(self._numbered(what[1])) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
             ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
