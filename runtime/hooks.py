@@ -36,7 +36,7 @@ TICK = 60
 STOP_WAIT = 5  # seconds given to the loop to finish what it is at when the server stops
 WRAP = 1000  # the number starts over here; only a difference from the last one means anything
 UNREACHABLE = (OSError, http.client.HTTPException, UnicodeError)
-HANDED = "('요청','끝냄','다시 맡김','승계')"
+HANDED = recovery.HANDED
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subs(
