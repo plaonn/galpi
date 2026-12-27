@@ -85,8 +85,9 @@ From its first read the server keeps one connection to `handoff.sqlite3` open fo
 
 - The file alone can be behind what was answered as saved. Copy a running server with `backup_files.py`, never by copying `handoff.sqlite3`.
 - Put another database file in its place only with the server stopped. A log left beside it would be read into the new file.
-- About once a minute, after the settling of overdue watches, the log is emptied without waiting for a read or write under way, so that deleted or shortened words do not stay in it. A minute without writes writes nothing. A restored copy that awaits confirmation is left alone.
+- Usually about once a minute, after the settling of overdue watches, the server tries to empty the log without waiting for a read or write under way, so that deleted or shortened words do not stay in it. A busy loop can delay the next try to nearly two minutes; slow deliveries or a busy database can delay it longer. A minute without writes writes nothing. A restored copy that awaits confirmation is left alone.
 - A normal stop waits up to 5 seconds for the background loop, closes the connection and removes both files. After a kill they stay and the next start reads the log.
+- If background work does not finish within 5 seconds, the server stops without waiting for it; records already answered as saved remain, and any remaining log is read at the next start.
 
 ## Branch steps and task compatibility
 

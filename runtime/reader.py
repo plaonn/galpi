@@ -14,7 +14,7 @@ import time
 import weakref
 
 CACHE_KIB = 8000  # pages this one holds from a look to the next, until something is written. The others live for one call and keep SQLite's own few
-EMPTY_EVERY = 55  # seconds between two tries to empty the log: a little under the minute of hooks.py, whose own turn is then never just short of it
+EMPTY_EVERY = 55  # minimum seconds between tries; an early wake can delay the next try until the following loop turn
 
 
 class Lent(sqlite3.Connection):
@@ -129,7 +129,7 @@ class Reader:
 
     def empty_log(self):
         """No close empties the log while a connection is kept, and it holds pages as they were before words were deleted or shortened. So it is
-        emptied here without waiting for anybody: busy now, it is tried again a minute later. An empty one is left alone, so a quiet
+        emptied here without waiting for anybody: busy now, it is tried again on a later loop turn. An empty one is left alone, so a quiet
         minute writes nothing."""
         if self.emptied is not None and self.tick() - self.emptied < EMPTY_EVERY:
             return

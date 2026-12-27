@@ -476,6 +476,35 @@ class Closed(Case):
 
 
 class Stopping(Case):
+    def test_stop_times_out_then_store_closes_with_records_intact(self):
+        self.memo("하나")
+        self.used()
+        h = Hooks(self.s, "https://galpi.example")
+        inside, release, stopped = threading.Event(), threading.Event(), threading.Event()
+
+        def deliver():
+            inside.set()
+            release.wait(STUCK)
+
+        h.deliver = deliver
+        h.start()
+        try:
+            h.bell.set()
+            self.assertTrue(inside.wait(STUCK))
+            with mock.patch("hooks.STOP_WAIT", 0.05):
+                stopper = threading.Thread(target=lambda: (h.stop(), stopped.set()), daemon=True)
+                stopper.start()
+                self.assertTrue(stopped.wait(1), "stop did not respect its timeout")
+                self.assertTrue(h.thread.is_alive())
+                self.s.close()
+                with closing(sqlite3.connect(self.path)) as db:
+                    self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertEqual(db.execute("SELECT title FROM memos").fetchall(), [("하나",)])
+        finally:
+            release.set()
+            h.thread.join(STUCK)
+            self.assertFalse(h.thread.is_alive())
+
     def test_stopping_waits_for_the_loop_to_let_go_and_no_turn_follows(self):
         h = Hooks(self.s, "https://galpi.example")
         inside, go, turns = threading.Event(), threading.Event(), []
