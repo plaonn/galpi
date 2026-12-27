@@ -179,6 +179,7 @@ class Store:
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
                 kept = db.total_changes
+                latency.wal(self.path)
                 return result
             except BaseException:
                 if db.in_transaction:
@@ -198,7 +199,9 @@ class Store:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")  # one view of the file for the whole answer
             with latency.stage("db_read"):
-                return work(db, int(self.clock()))
+                result = work(db, int(self.clock()))
+            latency.wal(self.path)
+            return result
 
     def settle(self):
         self._run(lambda db, now: None)
