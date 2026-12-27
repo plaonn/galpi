@@ -63,6 +63,7 @@ class SuccessionStore(unittest.TestCase):
         self.now = NOW
         self.names = {"lark", "elm", "spruce"}
         self.s = Store(Path(self.folder.name) / "handoff.sqlite3", lambda: set(self.names), lambda: self.now)
+        self.addCleanup(self.s.close)
         self.c = Chats(self.s, lambda who: f"reg-{who}")
         self.h = Hooks(self.s, "https://galpi.example")
 
@@ -271,6 +272,7 @@ class SuccessionKeepsDoerAndCheckerApart(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.names = {"lark", "elm", "spruce"}
         self.s = Store(Path(self.folder.name) / "handoff.sqlite3", lambda: set(self.names), lambda: NOW)
+        self.addCleanup(self.s.close)
         self.c = Chats(self.s, lambda who: f"reg-{who}")
         self.c.state()
 
@@ -387,6 +389,7 @@ class WatchReview(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.now = NOW
         self.s = Store(Path(folder.name) / "synthetic.db", lambda: {"elm", "lark", "spruce", "ash"}, lambda: self.now)
+        self.addCleanup(self.s.close)
         self.c = Chats(self.s)
         self.c.state()
         self.w = self.s.start_watch("lark", "합성 추적", "예시", "변경", 60, _at(10), requester="elm")["watch"]["id"]
@@ -558,6 +561,7 @@ class SuccessionBoundariesAndCompat(unittest.TestCase):
         self.now = NOW
         self.names = {"lark", "elm"}
         self.s = Store(Path(self.folder.name) / "handoff.sqlite3", lambda: set(self.names), lambda: self.now)
+        self.addCleanup(self.s.close)
         self.c = Chats(self.s, lambda who: f"reg-{who}")
         self.h = Hooks(self.s, "https://galpi.example")
 

@@ -28,6 +28,7 @@ class Level(unittest.TestCase):
 
     def opened(self):
         c = Chats(Store(self.root / "handoff.sqlite3", lambda: {"elm", "lark"}), lambda who: self.now_as.get(who))
+        self.addCleanup(c.s.close)
         c.tidy()
         return c
 

@@ -466,6 +466,15 @@ class Closed(Case):
         self.assertEqual(len(self.seen()), 2)
         self.assertFalse(self.wal.exists() or self.shm.exists())
 
+    def test_explicit_close_with_a_chat_owner_releases_reader_without_gc(self):
+        from chat import Chats
+
+        chats = Chats(self.s)
+        chats.state()
+        self.assertTrue(self.wal.exists())
+        self.s.close()
+        self.assertFalse(self.wal.exists() or self.shm.exists())
+
     def test_a_store_that_is_let_go_of_leaves_nothing_open(self):
         self.memo("하나")
         self.used()
