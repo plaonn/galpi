@@ -118,15 +118,18 @@ class Running(unittest.TestCase):
         held.join(10)
         self.assertEqual(answer[0].status_code, 200)
 
-        # somebody else writing: a tool call and a screen's read, each kept from its answer
+        # somebody else writing: a tool call is kept from its answer, and it alone
         results = []
         with closing(sqlite3.connect(root / "data" / "handoff.sqlite3", isolation_level=None)) as other:
             other.execute("BEGIN IMMEDIATE")
             blocked = threading.Thread(target=lambda: results.extend(self.tools(url, ("inbox", {}))))
             blocked.start()
             time.sleep(2.5)
+            read = client.get("/api/version")  # a tool waiting for the records holds up nobody else
+            still_waiting = blocked.is_alive()
             other.execute("COMMIT")
         blocked.join(20)
+        self.assertEqual((read.status_code, still_waiting), (200, True))
         self.assertFalse(results[0].isError)
 
         # words of a caller everywhere a request takes them
@@ -155,7 +158,9 @@ class Running(unittest.TestCase):
         self.assertEqual((one["status"], one["outcome"], one["pid"]), (200, "ok", process.pid))
         self.assertGreaterEqual(one["db_tx"], 2)
         self.assertRegex(one["start"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
-        self.assertTrue([r for r in records if r["kind"] == "loop_lag" and r["lag_ms"] > 1000])  # a tool holds up everything else
+        self.assertGreater(one["sent_bytes"], 0)
+        self.assertIn("queue_ms", one)  # a tool stands in a line of its own, off the event loop
+        self.assertGreater(max(r["wal_max_bytes"] for r in records if r["kind"] == "window"), 0)  # something was written, and seen before it was emptied
         waits = windows(records, "wait")
         self.assertEqual(sum(w["slow"] for w in waits), 0)
         self.assertGreater(max(w["wait_max_ms"] for w in waits), 1200)
@@ -310,6 +315,66 @@ class Recording(unittest.TestCase):
         self.assertEqual((first["start"][-10:], first["end"][-10:]), ("50:00.000Z", "55:00.000Z"))
         self.assertEqual(first["routes"]["app"], {"count": 100, "slow": 1, "errors": 0, "p50_ms": 10, "p95_ms": 500, "max_ms": 2400.0})
 
+    def test_reads_turns_and_bytes_are_counted_by_window(self):
+        folder, record = self.recorder(slow=0.2)
+        file = folder.parent / "records.sqlite3"
+        keep = sqlite3.connect(file, isolation_level=None)
+        self.addCleanup(keep.close)
+        keep.execute("PRAGMA journal_mode=WAL")
+        keep.execute("CREATE TABLE x(a)")
+
+        async def app(scope, receive, send):
+            latency.route("api_GET_state")
+            if scope["path"] == "/same":
+                return await answer(send, 304)
+            with latency.stage("gate"):
+                await asyncio.sleep(0.25)
+            with latency.stage("db_read"):
+                keep.execute("SELECT * FROM x").fetchall()
+                time.sleep(0.01)
+            latency.wal(file)
+            latency.wal(folder / SECRET)  # nothing there: nothing is said
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"12345", "more_body": True})
+            await send({"type": "http.response.body", "body": b"678"})
+
+        wrapped = latency.timed(app, record)
+        asyncio.run(request(wrapped))
+        asyncio.run(request(wrapped, "/same"))
+        record.close()
+        slow, window = written(folder)
+        self.assertGreaterEqual(slow["gate_ms"], 240)
+        self.assertEqual((slow["db_reads"], slow["db_tx"], slow["sent_bytes"]), (1, 0, 8))
+        self.assertGreater(slow["wal_bytes"], 0)
+        self.assertEqual(window["wal_max_bytes"], slow["wal_bytes"])
+        route = window["routes"]["api_GET_state"]
+        self.assertGreaterEqual(route["gate_max_ms"], 240)
+        self.assertLess(route["db_read_max_ms"], 200)
+        self.assertEqual([route.get(k) for k in ("count", "db_reads", "db_tx", "sent_bytes", "not_modified")], [2, 1, None, 8, 1])
+        self.assertNotIn(SECRET, json.dumps([slow, window]))
+
+    def test_the_report_adds_up_windows_and_says_what_an_older_program_did_not_record(self):
+        folder = folder_for(self)
+        window = lambda minute, routes, **more: json.dumps({"kind": "window", "start": f"2026-01-01T00:{minute:02}:00.000Z", "end": f"2026-01-01T00:{minute + 5:02}:00.000Z",
+                                                            "loop_lag_max_ms": 5.0, "loop_lags_over_slow": 1, "lines_dropped": 0, "routes": routes} | more)
+        seen = lambda **more: {"count": 100, "slow": 1, "errors": 0, "p50_ms": 5, "p95_ms": 10, "max_ms": 1200.0} | more
+        (folder / "latency.jsonl.1").write_text("\n".join([window(0, {"api_GET_state": seen(db_lock_max_ms=900.0)}), "{broken", json.dumps({"kind": "slow"})]) + "\n")
+        (folder / "latency.jsonl").write_text("\n".join([
+            window(5, {"api_GET_state": seen(db_read_max_ms=40.0, sent_bytes=10, not_modified=3)}, wal_max_bytes=0),
+            window(10, {"api_GET_state": seen(p95_ms=30, db_read_max_ms=70.0, sent_bytes=5)}, wal_max_bytes=4096),
+            window(15, {"api_GET_state": seen(), f"api {SECRET}": seen()}, wal_max_bytes=9)]) + "\n")
+        run = lambda *more: json.loads(subprocess.run([sys.executable, HERE.parent / "scripts" / "latency_report.py", folder, "--json", *more],
+                                                      capture_output=True, text=True, check=True).stdout)
+        out = run("--from", "2026-01-01T00:05Z", "--to", "2026-01-01T00:15Z", "--against", str(folder), "--against-to", "2026-01-01T00:05Z")
+        new, old = out["this"], out["against"]
+        self.assertEqual((new["windows"], new["minutes"], new["loop_lags"], new["wal_max_bytes"]), (2, 10, 2, 4096))
+        self.assertEqual({k: new["routes"]["api_GET_state"][k] for k in ("count", "slow_per_1000", "p95_mid_ms", "p95_worst_ms", "db_read_max_ms", "gate_max_ms", "sent_bytes", "not_modified", "lock_ok_share")},
+                         {"count": 200, "slow_per_1000": 10, "p95_mid_ms": 20, "p95_worst_ms": 30, "db_read_max_ms": 70, "gate_max_ms": 0, "sent_bytes": 15, "not_modified": 3, "lock_ok_share": 1})
+        self.assertEqual((old["windows"], old["unreadable_lines"], old["wal_max_bytes"]), (1, 1, None))
+        self.assertEqual({k: old["routes"]["api_GET_state"][k] for k in ("db_lock_max_ms", "lock_ok_share", "db_read_max_ms", "sent_bytes")},
+                         {"db_lock_max_ms": 900, "lock_ok_share": 0, "db_read_max_ms": None, "sent_bytes": None})
+        self.assertNotIn(SECRET, json.dumps(run()))
+
     def test_a_disk_that_fails_does_not_fail_a_request(self):
         folder, record = self.recorder(slow=0)
 
@@ -345,6 +410,41 @@ class Recording(unittest.TestCase):
         with latency.stage("db_lock"):
             latency.route("x")
             latency.waited(1)
+
+    def test_a_loop_that_answers_late_is_written_and_named_on_the_request(self):
+        folder, record = self.recorder(slow=0.2)
+
+        async def app(scope, receive, send):
+            if scope["type"] == "lifespan":
+                while (await receive())["type"] != "lifespan.shutdown":
+                    await send({"type": "lifespan.startup.complete"})
+                return await send({"type": "lifespan.shutdown.complete"})
+            await asyncio.sleep(0)  # the watch is waiting for its next look
+            time.sleep(latency.TICK + 0.3)  # work that never gives the loop back
+            await asyncio.sleep(0.05)  # the watch looks before this request is over
+            await answer(send)
+
+        wrapped = latency.timed(app, record)
+
+        async def go():
+            events, started = asyncio.Queue(), asyncio.Event()
+
+            async def send(message):
+                started.set()
+
+            events.put_nowait({"type": "lifespan.startup"})
+            lifespan = asyncio.create_task(wrapped({"type": "lifespan"}, events.get, send))
+            await started.wait()
+            await request(wrapped)
+            events.put_nowait({"type": "lifespan.shutdown"})
+            await lifespan
+
+        asyncio.run(go())
+        records = written(folder)
+        late = [r for r in records if r["kind"] == "loop_lag"]
+        self.assertTrue(late and late[0]["lag_ms"] >= 250, records)
+        self.assertEqual(late[0]["inflight"], 1)
+        self.assertGreaterEqual(next(r for r in records if r["kind"] == "slow")["loop_lag_ms"], 250)
 
 
 if __name__ == "__main__":

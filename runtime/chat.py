@@ -10,6 +10,7 @@ A branch can start from a message of its parent (`anchor`). The message stays wh
 The user, or the assistant whose branch it is, can move it, with all below it, under another conversation of the same assistant (`moves`, which says who did).
 That leaves a message of the program there, and
 from then on the branch starts from that message. Where it first started stays in `anchor`, every move stays in `moves`, and nothing of the new parent is copied.
+A branch may say what it is for (purpose.py). That is read and nothing is decided by it.
 A task has no conversation of its own. It names the one it belongs to (`tasks.chat`), where its questions, decisions and results are
 seen, and any number of tasks can share one. Work between assistants may have none. Which task is under which says nothing about branches.
 Work the user asked for can be put straight into a branch that first started from those very words (`destination`, `placed`), and then never belongs above.
@@ -51,10 +52,12 @@ import re
 
 import contracts as ct
 import review as rv
+from kept import Told
 from cards import AGAIN, KINDS, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
+from purpose import NOTE as PURPOSE_NOTE, Purposes, told as told_purpose, wanted as wanted_purpose
 from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
-from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
+from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, UNACKED_STALL, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp
 
 REVIEW_TERM = rv.TERM
 SEALED = "읽을 수 없는 다른 대화에서 남긴 조건입니다."  # in place of what an assistant may not read
@@ -484,7 +487,26 @@ ONCE = re.compile(r"[0-9a-f]{32}")  # the random name a page gives one sending: 
 SAID = "SELECT s.ended,m.* FROM said s JOIN messages m ON m.id=s.message WHERE s.once=?"
 
 
-class Chats(Cards, Files, Steps, ct.Contracts):
+def written(value):
+    return len(json.dumps(value, ensure_ascii=False))
+
+
+def within(above, extra=None):
+    """What is added to a reading: `above` and what comes with it (`extra`), never more than WHOLE letters. Cut from the far end, saying how many."""
+    extra = extra or {}
+    whole = extra | ({"above": above} if above else {})
+    if written(whole) <= WHOLE:
+        return whole
+    room, kept = WHOLE - written(extra | {"above": [], "above_omitted": len(above)}), 0
+    for one in above:
+        room -= written(one) + 2  # and the comma before the next
+        if room < 0:
+            break
+        kept += 1
+    return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
+
+
+class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
     def __init__(self, store, registered=None, journal=None, journal_key=None, checkpoint=None):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
@@ -494,12 +516,22 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             prepare(db)
             rv.initialize(db, int(store.clock()))
         store.on_reassign = self._follow
+        store.on_succeed = self._follow_succeed
 
     def _run(self, work, told=None):
         def ready(db, now):
             self._follow(db, now)
             return work(db, now)
         return self.s._run(ready, told)
+
+    def _read(self, work):
+        """For the screens. See Store.read."""
+        return self.s.read(work, self._astray, self._run)
+
+    def _astray(self, db):
+        """Whether _follow would write anything now."""
+        return bool(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}) or db.execute(
+            "SELECT 1 FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker LIMIT 1").fetchone() is not None
 
     def _set_chat(self, db, task, chat):
         db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat, task))
@@ -515,6 +547,14 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 db.execute("UPDATE chats SET who=?,parent=? WHERE id=?", (t["worker"], base["id"], t["chat"]))
             else:
                 self._set_chat(db, t["id"], base and base["id"])
+
+    def _follow_succeed(self, db, now):
+        """Succession never transfers a retired assistant's conversations; moved tasks attach to the successor's base chat."""
+        for who in sorted(self.s.members() - {c[0] for c in db.execute("SELECT who FROM chats WHERE base")}):
+            db.execute("INSERT INTO chats(who,title,base,created_at) VALUES(?,'기본 대화',1,?)", (who, now))
+        for t in db.execute("SELECT t.*,c.who FROM tasks t JOIN chats c ON c.id=t.chat WHERE c.who<>t.worker").fetchall():
+            base = db.execute("SELECT id FROM chats WHERE base AND who=?", (t["worker"],)).fetchone()
+            self._set_chat(db, t["id"], base and base["id"])
 
     def _goes(self, db, t):
         """The one case in which a conversation goes along: a branch of nothing but this task, with nothing said in it before and nothing below it.
@@ -552,6 +592,34 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _nameless(self, c):
         """Only called something for now. The title is looked at too: the version before this one names a branch without marking it."""
         return c["auto"] == 2 and (c["title"] == NEW or c["title"].endswith(UNNAMED) or not means(c["title"]))
+
+    def _hung_under(self, db, c):
+        """The branches a branch hangs under as it is now, nearest first, followed afresh each time and never stored. Only its own assistant's: it ends
+        at the base conversation or at another assistant's, which is not stepped over. One put away is passed on and marked."""
+        seen, up = {c["id"]}, c["parent"]
+        while up and up not in seen:
+            seen.add(up)
+            p = db.execute("SELECT * FROM chats WHERE id=?", (up,)).fetchone()
+            if not p or p["base"] or p["who"] != c["who"]:
+                return
+            yield p
+            up = p["parent"]
+
+    def _context_above(self, db, c):
+        """For the assistant reading its branch: its purpose and `above`, each with its own. Nothing is taken over from above where the branch has none.
+        All of it within WHOLE letters as written out: the farthest go first and are counted."""
+        had, above = self._purpose(db, c), []
+        for p in self._hung_under(db, c):
+            up = self._purpose(db, p)
+            above.append({"chat": f"H-{p['id']}", "title": p["title"]} | ({"archived": True} if p["archived_at"] else {})
+                         | ({"purpose": up["text"], "by": up["by"], "at": up["at"]} if up and up["text"] else {}))
+        mine = {"purpose": told_purpose(had)} if had else {}
+        if had and had["text"] or any("purpose" in one for one in above):
+            mine["purpose_note"] = PURPOSE_NOTE
+        out = within(above, mine)
+        if not (had and had["text"]) and not any("purpose" in one for one in out.get("above", ())):
+            out.pop("purpose_note", None)  # every one that had a purpose was left out
+        return out
 
     def _to_name(self, db, c, talked=False):
         """What to ask of its assistant: a real name, once they have talked and the name is still only words the program took. Never of one somebody chose.
@@ -1068,6 +1136,8 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             up = c["parent"] and (not start or start["id"] == self._birth(db, c["id"])) and self._chat(db, f"H-{c['parent']}")
             if up and not up["base"] and up["who"] == c["who"]:  # it started from no message, so this is all there is to say where it belongs
                 out["below"] = {"chat": f"H-{up['id']}", "title": up["title"]}
+            if me == c["who"] and not before:
+                out |= self._context_above(db, c)
             waiting = db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL ORDER BY id", (c["id"], USER)).fetchall()
             if waiting and me == c["who"]:
                 db.execute("INSERT INTO reads VALUES(?,?,?,?) ON CONFLICT(chat,who) DO UPDATE SET upto=excluded.upto,at=excluded.at WHERE excluded.upto>upto",
@@ -2837,7 +2907,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
-    def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None):
+    def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
         """me: the assistant whose conversation it is, or the user. anyway: the user saw what is still going on in it and puts it away all the same.
         Putting away what is away already changes nothing. The user gets `put_away`, which names this one time; with it, opening takes back that time
         only, and not one that came after it from another page or the assistant.
@@ -2845,8 +2915,10 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         Branches still open below are no reason to ask or refuse: they stay in the list with the way to them (`below` counts them for the user). What the program
         wrote after a button waits for no answer, and neither do words to an assistant that is no longer registered at this very moment.
         unanswered: the words without an answer the user was shown and puts it away in spite of; one more, or an answer after the message `seen`, and it is
-        asked again. They stay as they are. Only for the user, like `anyway`, which speaks of the work and never of these words."""
-        naming = ct.parse(ct.Naming, contract)
+        asked again. They stay as they are. Only for the user, like `anyway`, which speaks of the work and never of these words.
+        purpose: an assistant's change of the branch's purpose (purpose.py); the user's screen has a call of its own. Refused, nothing else changes either."""
+        naming, aim = ct.parse(ct.Naming, contract), wanted_purpose(purpose)
+        ct.require(not aim or me != USER)
         if naming:
             ct.require(me != USER and naming.source == "assistant" and title.strip())
         title, despite, seen = clean("대화 이름", title, False, 60), {int(i) for i in unanswered}, None if seen is None else int(seen)
@@ -2856,7 +2928,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             if me not in (USER, c["who"]):
                 raise Refused(f"이 대화는 {c['who']}의 대화입니다.")
             if c["base"]:
-                raise Refused("기본 대화는 이름을 바꾸거나 보관할 수 없습니다.")
+                raise Refused("기본 대화는 이름을 바꾸거나 보관할 수 없습니다." + (" 지향점도 두지 않습니다." if aim else ""))
             if title and title != c["title"] and me != USER and not c["auto"]:
                 raise Refused("사용자가 정한 이름이라 바꿀 수 없습니다.")
             if archived is False and put_away is not None and c["archived_at"] not in (None, put_away):
@@ -2886,7 +2958,12 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 through = db.execute("SELECT COALESCE(MAX(id),0) FROM loose_log").fetchone()[0]
                 self.s._log(db, now, me, f"H-{c['id']}", "갈래 보관", through=through)
             twin = title and me != USER and db.execute("SELECT id FROM chats WHERE who=? AND title=? AND id<>? AND NOT base AND archived_at IS NULL ORDER BY id LIMIT 1", (c["who"], title, c["id"])).fetchone()
-            return self._row_view(db, self._chat(db, ref)) | ({"title_hint": SAME_NAME.format(f"H-{twin['id']}")} if twin else {}) | ({"put_away": since, "changed": bool(since) != bool(c["archived_at"]), "below": below, "tracking": len(held["tracking"])} if me == USER and archived is not None else {})
+            aimed = {}
+            if aim:
+                wrote = self._set_purpose(db, now, c, me, aim[0], aim[2], aim[1])
+                has = self._purpose(db, c)
+                aimed = {"purpose": (told_purpose(has) if has else {"text": "", "seen": 0}) | {"changed": wrote}}
+            return self._row_view(db, self._chat(db, ref)) | aimed | ({"title_hint": SAME_NAME.format(f"H-{twin['id']}")} if twin else {}) | ({"put_away": since, "changed": bool(since) != bool(c["archived_at"]), "below": below, "tracking": len(held["tracking"])} if me == USER and archived is not None else {})
 
         return self._run(work)
 
@@ -3424,6 +3501,24 @@ class Chats(Cards, Files, Steps, ct.Contracts):
         first = next(iter(self._asked(db, t["id"])), None)
         return out | {"chat": f"H-{t['chat']}" if t["chat"] else None, "chat_move": self._shift(db, t["id"]), "origin": {"chat": f"H-{first['chat']}", "message": first["id"]} if first else None}
 
+    def _holds_until(self, db, now):
+        """The first second at which the same records are told differently in `state`: another minute is said, something becomes late, a watch is due,
+        or what was finished goes out of the list. Whatever in `state` looks at the time has its line here."""
+        said = lambda query, *given: db.execute(query, given).fetchone()[0]
+        names = sorted(self.s.members())
+        held = f"state='open' AND holder<>'{USER}' AND holder IN ({','.join('?' * len(names))})"  # of nobody else's turn is lateness told
+        ends = [
+            (now // 60 + 1) * 60,
+            said(f"SELECT MIN(next_check)+1 FROM tasks WHERE {held} AND acked_at IS NOT NULL AND next_check>=?", *names, now),
+            *(said(f"SELECT MIN(handed_at)+? FROM tasks WHERE {held} AND acked_at IS NULL AND requester{same}? AND handed_at>=?", wait + 1, *names, USER, now - wait)
+              for same, wait in (("=", REPLY_STALL), ("<>", UNACKED_STALL))),
+            said("SELECT MIN(at)+? FROM messages WHERE sender=? AND handled_at IS NULL AND at>=?", REPLY_STALL + 1, USER, now - REPLY_STALL),
+            said("SELECT MIN(closed_at)+? FROM tasks WHERE state='closed' AND requester=? AND closed_at>?", RESULT_WINDOW, USER, now - RESULT_WINDOW),
+            said("SELECT MIN(MIN(until,CASE WHEN ?1-COALESCE(NULLIF(last_ok,0),started_at)<=allowed_gap THEN COALESCE(NULLIF(last_ok,0),started_at)+allowed_gap+1 ELSE until END))"
+                 " FROM runs WHERE ended_at IS NULL", now),
+        ]
+        return min(t for t in ends if t is not None)
+
     def state(self):
         """Everything the first screen and the list of conversations need."""
         def work(db, now):
@@ -3476,13 +3571,13 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
-            return {"sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
+            return Told(self._holds_until(db, now), {"sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
-                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]}
+                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]})
 
-        return self._run(work)
+        return self._read(work)
 
     def _provisional(self, db, row):
         """For the user's list: a branch still called by something the program took, not by a name anybody chose."""
@@ -3533,9 +3628,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                     "standing": self._standing_list(db, chat=c["id"], active_only=False),
                     "cards": self._cards_view(db, c["id"]),  # what waits for the user here; new words name which of them they end
                     "messages": self._messages_view(db, now, c, rows, on),
-                    "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {})
+                    "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()}} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {}) | self._purpose_screen(db, c)
 
-        return self._run(work)
+        return self._read(work)
 
     def _noted(self, db, chat):
         """Message -> the tasks its words were noted for."""
@@ -3586,7 +3681,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
             c = db.execute("SELECT * FROM chats WHERE id=?", (made["chat"],)).fetchone()
             return self._said(db, now, c, made, json.loads(made["ended"]))
 
-        return self._run(work)
+        return self._run(work)  # not _read: "there is none" has to be so also when that very sending is being saved right now
 
     def task(self, ref):
         record, extra = self.s.get(ref), self.about(ref)
@@ -3597,7 +3692,7 @@ class Chats(Cards, Files, Steps, ct.Contracts):
                 view["replacements"] = [{"id": f"T-{n['id']}", "title": n["title"], "turn": n["turn"]}
                                         for n in self._in(db, t["chat"]) if self._replacement(t, n)]
             return view
-        view = self._run(work)
+        view = self._read(work)
         return record | extra | view
 
     def seen(self, ref, upto, moved=None):
@@ -3728,8 +3823,9 @@ class Chats(Cards, Files, Steps, ct.Contracts):
     def _project_of(self, db, c):
         """The project a conversation belongs to: the one it was started from, wherever it was moved since, or else that of the nearest one above it now. One off the
         list counts as none, and nothing further up is taken instead. Never one of another assistant."""
-        x = c
-        while x and x["who"] == c["who"]:
+        x, seen = c, set()
+        while x and x["who"] == c["who"] and x["id"] not in seen:  # no move makes a circle, and one in the file must not hang a reading
+            seen.add(x["id"])
             p = db.execute("SELECT p.* FROM begun b JOIN projects p ON p.id=b.project WHERE b.chat=?", (x["id"],)).fetchone()
             if p:
                 return p if p["who"] == c["who"] and not p["gone_at"] else None

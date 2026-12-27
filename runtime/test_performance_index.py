@@ -55,24 +55,23 @@ class TakenIndex(Case):
         self.assertEqual(state_before, c.state())
         self.assertEqual(detail_before, c.task(task))
 
-    def test_read_only_snapshot_can_overtake_an_existing_writer(self):
+    def test_a_screen_reads_beside_a_write_under_way_and_sees_it_once_it_is_done(self):
+        """The agreed promise: what is not saved yet is waited for by nobody, and what was answered as saved is in every answer after it."""
         c = Chats(self.s)
         chat = next(x for x in c.state()['chats'] if x['who'] == 'elm')
-        result, started, finished = [], threading.Event(), threading.Event()
-        def get_state():
-            started.set()
-            result.append(c.state())
-            finished.set()
+        title = lambda: next(x['title'] for x in c.state()['chats'] if x['id'] == chat['id'])
+        before = self.s.changes.version()
         with closing(self.s._connect()) as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('UPDATE chats SET title=? WHERE id=?', ('합성 변경', int(chat['id'][2:])))
-            worker = threading.Thread(target=get_state)
+            result = []
+            worker = threading.Thread(target=lambda: result.append(title()))
             worker.start()
-            self.assertTrue(started.wait(2))
-            self.assertFalse(finished.wait(.1))
-            stale = self.s._look(lambda rd, now: rd.execute('SELECT title FROM chats WHERE id=?', (int(chat['id'][2:]),)).fetchone()[0])
-            self.assertEqual(stale, chat['title'])
-            db.execute('COMMIT')
             worker.join(5)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(next(x['title'] for x in result[0]['chats'] if x['id'] == chat['id']), '합성 변경')
+            self.assertFalse(worker.is_alive())  # and not after the write
+            self.assertEqual(result, [chat['title']])
+            self.assertEqual(c.show(chat['id'])['chat']['title'], chat['title'])
+            db.execute('COMMIT')
+        self.assertEqual(title(), '합성 변경')
+        self.assertEqual(c.show(chat['id'])['chat']['title'], '합성 변경')
+        self.assertEqual(self.s.changes.version(), before)  # the screens' reads wrote nothing

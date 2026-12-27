@@ -39,9 +39,10 @@ FLIGHTS = 32  # request threads running at once, at most; only a name lookup out
 WORKERS = 3
 MOST = 20  # subscriptions per assistant
 TICK = 60
+STOP_WAIT = 5  # seconds given to the loop to finish what it is at when the server stops
 WRAP = 1000  # the number starts over here; only a difference from the last one means anything
 UNREACHABLE = (OSError, http.client.HTTPException, UnicodeError)
-HANDED = "('요청','끝냄','다시 맡김','승계')"
+HANDED = recovery.HANDED
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS subs(
@@ -286,6 +287,8 @@ def spread(fn, items):
 
 
 class Hooks:
+    thread, stopping = None, False  # the loop, set going by start and told to end by stop
+
     def __init__(self, store, base, post=post):
         self.store, self.base, self.post, self.bell = store, base, post, threading.Event()
         self.down = set()  # subscriptions whose receiver failed last time; they go after the others
@@ -815,6 +818,8 @@ class Hooks:
             while True:
                 self.bell.wait(TICK)
                 self.bell.clear()
+                if self.stopping:
+                    return
                 try:
                     if self._quarantined():
                         continue
@@ -823,4 +828,12 @@ class Hooks:
                 except Exception as e:
                     print(f"event loop failed: {type(e).__name__}", flush=True)
                     time.sleep(5)
-        threading.Thread(target=loop, daemon=True).start()
+        self.thread = threading.Thread(target=loop, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        """Let the loop finish what it is at, so that it holds no connection when the process goes. A delivery slow to answer is not waited out."""
+        self.stopping = True
+        self.bell.set()
+        if self.thread:
+            self.thread.join(STOP_WAIT)
