@@ -480,6 +480,7 @@ GUIDED = ("사용자가 이 프로젝트의 대화에 참고하라고 등록한 
 FLAGGED = ("나중에 하겠다는 말로 보여 사용자에게 ‘맡은 기록 없음’으로 보입니다. 정말 할 일이면 create_task로 맡고, 맡았거나 이미 끝난 일이면 my_warnings로 확인해 settle_warning으로 정리하세요. " + "{}")
 SETTLED = ("tracked", "done", "not_a_promise")  # what an assistant can say about a warning
 SHIFTED = "대화 옮김"  # in the history of a task: it belongs to another conversation from here on
+OLD_NAME = "증거로 읽는 이름"  # in the events of a branch: see `_old_name`
 TRACKS = {True: "추적으로 표시", False: "일반 작업으로 표시"}  # the same, when somebody says which kind of work it is
 TRACKING = ("표시만 바뀌었습니다. 조회와 next_check는 지금까지처럼 이어 가세요. 알릴 변화가 생기면 contact_user에 ref={0}을 적으세요. 사용자가 새 소식을 받을 갈래를 따로 정했을 때만 그 갈래를 chat에 함께 적으세요. "
             "사용자가 고르거나 확인할 것이 생기면 propose_decision이나 done을 쓰고, 지켜보는 일을 넘어 직접 할 일이 되면 tracking을 false로 되돌리세요.")
@@ -651,11 +652,22 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         if auto != 1 and not explicit:
             return
         c = db.execute("SELECT * FROM chats WHERE id=?", (chat,)).fetchone()
-        if self._nameless(c) or c["auto"] == 3:
+        old = self._old_name(db, chat)
+        was = old or c
+        if self._nameless(was) or was["auto"] == 3:
             extract = (first_line if auto == 1 else preview) if excerpt else subject
             name = extract(text)
-            if name:
+            if name and old:  # the name shown stays as the assistant gave it
+                self.s._log(db, int(self.s.clock()), SYSTEM, f"H-{chat}", OLD_NAME, title=name, auto=auto)
+            elif name:
                 db.execute("UPDATE chats SET title=?,auto=? WHERE id=?", (name, auto, chat))
+
+    def _old_name(self, db, chat):
+        """A name an assistant gives is kept and shown even where it says nothing ('좋아'). Clearing a warning takes a branch's name as proof, and nothing
+        changes there: {title, auto} as the branch would stand had such a name been passed over or held only for now, or None where both are the same."""
+        e = db.execute("SELECT data FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"H-{chat}", OLD_NAME)).fetchone()
+        had = json.loads(e["data"]) if e else {}
+        return had if had.get("title") else None
 
     def _post(self, db, now, chat, sender, text, task=None, contact=None, how=None, loose=0, about=None):
         """What an assistant says reaches the user: a conversation that was put away opens again, that one only. What the user says there needs it open."""
@@ -1756,16 +1768,17 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         anchor = self._origin(db, c)
         if not anchor or anchor["chat"] != source or anchor["who"] != warning["sender"]:
             return False
+        name = (self._old_name(db, child) or c)["title"]
         if anchor["id"] != warning["id"]:
             previous = db.execute("SELECT id FROM messages WHERE chat=? AND id<? ORDER BY id DESC LIMIT 1",
                                   (source, warning["id"])).fetchone()
             if (anchor["sender"] != USER or not previous or previous[0] != anchor["id"] or anchor["contact"] or anchor["about"]
-                    or anchor["how"] != "answered" or anchor["handled_at"] != warning["at"] or c["title"] not in anchor["text"]):
+                    or anchor["how"] != "answered" or anchor["handled_at"] != warning["at"] or name not in anchor["text"]):
                 return False
-        if not child_delivery(warning["text"], c["title"], child, result["text"]):
+        if not child_delivery(warning["text"], name, child, result["text"]):
             return False
-        if not re.search(r"H-\d+", warning["text"]) and db.execute(
-                "SELECT 1 FROM chats WHERE parent=? AND title=? AND id<>?", (source, c["title"], child)).fetchone():
+        if not re.search(r"H-\d+", warning["text"]) and any(
+                (self._old_name(db, o["id"]) or o)["title"] == name for o in db.execute("SELECT id,title FROM chats WHERE parent=? AND id<>?", (source, child))):
             return False  # a branch name alone must identify one destination
         if (result["at"] < warning["at"] or result["about"] or result["sender"] != c["who"]
                 or self._said_loose(db, result["id"]) or self._unanswered(db, child)):
@@ -1948,6 +1961,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             if not task:
                 start = self._mine(db, me, message) if message is not None else None
                 c = self._open(db, now, self.s._member(me), title, start and start["id"], words=[title, start["text"] if start else ""], excerpt=bool(naming))
+                if title and not naming and not means(title):  # as proof the branch is still without a name
+                    self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME, title=NEW, auto=2)
                 if start and not title:  # a branch from one of my messages starts with its first words
                     self._name(db, c["id"], start["text"], 3, excerpt=True, explicit=True)
                     c = db.execute("SELECT * FROM chats WHERE id=?", (c["id"],)).fetchone()  # the row above predates the provisional title
@@ -3016,6 +3031,10 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1
             since = c["archived_at"] if archived is None else c["archived_at"] or now if archived else None
             db.execute("UPDATE chats SET title=?,auto=?,archived_at=? WHERE id=?", (title or c["title"], auto, since, c["id"]))
+            if title and auto and not naming and not means(title):  # held only for now where a name is replaced or read as proof
+                self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME, title=title, auto=2)
+            elif title and self._old_name(db, c["id"]):
+                self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME)  # what it is called now is its name either way
             if since and not c["archived_at"] and db.execute(
                     "SELECT 1 FROM messages m JOIN events e ON e.ref='message-'||m.id AND e.action='메시지 계약' "
                     "WHERE m.chat=? AND m.loose AND json_extract(e.data,'$.contract.responsibility')='archive'", (c["id"],)).fetchone():

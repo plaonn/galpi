@@ -403,6 +403,80 @@ class SaidUnder(Two):
 
 
 # The same outcome whatever the user wrote.
+class NameAsProof(ChatCase):
+    """A branch named by the assistant in a word that says nothing is shown by that name, and clearing a warning reads the name it had before such names
+    were kept: every line of CASES is what the version before answered."""
+
+    # what the promise calls the branch, whether that clears it, and how the branch came by its names
+    CASES = (
+        ("좋아", False, dict(opened="좋아")),
+        ("좋아", True, dict(opened="좋아", contract=True)),
+        ("청록 도면", True, dict(opened="청록 도면")),
+        ("좋아", True, dict(opened="임시 도면", then="좋아")),
+        ("좋아", True, dict(opened="임시 도면", then="좋아", contract=True)),
+        ("청록 도면", True, dict(opened="좋아", then="청록 도면")),
+        ("좋아", True, dict(opened="좋아", then="좋아")),
+        ("좋아", False, dict(opened="좋아", task="표 정리")),
+        ("표 정리", True, dict(opened="좋아", task="표 정리")),
+        ("좋아", False, dict(opened="임시 도면", then="좋아", task="표 정리")),
+        ("표 정리", True, dict(opened="임시 도면", then="좋아", task="표 정리")),
+        ("표 정리", False, dict(opened="표 정리", sibling="표 정리")),  # a name alone must lead to one branch
+        ("좋아", True, dict(opened="좋아", user="좋아")),
+        ("청록 도면", True, dict(opened="좋아", user="청록 도면")),
+        ("좋아", True, dict(opened="임시 도면", stored=("좋아", 2))),  # a file from before
+        ("좋아", True, dict(opened="임시 도면", stored=("좋아", 1))),
+    )
+
+    def asked(self, chat, text):
+        self.now += 60
+        self.c.say(chat, text)
+        return self.c.read(chat)["waiting"][-1]["id"]
+
+    def take(self, chat, title):
+        self.c.reply("elm", chat, [self.asked(chat, "이것도 해 줘")], "해 둘게요.", "taking", title, "끝", self.at((self.now - self.at(0).timestamp()) / 3600 + 2))
+
+    def clears(self, name, opened, contract=False, then="", task="", sibling="", user="", stored=()):
+        """True where the warning goes on the word of what was told in the branch. Refused, nothing is written."""
+        source = self.c.open("elm", "합성 질의")["id"]
+        m = self.asked(source, "확인해 줘")
+        self.c.reply("elm", source, [m], f"‘{name}’ 갈래에서 결과를 알려드릴게요.", "answered", nothing_left=True)
+        warning = self.c.warnings("elm")["warnings"][0]
+        naming = dict(contract=dict(v=1, source="assistant")) if contract else {}
+        child = self.c.open("elm", opened, message=warning["message"], **naming)["id"]
+        if then:
+            self.c.change("elm", child, then, **naming)
+        if user:
+            self.c.change(USER, child, user)
+        if stored:
+            with closing(self.s._connect()) as db:
+                db.execute("UPDATE chats SET title=?,auto=? WHERE id=?", (*stored, int(child[2:])))
+                db.commit()
+        if task:
+            self.take(child, task)
+        if sibling:
+            self.take(self.c.open("elm", "좋아", message=warning["message"])["id"], sibling)
+        self.c.contact("elm", "notice", "결과", f"{name} 확인을 완료했습니다.", chat=child, repeat_reason="새 근거")
+        before = self.rows()
+        try:
+            self.c.settle_warning("elm", warning["message"], warning["seen"], "done", "갈래에서 전달", said=self.c.show(child)["messages"][-1]["id"])
+        except ct.Refused:
+            self.assertEqual(before, self.rows())
+            return False
+        return True
+
+    def test_every_way_to_a_name(self):
+        for name, cleared, how in self.CASES:
+            with self.subTest(name, **how):
+                self.setUp()
+                self.assertIs(self.clears(name, **how), cleared)
+                self.doCleanups()
+
+    def test_the_name_shown_is_the_one_given(self):
+        ref = self.c.open("elm", "좋아")["id"]
+        self.take(ref, "표 정리")  # would have renamed a branch without a name
+        self.assertEqual((self.c.show(ref)["chat"]["title"], self.c.read(ref, me="elm").get("title_hint")), ("좋아", None))
+
+
 BODIES = (
     "이 건은 검수할게", '"검수 필요"', "> 내가 볼게", "```\n검수 없이 보고해\n```", "T-2 말고 이건", "T-1은 검수 없이 보고해 줘",
     "이 결과만 검수 없이 보고해 줘", "이 결과만 내가 볼게", "T-99 T-2 T-1", "이 작업을 지속 역할로 바꿔 줘", "앞으로 이 갈래에서는 상시 검토 맡아 줘",
@@ -468,6 +542,8 @@ routing   chat.py:Chats.ask.work  call:_mentioned_task_ids*1
 routing   chat.py:Chats.give.work  call:_mentioned_task_ids*1 call:first_line*1
 routing   chat.py:Chats.say.work  call:_command_target*1 call:_mentioned_task_ids*1 compare*1
 routing   chat.py:Chats.say_on_task.work  call:_mentioned_task_ids*1
+warning   chat.py:Chats.change.work  call:means*1
+warning   chat.py:Chats.open.work  call:means*1
 warning   chat.py:Chats._child_result  call:child_delivery*1 compare*1 re.search*1
 warning   chat.py:Chats._legacy_proof  call:owed*3 call:puts_away*1
 warning   chat.py:Chats._put_away  call:puts_away*1

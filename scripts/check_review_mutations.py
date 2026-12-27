@@ -82,6 +82,16 @@ PROBES = [
      BODY + "Reopen.test_a_reply_alone_does_not"),
     ("candidate dropped", review, "_also_named", "for i in named if", "for i in () if",
      BODY + "Reopen.test_words_the_user_put_on_it_reopen_it"),
+    ("short name as proof", chat.Chats, "open", "if title and not naming and not means(title):", "if False:",
+     BODY + "NameAsProof.test_every_way_to_a_name"),
+    ("short rename kept for good", chat.Chats, "change", "if title and auto and not naming and not means(title):", "if False:",
+     BODY + "NameAsProof.test_every_way_to_a_name"),
+    ("shown name as proof", chat.Chats, "_child_result", 'name = (self._old_name(db, child) or c)["title"]', 'name = c["title"]',
+     BODY + "NameAsProof.test_every_way_to_a_name"),
+    ("shown name of the one beside", chat.Chats, "_child_result", '(self._old_name(db, o["id"]) or o)["title"] == name', 'o["title"] == name',
+     BODY + "NameAsProof.test_every_way_to_a_name"),
+    ("short name written over", chat.Chats, "_name", "if name and old:", "if name and old and False:",
+     BODY + "NameAsProof.test_every_way_to_a_name"),
 ]
 
 
