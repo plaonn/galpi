@@ -53,6 +53,7 @@ import re
 import contracts as ct
 import look_back
 from look_back import DECIDED
+import recovery
 import review as rv
 from kept import Told
 from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
@@ -3829,6 +3830,65 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
     def holding_hiding(self, work):
         """work(*hiding()), while nobody is hidden or shown until it is done."""
         return self._run(lambda db, now: work(*self._hiding(db)))
+
+    # Telling assistants how others look. After records were put back the hidden are those of the backup, so nothing is told until
+    # the owner has said anew who stays hidden and the restore is confirmed (recovery.py).
+
+    def _shared(self, db):
+        held = recovery.looks_held(db)
+        if held == "owner":
+            raise Refused("기록을 복원한 뒤 사용자가 갈피 화면에서 숨길 비서를 확인하기 전이라 비서 모양을 읽거나 바꿀 수 없어요. 사용자에게 화면에서 확인해 달라고 알려 주세요.")
+        if held:
+            raise Refused("기록 복원 확인이 끝나기 전이라 비서 모양을 읽거나 바꿀 수 없어요.")
+        return self._hiding(db)
+
+    def sharing(self):
+        """hiding(), refused while assistants may not be told how others look. Both as of one moment."""
+        return self.s._look(lambda db, now: self._shared(db))
+
+    def holding_sharing(self, work):
+        """holding_hiding(work), refused while assistants may not be told how others look."""
+        return self._run(lambda db, now: work(*self._shared(db)))
+
+    def looks_held(self):
+        return self.s._look(lambda db, now: recovery.looks_held(db))
+
+    def restore_key(self):
+        return self.s._look(lambda db, now: recovery.restore_key(db))
+
+    def look_check(self, looks):
+        """What the owner is asked after a restore, with why assistants are still not told."""
+        def work(db, now):
+            held = recovery.looks_held(db)
+            if held != "owner":
+                return {"held": held}
+            basis, asked = looks.asked(self.s.members(), *self._hiding(db), recovery.restore_key(db))
+            return {"held": held, "awaiting_confirm": recovery.is_quarantined(db), "basis": basis, "assistants": asked}
+        return self.s._look(work)
+
+    def check_looks(self, looks, basis, hide):
+        """The owner's answer on the screen: {name: whether it stays hidden}, for exactly the names asked about. All of it or nothing."""
+        def work(db, now):
+            if recovery.looks_held(db) != "owner":
+                raise Refused("지금은 확인할 복원이 없어요. 이미 확인했을 수 있어요.")
+            hidden, turned = self._hiding(db)
+            fresh, asked = looks.asked(self.s.members(), hidden, turned, recovery.restore_key(db))
+            if basis != fresh:
+                raise Refused("화면을 연 뒤에 비서의 연결이나 숨김이 바뀌었거나 다시 복원됐어요. 다시 확인해 주세요.")
+            names = {a["who"] for a in asked}
+            if not names:
+                raise Refused("연결된 비서가 없어요. 비서를 연결한 뒤 확인해 주세요.")
+            if not isinstance(hide, dict) or set(hide) != names or any(type(away) is not bool for away in hide.values()):
+                raise Refused("비서마다 보이기나 숨기기를 모두 골라 주세요.")
+            for who, away in sorted(hide.items()):
+                if away:
+                    db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (who, now))
+                else:
+                    db.execute("DELETE FROM hidden_assistants WHERE who=?", (who,))
+            looks.end_waiting()  # before the records say it was checked: a process that dies in between asks again
+            recovery.mark_looks_checked(db)
+            return {}
+        return self._run(work)
 
     def say(self, ref, text, task="", reply_to=None, files=None, *, naming=None, cards=None, once=None):
         """task: the one of this conversation the user says it is about. files: what was staged beside it, to go on this message.

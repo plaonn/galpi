@@ -137,6 +137,18 @@ A registration can be the same again after it was something else, so a proposal 
 
 The appearance file gains the tables `revisions`, `proposals` and `proposal_looks` at first use; the `looks` table is unchanged and an earlier program reads and writes it as before. After upgrading, refresh the connector's tool list and reload open screens.
 
+### After records are restored
+
+Who is hidden is part of the records, so a restore brings back the list of the backup: an assistant hidden since then would show again, and a proposal made before could apply again. After `backup_files.py restore`:
+
+- `read_looks`, `propose_looks` and applying a proposal are refused until the owner has chosen on the screen, for every registered and every hidden assistant, whether it is shown or hidden, **and** the restore is confirmed (`backup_files.py confirm`). The two can happen in either order. Nothing is chosen ahead, and hiding nobody is an answer. A restore exercise cannot be confirmed, so it never tells anything.
+- The answer counts only for what was shown. If a registration, a consent or a hiding changed after the screen was opened, or the records were restored again, it is refused and asked anew.
+- No proposal made before the restore is ever applied. Pictures, colours and registrations are not touched.
+- Every restore asks again: also the same backup restored twice, and a restore made by an earlier program. **An installation that was restored before this version is asked once after upgrading** (nothing tells whether its list is current), and its waiting proposals end.
+- Everything else behaves as before, and records never restored see no difference.
+
+Limits. Only a restore through `backup_files.py restore` is known: a database file or volume snapshot copied into place by hand carries no mark of it. An earlier program does not hold anything back, so one that has `read_looks`, run on restored records, tells and applies as before; do not roll back to it before the owner has answered. On a new host `looks.sqlite3` is not restored, so there are no pictures, and the owner is still asked, about the assistants registered there. An assistant registered after the answer is shown, like any new one. With no assistant registered or hidden, no answer is taken.
+
 ## Assistant succession
 
 Transferring an assistant's open tasks, memos and watch requests to another registered assistant is a logged-in user screen action only, reached from the assistant menu (`⋯`) when that assistant has at least one movable item (including disconnected assistants). Before confirming, the screen shows both assistants, the movable items, any watches still run by the retiring assistant (not transferred), an active-connection warning when the assistant is still registered, and that conversations and registrations stay untouched. Execution validates a server-computed snapshot `basis` and request `once` token inside one SQLite transaction, records append-only `승계` events with `actor="user"` and `source="web_ui"`, and adds no tables or columns.

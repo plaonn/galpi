@@ -15,10 +15,15 @@ marked copy of it (`exercise_id`), and cannot be confirmed, so it wakes no assis
 
 If a restore was performed with `--journal-copy --quarantine-files`, `files_quarantined=1` stays latched independently
 of `confirmed` until a trusted current live journal and independent signed checkpoint are verified.
+
+Who the owner had hidden goes back with the records, so nothing of how assistants look is told to an assistant until the
+owner has said on the screen, after this restore, who stays hidden (`looks_checked`) and the restore is confirmed. Every
+restore also gets an identity of its own (`restore_id`), so that what was proposed before it can never be applied after.
 """
 
 from contextlib import closing
 from pathlib import Path
+import secrets
 import sqlite3
 import time
 
@@ -40,7 +45,9 @@ CREATE TABLE IF NOT EXISTS recovery_state(
  quarantine_reason TEXT NOT NULL DEFAULT '',
  purpose TEXT NOT NULL DEFAULT 'exercise',
  exercise_id TEXT NOT NULL DEFAULT '',
- link_generation INTEGER NOT NULL DEFAULT 0
+ link_generation INTEGER NOT NULL DEFAULT 0,
+ restore_id TEXT NOT NULL DEFAULT '',
+ looks_checked INTEGER NOT NULL DEFAULT 0 CHECK(looks_checked IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS recovery_old(
  who TEXT NOT NULL,
@@ -93,6 +100,8 @@ def _ensure_columns(db):
         ("purpose", "TEXT NOT NULL DEFAULT 'exercise'"),
         ("exercise_id", "TEXT NOT NULL DEFAULT ''"),
         ("link_generation", "INTEGER NOT NULL DEFAULT 0"),
+        ("restore_id", "TEXT NOT NULL DEFAULT ''"),
+        ("looks_checked", "INTEGER NOT NULL DEFAULT 0"),
     ):
         if name not in state_cols:
             db.execute(f"ALTER TABLE recovery_state ADD COLUMN {name} {ddl}")
@@ -134,6 +143,39 @@ def files_quarantined(db):
         return False
     row = db.execute("SELECT files_quarantined FROM recovery_state WHERE id=1").fetchone()
     return bool(row and row[0])
+
+
+def _state(db):
+    """The restore as it is recorded, by column; None for records never put back."""
+    if "recovery_state" not in _tables(db):
+        return None
+    cursor = db.execute("SELECT * FROM recovery_state WHERE id=1")
+    row = cursor.fetchone()
+    return None if row is None else dict(zip([c[0] for c in cursor.description], row))
+
+
+def restore_key(db):
+    """What tells the latest restore of these records from every other; None for records never put back."""
+    state = _state(db)
+    return None if state is None else f"{state.get('link_generation', 0)}:{state.get('restore_id', '')}"
+
+
+def looks_held(db):
+    """Why assistants may not be told how others look: "owner" until the owner has said who stays hidden, then "confirm" while
+    the restore itself is not confirmed. None once both are done, and for records never put back."""
+    state = _state(db)
+    if state is None:
+        return None
+    if not state.get("looks_checked"):
+        return "owner"
+    return None if state["confirmed"] else "confirm"
+
+
+def mark_looks_checked(db):
+    """In the caller's transaction. Records an earlier program put back have no place for it yet."""
+    if "looks_checked" not in {r[1] for r in db.execute("PRAGMA table_info(recovery_state)")}:
+        db.execute("ALTER TABLE recovery_state ADD COLUMN looks_checked INTEGER NOT NULL DEFAULT 0")
+    db.execute("UPDATE recovery_state SET looks_checked=1 WHERE id=1")
 
 
 def exercise_mark(db):
@@ -193,9 +235,9 @@ def prepare_restore(
             db.execute("DELETE FROM recovery_notice")
             db.execute(
                 "INSERT INTO recovery_state(id,epoch,confirmed,restored_at,confirmed_at,snapshot,journal_ident,journal_n,journal_mac,"
-                "files_quarantined,quarantine_reason,purpose,exercise_id,link_generation) VALUES(1,?,0,?,NULL,?,?,?,?,?,?,?,?,?)",
+                "files_quarantined,quarantine_reason,purpose,exercise_id,link_generation,restore_id) VALUES(1,?,0,?,NULL,?,?,?,?,?,?,?,?,?,?)",
                 (epoch, at, snapshot, journal_ident, int(journal_n), journal_mac, int(bool(files_quarantined)), quarantine_reason if files_quarantined else "",
-                 "recovery" if real_recovery else "exercise", "" if real_recovery else exercise_id, generation),
+                 "recovery" if real_recovery else "exercise", "" if real_recovery else exercise_id, generation, secrets.token_hex(16)),
             )
             tables = _tables(db)
             actors = set()
@@ -412,6 +454,7 @@ def restore_status(path):
             "files_quarantined": bool(state["files_quarantined"]),
             "quarantine_reason": state["quarantine_reason"],
             "purpose": state["purpose"],
+            "looks_checked": bool(state["looks_checked"]),
             "held_webhooks": db.execute("SELECT COUNT(*) FROM recovery_subs WHERE id IN (SELECT id FROM subs)").fetchone()[0] if "subs" in _tables(db) else 0,
             "held_keys": held,
             "pre_restore_runs": runs,

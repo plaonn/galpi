@@ -243,7 +243,7 @@ const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
 // else by its place among the assistants.
-const looksLabel = () => (state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
+const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -1228,6 +1228,8 @@ function nowScreen() {
   const group = (title, items, css) => items.length > 0 && h("section", { class: `group ${css}` }, h("h1", {}, title, h("span", {}, String(items.length))), items);
   return [h("header", { class: "head" }, h("h1", {}, "지금"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
     h("div", { class: "scroll" }, h("div", { class: "page" },
+      state.look_check === "owner" && h("section", { class: "card mine look-check" }, h("h2", {}, "기록을 복원했어요"),
+        h("p", {}, "숨길 비서를 확인하기 전에는 비서에게 비서 모양을 보여 주지 않아요."), h("div", { class: "buttons end" }, button("숨길 비서 확인하기", () => lookCheckDialog(), "primary"))),
       !mine.length && !asks.length && !stalled.length && h("p", { class: "calm" }, !state.assistants.length ? NOBODY : over.length ? "지금 꼭 할 일은 없어요. 이야기 중인 일은 비서의 답을 기다려요." : moving.length ? "지금 할 일은 없어요. 맡긴 일은 모두 움직이고 있어요." : "지금 할 일도, 맡긴 일도 없어요."),
       group("내 차례", [...mine.map(mineRow), ...asks.map(consentRow)], "g-mine"), group("소식이 늦어요", stalled.map(stuckRow), "g-stuck"), group("이야기 중", over.map(taskRow), "g-talk"), group("진행 중", moving.map(taskRow), "g-on"),
       standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
@@ -2778,6 +2780,27 @@ function proposalView(proposal) {
       proposal.ready && act(`${proposal.changes.length}명 모양 적용`, "apply_looks", "제안한 모양을 적용했어요.", "primary")));
 }
 
+/** After records were put back the list of the hidden is that of the backup. Nothing is chosen ahead: the owner says it for each one anew,
+ * and until then no assistant is told how any of them looks. */
+async function lookCheckDialog(why = "") { // why: what was refused just now, said inside the dialog, where it is not covered
+  let asked;
+  try { asked = await api("look_check"); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  if (asked.held !== "owner") { toast("지금은 확인할 복원이 없어요."); refresh(true); return; }
+  const one = (a, i) => h("fieldset", { class: "field", "data-who": a.who }, h("legend", {}, a.who),
+    h("small", { class: "dim" }, `복원된 기록: ${a.hidden ? "숨김" : "보임"}${a.connected ? "" : " · 지금 연결 없음"}`),
+    h("div", { class: "choices" }, [["show", "보이기"], ["hide", "숨기기"]].map(([value, label]) =>
+      h("label", {}, h("input", { type: "radio", name: `see-${i}`, value, required: true }), h("span", {}, label)))));
+  const said = () => Object.fromEntries(asked.assistants.map((a, i) => [a.who, dialog.querySelector(`input[name=see-${i}]:checked`).value === "hide"]));
+  openDialog("복원 뒤 숨길 비서 확인", "이대로 확인", [
+    why && h("p", { class: "warn", role: "alert" }, why),
+    h("p", {}, "기록을 복원해서 숨긴 비서 목록이 백업 때로 돌아갔을 수 있어요. 확인하기 전에는 어떤 비서에게도 비서 모양을 보여 주지 않아요."),
+    h("p", { class: "dim" }, "숨긴 비서의 모양은 다른 비서에게 보이지 않고, 대화 목록에서도 접혀요. 복원 전에 낸 모양 제안은 모두 닫혀요."),
+    asked.awaiting_confirm && h("p", { class: "warn" }, "운영의 복원 확인이 아직 남았어요. 여기서 고른 것은 저장되고, 그 확인까지 끝나야 비서에게 보여요."),
+    asked.assistants.length ? asked.assistants.map(one) : h("p", { class: "calm" }, NOBODY),
+  ], () => api("look_check", { basis: asked.basis, hidden: said() }).catch((err) => { if (err.told) lookCheckDialog(err.message); throw err; }), // refused: ask about what is there now
+  () => toast("숨길 비서를 확인했어요."));
+}
+
 async function looksDialog() {
   let rows, proposals;
   try { ({ looks: rows, proposals } = await api("looks")); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
@@ -2789,6 +2812,9 @@ async function looksDialog() {
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
     h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 이 화면에 쓰이고, 연결된 비서들도 읽을 수 있어요. 숨긴 비서의 모양은 비서에게 보이지 않아요." : NOBODY),
+    state.look_check === "owner" && h("p", { class: "warn" }, "기록을 복원한 뒤 숨길 비서를 확인하기 전이라, 지금은 비서에게 모양을 보여 주지 않아요."),
+    state.look_check === "owner" && button("숨길 비서 확인하기", () => lookCheckDialog(), "primary"),
+    state.look_check === "confirm" && h("p", { class: "warn" }, "운영의 복원 확인이 끝나기 전이라, 지금은 비서에게 모양을 보여 주지 않아요."),
     (proposals || []).map(proposalView), rows.map(line), button("닫기", () => dialog.close())));
   dialog.showModal();
 }
@@ -3543,7 +3569,7 @@ function draw(force = false) {
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
   $("looks-open").textContent = looksLabel();
-  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.look_proposals, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);

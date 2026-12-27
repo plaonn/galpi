@@ -16,7 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "guard"
 RUNTIME = ROOT / "runtime"
-RECOVERY = {"test_backup", "test_exercise_and_trust", "test_journal", "test_recovery_gate",
+RECOVERY = {"test_backup", "test_exercise_and_trust", "test_journal", "test_look_restore", "test_recovery_gate",
             "test_restore_integration", "test_review_repros", "test_unified_backup_ops"}
 HTTP = {"test_drop_proof", "test_f3", "test_files", "test_generations", "test_guards",
         "test_latency", "test_look_proposals", "test_looks", "test_mobile_diag", "test_oauth", "test_preissued", "test_reader", "test_registration",
