@@ -69,10 +69,16 @@ class HistoryIntegration(Permissions):
         self.s.record_answer('elm', passed, '허용')
         # A legacy answer predating permission-card enforcement.
         self.s._run(lambda db, now: self.s._log(db, now, 'elm', passed, '카드', kind='permission'))
+        self.held(t)
+        view = self.c.task(t)
+        review = self.c.about(t)['review_terms']
         before = self.rows()
         items = {x['id']: x for x in lookup(self.s, self.h)['items']}
         self.c.show(self.h)
         self.assertEqual([items[x]['effect'] for x in (first, odd, old, q, passed)], ['deny', 'deny', None, 'grant', None])
+        self.assertEqual(self.c.task(t)['unresolved'], view['unresolved'])
+        self.assertEqual(self.c.about(t)['review_terms'], review)
+        self.held(t)
         self.assertEqual(self.rows(), before)
 
     def test_partial_search_does_not_keep_old_snapshot(self):
