@@ -1,5 +1,6 @@
 """The user's web page: the login, the 갈피 screens (ui/) with the calls they make, and the read-only record pages."""
 
+from contextlib import nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 import gzip
@@ -26,8 +27,10 @@ from admin import hash_password
 from changes import Busy, Changes
 from files import THUMB
 import images
+from kept import Kept
 import latency
 from store import KST, LOOK, USER, Refused
+from turns import Crowded, Turns
 from version_info import VersionMetadataError, VersionRegistry
 
 COOKIE = "__Host-handoff"
@@ -43,6 +46,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 }
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
+READS = {"chats": 0, "tasks": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
 @media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#222220;--text:#ecece7;--dim:#a3a39b;--line:#3a3a36;--warn:#f0986f;--link:#8ab8ec;--new:#57491c}}
@@ -561,6 +565,8 @@ class Web:
         self.version = version if version is not None else VersionRegistry.from_launch(environ={}, clock=clock)
         self.chats, self.wrote = chats, wrote
         self.changes, self.patience = store.changes if store else Changes(), WAIT  # without records nothing is ever written
+        self.turns = Turns()  # of what READS names
+        self.list_now = Kept()  # the list, for more than one screen or question at once
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
             Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/wait", self.wait), Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
@@ -790,7 +796,7 @@ class Web:
             return say({"message": "대화 이름 버전을 확인하세요."}, 400)
         moved = []
         calls = {
-            ("GET", "state", 1): lambda: c.state() | {"brands": {
+            ("GET", "state", 1): lambda: (again[1] if again else self._list_of_all(mark)) | {"brands": {
                 name: {"kind": product} for name, product in read_brands(self.brands).items()},
                 "looks": self.looks.shown() if self.looks else {}},
             ("GET", "looks", 1): lambda: {"looks": self.looks.settings()},
@@ -838,11 +844,21 @@ class Web:
             call = lambda: self._version_history(request.query_params)
         if not call or what[0] == "looks" and not self.looks:
             return say({"message": "없는 주소입니다."}, 404)
-        # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
-        mark = self.changes.version() if request.method == "GET" and what[0] in ("state", "chats", "tasks") else None
+        mark = again = None
         try:
             latency.route(f"api_{request.method}_{what[0]}")  # both are words of the table above, which the call was found in
-            out = await run_in_threadpool(latency.queued(call))
+            if request.method == "GET" and what[0] in READS:
+                again = what[0] == "state" and self._still()
+                async with nullcontext() if again else self.turns.turn(READS[what[0]]):
+                    if not self._logged_in(request):  # the session ran out, or the password was changed, while it waited
+                        return say({"message": "다시 로그인해 주세요."}, 401)
+                    # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
+                    mark = again[0] if again else self.changes.version()
+                    out = await run_in_threadpool(latency.queued(call))
+            else:
+                out = await run_in_threadpool(latency.queued(call))
+        except Crowded:
+            return JSONResponse({"message": "지금은 불러오는 일이 밀려 있습니다. 잠시 뒤 다시 불러옵니다."}, 503, HEADERS | {"Retry-After": "5"})
         except Refused as e:
             return say({"message": str(e)} | ({"left": e.left} if e.left else {}), 409 if request.method == "POST" else 404)
         except VersionMetadataError as e:
@@ -871,6 +887,19 @@ class Web:
         if mark:
             response.headers["X-Mark"] = mark
         return response
+
+    def _still(self):
+        """The kept list with the version it was read at, if it is what would be read now."""
+        return self.list_now.get(self.changes.version(), self.store.members(), int(self.store.clock()))
+
+    def _list_of_all(self, mark):
+        """On a thread, with the turn to read. Whoever waited behind the one that read takes what that one made."""
+        again = self._still()
+        if again and again[0] == mark:
+            return again[1]
+        members, out = self.store.members(), self.chats.state()
+        self.list_now.put(mark, members, getattr(out, "holds", 0), out)
+        return out
 
     @staticmethod
     def _whole(value):

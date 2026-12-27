@@ -205,6 +205,17 @@ class Store:
             latency.wal(self.path)
             return result
 
+    def read(self, work, astray=None, settled=None):
+        """What the owner's screens ask for, over and over: one view of the file, without keeping anybody from writing or waiting for whoever is.
+        It holds everything that was answered as saved before this was asked, and nothing of a write still under way: that one is told of when it is done
+        (changes.py). Only when something is due by now that a write would settle first is it made as a write, by `settled`.
+        astray: says, looking alone, whether more than the overdue watches is due."""
+        def look(db, now):
+            return (True, None) if self._unsettled(db, now) or astray and astray(db) else (False, work(db, now))
+
+        due, out = self._look(look)
+        return (settled or self._run)(work) if due else out
+
     def settle(self):
         self._run(lambda db, now: None)
         self.reader.empty_log()
@@ -596,6 +607,22 @@ class Store:
     def _open_failure(self, db, run):
         return db.execute("SELECT * FROM tasks WHERE run=? AND state='open' AND cause LIKE 'failure:%'", (run,)).fetchone()
 
+    @staticmethod
+    def _cause(r):
+        """The failure a watch is in, by the last check that succeeded."""
+        return f"failure:{r['last_ok'] or 0}"
+
+    def _known(self, db, r, opened):
+        """This failure has its task already, open or over."""
+        return opened["cause"] == self._cause(r) if opened else bool(db.execute("SELECT 1 FROM tasks WHERE run=? AND cause=?", (r["id"], self._cause(r))).fetchone())
+
+    def _unsettled(self, db, now):
+        """Whether _settle would write anything now. A watch that goes on failing has been told of, and is nothing new."""
+        if recovery.is_quarantined(db):
+            return False
+        return any(r["until"] <= now or not self._healthy(r, now) and not self._known(db, r, self._open_failure(db, r["id"]))
+                   for r in db.execute("SELECT * FROM runs WHERE ended_at IS NULL").fetchall())
+
     def _settle(self, db, now, *, only_runs=None):
         if only_runs is None and recovery.is_quarantined(db):
             return
@@ -622,14 +649,16 @@ class Store:
                         db.execute("DELETE FROM recovery_runs WHERE run_id=?", (r["id"],))
             elif not self._healthy(r, now):
                 w = db.execute("SELECT * FROM watches WHERE id=?", (r["watch"],)).fetchone()
-                cause = f"failure:{r['last_ok'] or 0}"
+                cause = self._cause(r)
                 seen = stamp(r["last_ok"]) or "한 번도 성공하지 않음"
                 summary = f"마지막 성공: {seen}. 마지막 오류: {r['last_error'] or '보고 없음'}"
                 opened = self._open_failure(db, r["id"])
-                if opened and opened["cause"] != cause:  # recovered and failed again: same open task
+                if self._known(db, r, opened):
+                    continue
+                if opened:  # recovered and failed again: same open task
                     db.execute("UPDATE tasks SET cause=?,summary=?,next_action=? WHERE id=?", (cause, summary, REPAIR, opened["id"]))
                     self._log(db, now, "system", f"T-{opened['id']}", "다시 실패", opened["turn"], summary=summary)
-                elif not db.execute("SELECT 1 FROM tasks WHERE run=? AND cause=?", (r["id"], cause)).fetchone():
+                else:
                     tid = self._new_task(
                         db, now, "system", f"추적 조치 필요: {w['title']}"[:200],
                         f"W-{w['id']} ‘{w['condition']}’ 추적이 허용 공백을 넘겨 조회되지 않았습니다.",
