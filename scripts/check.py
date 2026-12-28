@@ -171,6 +171,11 @@ def main():
             env["PYTHONWARNINGS"] = "error"
         if args.mode in BROWSERS:
             env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+        legacy_fixture = os.environ.get("GALPI_LEGACY_8C67A236_RUNTIME")
+        if args.mode == "core" and not legacy_fixture:
+            parser.error("core shard requires GALPI_LEGACY_8C67A236_RUNTIME prepared before network isolation")
+        if legacy_fixture:
+            env["GALPI_LEGACY_8C67A236_RUNTIME"] = legacy_fixture
         command = "import check, sys; sys.exit(check.run(sys.argv[1]))"
         env["PYTHONPATH"] += os.pathsep + str(GUARD.parent)
         return subprocess.call([sys.executable, "-c", command, args.mode], env=env,

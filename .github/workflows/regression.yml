@@ -45,7 +45,10 @@ jobs:
       - name: Checkout tested revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Prepare verified legacy 8c67a236 runtime fixture
+        run: python3 scripts/prepare_legacy_fixture.py --repo "$GITHUB_WORKSPACE" --dest "$RUNNER_TEMP/legacy-8c67a236" --clean
       - name: Build pinned test image
         run: docker build --tag galpi-ci --file .github/ci/Dockerfile runtime
       - name: Run synthetic runtime shard without a network
@@ -54,7 +57,10 @@ jobs:
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp:rw,exec,size=2g --shm-size 1g
-          --volume "$GITHUB_WORKSPACE:/source:ro" --workdir /source --env CI=true
+          --volume "$GITHUB_WORKSPACE:/source:ro"
+          --volume "$RUNNER_TEMP/legacy-8c67a236/runtime:/legacy-8c67a236-runtime:ro"
+          --workdir /source --env CI=true
+          --env GALPI_LEGACY_8C67A236_RUNTIME=/legacy-8c67a236-runtime
           galpi-ci sh -c 'python scripts/check.py plan && python scripts/check.py "$1"' shard "$SHARD"
 
   # The required status check. It runs even when a job above fails or is cancelled, so it cannot pass by being skipped.

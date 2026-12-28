@@ -1,8 +1,10 @@
 """The one-time change of form of old review records, on synthetic records only."""
 from contextlib import closing
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +22,28 @@ from store import Refused, USER
 from test_cards import CardCase
 
 TOOL = Path(migration.__file__).with_name("review_cutover.py")
+
+
+def _legacy_fixture_module():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "prepare_legacy_fixture.py"
+    spec = importlib.util.spec_from_file_location("prepare_legacy_fixture", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _isolated_python_env(exclude_dir: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if "PYTHONPATH" in env:
+        excluded = exclude_dir.resolve()
+        kept = [p for p in env["PYTHONPATH"].split(os.pathsep) if p and Path(p).resolve() != excluded]
+        if kept:
+            env["PYTHONPATH"] = os.pathsep.join(kept)
+        else:
+            env.pop("PYTHONPATH", None)
+    return env
 
 
 class Forms(CardCase):
@@ -780,9 +804,12 @@ class Forms(CardCase):
         # 1) No-copy message holds (long, secret-shaped, indirect) match 8c67a236 identically.
         # 2) Non-message holds with an earlier user_button release (0 < M < P) diverge on 8c67a236
         #    (pos collapses to 0 and flips held->released), proving the --readers-upgraded fence is mandatory.
+        # In official hermetic CI (no git binary, --network none), a provenance- and SHA-256-verified
+        # read-only fixture is mounted via GALPI_LEGACY_8C67A236_RUNTIME; in local git clones, the exact
+        # commit 8c67a236 is verified and archived directly from git. Never skips.
         repo_root = Path(__file__).resolve().parents[1]
-        if subprocess.run(["git", "cat-file", "-e", "8c67a236^{commit}"], cwd=repo_root, capture_output=True).returncode != 0:
-            self.skipTest("8c67a236 commit not present in local git object store")
+        legacy_fixture = _legacy_fixture_module()
+        fixture_env = os.environ.get(legacy_fixture.ENV_VAR)
         long_t = self.spoken("긴원문", "검수 필요 " + "가" * (migration.QUOTE + 10))
         # Pure non-message hold (task field) AFTER an earlier user_button release at M_rel < P_hold:
         # create a task with neutral title, release at M_rel, advance messages, then set title to '검수 필요' before freeze
@@ -812,10 +839,11 @@ class Forms(CardCase):
 
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            old_repo = td / "old_8c67a236"
-            old_repo.mkdir()
-            tar = subprocess.run(["git", "archive", "8c67a236", "runtime"], cwd=repo_root, capture_output=True, check=True)
-            subprocess.run(["tar", "-xf", "-", "-C", str(old_repo)], input=tar.stdout, check=True)
+            if fixture_env:
+                old_runtime = Path(fixture_env)
+                self.assertEqual(legacy_fixture.verify_runtime_dir(old_runtime), legacy_fixture.LEGACY_RUNTIME_SHA256)
+            else:
+                old_runtime = legacy_fixture.export_fixture(repo_root, td / "old_8c67a236")
 
             data = td / "data"
             data.mkdir()
@@ -845,8 +873,12 @@ class Forms(CardCase):
             eval_code = textwrap.dedent("""
                 import json, sys
                 from contextlib import closing
-                sys.path.insert(0, sys.argv[1])
+                from pathlib import Path
+                expected_dir = Path(sys.argv[1]).resolve()
+                sys.path.insert(0, str(expected_dir))
                 import store, chat
+                assert Path(store.__file__).resolve().parent == expected_dir, store.__file__
+                assert Path(chat.__file__).resolve().parent == expected_dir, chat.__file__
                 s = store.Store(sys.argv[2], lambda: {"elm", "lark"}, clock=lambda: 1000)
                 c = chat.Chats(s)
                 out = {}
@@ -860,8 +892,9 @@ class Forms(CardCase):
             check_tasks = [long_t, nm_prior, nm_same]
             cur_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(TOOL.parent), str(db_file),
                                                  json.dumps(check_tasks)], capture_output=True, text=True, check=True).stdout)
-            old_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(old_repo / "runtime"), str(db_file),
-                                                 json.dumps(check_tasks)], capture_output=True, text=True, check=True).stdout)
+            old_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(old_runtime), str(db_file),
+                                                 json.dumps(check_tasks)], env=_isolated_python_env(TOOL.parent),
+                                                capture_output=True, text=True, check=True).stdout)
             # 1. Message-backed no-copy hold: IDENTICAL on 8c67a236 and current
             self.assertEqual(cur_out[long_t], old_out[long_t])
             self.assertEqual(cur_out[long_t][0], "held")
@@ -877,3 +910,39 @@ class Forms(CardCase):
                                       capture_output=True, text=True)
             self.assertEqual(restored.returncode, 0, restored.stderr)
             self.assertTrue(json.loads(restored.stdout)["restored"])
+
+    def test_legacy_8c67a236_fixture_verification_rejects_tampering_and_missing_git(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        legacy_fixture = _legacy_fixture_module()
+        fixture_env = os.environ.get(legacy_fixture.ENV_VAR)
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            if fixture_env:
+                copy_dir = td / "copy_runtime"
+                shutil.copytree(Path(fixture_env), copy_dir)
+                os.chmod(copy_dir, 0o755)
+                os.chmod(copy_dir / "chat.py", 0o644)
+            else:
+                copy_dir = legacy_fixture.export_fixture(repo_root, td / "exported")
+            self.assertEqual(legacy_fixture.verify_runtime_dir(copy_dir), legacy_fixture.LEGACY_RUNTIME_SHA256)
+
+            # Single-byte tamper must fail hash verification
+            target = copy_dir / "chat.py"
+            original = target.read_bytes()
+            target.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+                legacy_fixture.verify_runtime_dir(copy_dir)
+            target.write_bytes(original)
+            self.assertEqual(legacy_fixture.verify_runtime_dir(copy_dir), legacy_fixture.LEGACY_RUNTIME_SHA256)
+
+            # Extra file must fail file-count verification
+            extra = copy_dir / "_unexpected.py"
+            extra.write_text("# stray\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "file count mismatch"):
+                legacy_fixture.verify_runtime_dir(copy_dir)
+            extra.unlink()
+
+            # Missing git when fixture env is absent must fail hard (never skip)
+            with patch.object(legacy_fixture.subprocess, "run", side_effect=FileNotFoundError("git")):
+                with self.assertRaisesRegex(RuntimeError, "git binary not available"):
+                    legacy_fixture.export_fixture(repo_root, td / "no_git")
