@@ -213,6 +213,91 @@ class CombinedH144H145H146(test_ui.Page):
                 page2.wait_for_url("**/records")
                 page2.close()
 
+    def test_pin_shortcut_under_deep_folded_tree_preserves_order_and_mobile_56px_44x28_targets(self):
+        ids = self.grow(
+            "여행",
+            ("숙소", "여행"),
+            ("조식", "숙소"),
+            ("창가", "숙소"),
+            "순서A",
+            "순서B",
+        )
+        for cid in ids.values():
+            self.c.seen(cid, 1 << 40)
+        # Reorder user sibling order: 순서B above 순서A under H-1
+        order_seen = self.c.state()["sibling_order"]["H-1"]["seen"]
+        self.c.reorder(ids["순서B"], "H-1", order_seen, "up")
+        # Pin deep branch 조식 and reordered sibling 순서B; add unread to 창가 later
+        self.c.pin(ids["조식"], True)
+        self.c.pin(ids["순서B"], True)
+        expected_order_h1 = [c["id"] for c in self.c.state()["chats"] if c["parent"] == "H-1"]
+        self.assertLess(expected_order_h1.index(ids["순서B"]), expected_order_h1.index(ids["순서A"]))
+        self.assertEqual(next(c for c in self.c.state()["chats"] if c["id"] == ids["조식"])["parent"], ids["숙소"])
+
+        for width in (320, 390, 1280):
+            with self.subTest(width=width):
+                seen_calls = []
+                _ctx, page = self.open_page(width, 844 if width < 500 else 850, url=self.url)
+                page.on("request", lambda req: seen_calls.append(req.url) if "/api/seen/" in req.url else None)
+                page.locator(".chats:visible .chat-row").first.wait_for()
+                row = lambda name: page.locator(".chats:visible .branch-row", has=page.locator("strong", has_text=re.compile(f"^{re.escape(name)}$")))
+                names = lambda: page.locator(".chats:visible section.who[aria-label='elm'] .branch-row strong").all_inner_texts()
+
+                # Original hierarchy and user sibling order preserved with Pin (no tree move)
+                self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "창가", "순서B", "순서A"])
+                self.assertEqual(seen_calls, [])
+
+                # Fold 여행 -> deep pinned 조식 stays accessible flat with parent hint, no duplicate counts, no read mutation
+                self.press(row("여행").locator(".arrow"))
+                self.assertEqual(names(), ["elm", "여행", "조식", "순서B", "순서A"])
+                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
+                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "2")  # 숙소, 창가
+                self.assertEqual(row("여행").locator(".marks .badge, .mail.is-new").count(), 0)
+                self.assertEqual(seen_calls, [])
+
+                # Fold root elm too -> deep pinned 조식 and 순서B remain accessible as flat shortcuts!
+                self.press(row("elm").locator(".arrow"))
+                self.assertEqual(names(), ["elm", "조식", "순서B"])
+                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
+                self.assertEqual(row("순서B").locator(".under").count(), 0)
+                self.assertEqual(row("조식").locator(".chat-row").get_attribute("href"), f"#chat/{ids['조식']}")
+                self.assertEqual(seen_calls, [])
+
+                # Navigating via shortcut opens 조식 WITHOUT mutating stored folded preferences in localStorage
+                folds_before = page.evaluate("() => localStorage.getItem('branches')")
+                self.press(row("조식").locator(".chat-row"))
+                page.locator(".head h1", has_text="조식").wait_for()
+                self.assertEqual(page.evaluate("() => localStorage.getItem('branches')"), folds_before)
+                if width < 500:
+                    self.press(page.locator(".head a.back"))
+                    page.locator(".chats:visible .chat-row").first.wait_for()
+
+                # Compact mobile 56px row + 44x28 menu below title (no overlap) + target spacing + keyboard focus
+                self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
+                if width < 500:
+                    for name in ("조식", "순서B"):
+                        r = row(name)
+                        rb = r.bounding_box()
+                        title = r.locator(".row-top").bounding_box()
+                        menu = r.locator(".row-more").bounding_box()
+                        marks = r.locator(".marks").bounding_box()
+                        self.assertEqual(round(rb["height"]), 56)
+                        self.assertEqual((round(menu["width"]), round(menu["height"])), (44, 28))
+                        self.assertGreaterEqual(menu["y"], title["y"] + title["height"] - 0.5)
+                        self.assertLessEqual(marks["x"] + marks["width"], menu["x"] + 1)
+
+                # Keyboard menu open/close on pinned shortcut preserves focus return
+                more = row("조식").locator(".row-more")
+                more.focus()
+                page.keyboard.press("Enter")
+                pop = page.locator(".row-menu:popover-open")
+                pop.wait_for()
+                self.assertIn("Pin 해제", pop.get_by_role("menuitem").all_inner_texts())
+                page.keyboard.press("ArrowDown")
+                page.keyboard.press("Escape")
+                pop.wait_for(state="hidden")
+                self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
+
 
 class CombinedH144H145H146WebKit(CombinedH144H145H146):
     engine = "webkit"

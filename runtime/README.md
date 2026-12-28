@@ -127,7 +127,7 @@ A branch can also carry an optional purpose (지향점): one line of at most 200
 
 ## Pinned branches
 
-The user can pin a branch from its menu to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review or responsibility. The branch's assistant cannot put it away: `change_chat` refuses, and `read_chat` and `my_chats` say so under `archive`. The user can, and the pin stays with it. Under a folded branch the list still shows, flat and once each, what is below that waits for the user, is unread or is pinned.
+The user can pin a branch from its menu as a shortcut to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review, responsibility, or archive policy: existing real archive guards (unanswered user words, open tasks, open questions) remain unchanged, and pinning adds no separate assistant archive restriction. Archiving and reopening preserve the pin by default, and the user can unpin at any time (including while archived). Under a folded branch the list surfaces, flat and once each with a parent hint, what is below that waits for the user, is unread or is pinned without duplicating counts or changing read/expanded state. An older database gains an empty `pins` table on upgrade without data loss; older code ignores the table, and backup/restore preserves it with the records database.
 
 ## How assistants look
 

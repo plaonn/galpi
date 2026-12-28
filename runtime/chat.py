@@ -168,7 +168,6 @@ SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing 
 # same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
 ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
-PINNED = "사용자가 Pin한 갈래"
 ANSWERED, ANSWERS = "‘{}’에는 이렇게 답했어: {}", {"grant": "허용", "deny": "허용하지 않음"}  # for the two buttons of a permission question
 USE_BUTTONS = "권한을 묻는 {}에는 버튼으로만 답합니다. 아직 {}하지 않았습니다. 적은 말은 ‘직접 쓰기 · 물어보기’로 보내 주세요."
 STALE_SCREEN = "화면이 바뀌어 아직 정하지 않았습니다. 새로고침해 각 선택이 허용인지 확인하고 다시 골라 주세요."
@@ -2987,7 +2986,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         mine, users = self._holding(db, c, c["who"]), self._holding(db, c, USER)
         refs = {"words": lambda: {"messages": [m["id"] for m in mine["words"]]},
                 "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]}}
-        blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]] + ([{"why": PINNED}] if self._pinned(db, c["id"]) else [])
+        blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
     def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
@@ -3027,8 +3026,6 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             elif waiting:
                 raise Refused("비서가 아직 답하지 않은 메시지가 있어 보관할 수 없습니다.", {"waiting": len(waiting)})
             below = len(held["below"])
-            if me != USER and archived and not c["archived_at"] and self._pinned(db, c["id"]):
-                raise Refused(f"{PINNED}라 보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다.")
             if archived and not c["archived_at"] and not (anyway and me == USER):
                 counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below}
                 left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
@@ -3872,8 +3869,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         return db.execute("SELECT 1 FROM pins WHERE chat=?", (chat,)).fetchone() is not None
 
     def pin(self, ref, pinned):
-        """The user's alone. A pinned branch stays where it is, with what is read, asked and owed as it was; a folded one above still shows
-        it, and its assistant cannot put it away. The user can, and the pin stays with it."""
+        """The user's alone. A pin is a shortcut only: the branch stays where it is with its parent, order, read mark, review,
+        responsibility, and existing archive guards unchanged. Archiving and reopening preserve the pin by default; the user can unpin anytime."""
         def work(db, now):
             c = self._chat(db, ref)
             if c["base"]:
