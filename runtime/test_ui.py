@@ -1570,6 +1570,8 @@ class Points(Page):
     def leads_after(self, page, ref):
         page.goto(self.url + "#now")
         page.goto(self.url + f"#chat/{ref}")
+        # A reload that comes before the screen has taken the address up can, in Chromium, bring back the one before it.
+        self.until(f"#chat/{ref}", lambda: page.evaluate("() => history.state?.hash"))
         page.reload()
         page.get_by_role("button", name="갈래 메뉴").click()
         return self.leads(page)
