@@ -155,6 +155,17 @@ class Whose(StepCase):
         self.assertNotIn("steps", self.c.read(self.branch))
         self.assertEqual(self.version(), 1)
 
+    def test_the_walk_of_a_row_is_over_every_live_step_as_the_list_says_it(self):
+        self.assertNotIn("walk", self.row())  # no list
+        step = self.change(ADD("표 사기"))["steps"][0]["step"]
+        for status, walk in (("todo", "todo"), ("doing", "doing"), ("done", "done")):
+            if status != "todo":
+                self.change({"do": "status", "step": step, "status": status, "evidence": "확인"})
+            self.assertEqual(self.row()["walk"], walk)
+        self.change({"do": "remove", "step": step})
+        self.assertNotIn("walk", self.row())  # a list with nothing left on it
+        self.assertNotIn("walk", self.row(self.home["elm"]))
+
     def test_the_base_conversation_has_none(self):
         self.refused("기본 대화", self.c.change_steps, "elm", self.home["elm"], 0, "r", [ADD("x")])
 
@@ -165,7 +176,7 @@ class Whose(StepCase):
         self.change(ADD("표 사기", status="doing", evidence="예매 화면을 엶"))
         self.assertEqual((count(), self.c.waiting("elm")), (before, waiting))
         after = self.row()
-        self.assertEqual({k: v for k, v in after.items() if k != "steps"}, row)  # unread, turns, active and the rest are as they were
+        self.assertEqual({k: v for k, v in after.items() if k not in ("steps", "walk")}, row)  # unread, turns, active and the rest are as they were
         self.assertEqual(self.c.state()["stalled"], [])
 
     def test_editing_a_branch_put_away_does_not_bring_it_back(self):

@@ -1830,23 +1830,25 @@ function fold(key, title, ...content) {
 const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).length;
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
-/** At the right of every row a place of its own for each kind of state, empty or not, so that nothing moves when one comes or goes:
- * what the user has to do, what there is to read, and what goes on. under: the same of the branches folded away below, after a +.
- * One place holds what goes on: the first of these is shown and all of them are said. */
+/** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
+ * one envelope for what is read or not, and after them what can be done with the row. under: the same of the branches folded away below. */
 function marks(own, under = NONE) {
-  const cell = (slot, kind, text, said) => h("span", { class: "slot", "data-slot": slot }, text && h("span", { class: `badge ${kind}`, role: "img", "aria-label": said, title: said }, text));
-  const both = (name, n, more) => `${name} ${n ? Math.min(n, 99) : ""}${more ? `+${Math.min(more, 99)}` : ""}`;
-  const counted = (slot, kind, name, said, n = 0, more = 0) => (n || more
-    ? cell(slot, `${kind} ${n ? "" : "below"}`, both(name, n, more), [n && `${said} ${n}`, more && `하위 ${said} ${more}`].filter(Boolean).join(", ")) : cell(slot));
-  const s = own.steps, now = [
-    !own.turns && own.over > 0 && ["", "이야기", `이야기 중 ${own.over}`],
-    s?.state === "doing" && ["on step", "진행", "걸음 진행 중"],
-    !own.turns && !own.over && own.active > 0 && ["num work", `진행 ${Math.min(own.active, 99)}`, `진행 중인 작업 ${own.active}개`],
-    s?.state === "remaining" && ["step", `남음 ${Math.min(s.remaining, 99)}`, `남은 걸음 ${s.remaining}`],
-    !under.turns && !under.unread && under.over > 0 && ["below", `이야기 +${Math.min(under.over, 99)}`, `하위 이야기 중 ${under.over}`]].filter(Boolean);
-  return h("span", { class: "marks" }, counted("mine", "mine", "내 차례", "내 차례", own.turns, under.turns), counted("new", "on", "새 글", "새 메시지", own.unread, under.unread),
-    now.length ? cell("now", now[0][0], now[0][1], now.map((x) => x[2]).join(", ")) : cell("now"));
+  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
+  const turns = said("내 차례", own.turns, under.turns), unread = said("새 메시지", own.unread, under.unread) || "읽음";
+  return h("span", { class: "marks" },
+    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: `badge mine ${own.turns ? "" : "below"}`, role: "img", "aria-label": turns, title: turns }, "내 차례")),
+    h("span", { class: "slot", "data-slot": "new" }, mail(own.unread ? "is-new" : under.unread ? "is-new is-below" : "is-read", unread)));
 }
+function mail(state, label) {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true" });
+  svg.append(...(state === "is-read" ? [make("path", { d: "M2 6.5 8 2.5l6 4v7H2z M2 6.5l6 4 6-4" })]
+    : [make("rect", { x: 1.5, y: 3.5, width: 13, height: 9, rx: 1.5 }), make("path", { class: "flap", d: "m2 4.5 6 4.5 6-4.5" })]));
+  return h("span", { class: `mail ${state}`, role: "img", "aria-label": label, title: label }, svg);
+}
+/** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
+const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };
+const ring = (walk) => walk && h("span", { class: "walk-ring", "data-walk": walk, "aria-hidden": "true" });
 /** When something was last said or done there. The words go on with the time, in place: see drawTimes. */
 const lastAt = (c) => h("time", { class: "when", "data-when": c.id, dateTime: c.moved_at, title: `마지막 활동 ${moment(c.moved_at)}` }, h("span", { class: "sr-only" }, "마지막 활동 "), h("span", {}, ago(c.moved_at)));
 /** Only the words that changed, so that time passing draws nothing again and takes no focus, scroll or selection with it. */
@@ -1860,8 +1862,8 @@ function drawTimes() {
     if (el.getAttribute("datetime") !== c.moved_at) el.setAttribute("datetime", c.moved_at);
   }
 }
-/** Beside the time: a small number for what only goes on. It is spelled out for the pointer and for screen readers. */
-const num = (kind, n, text) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, String(n));
+/** A small number for what only goes on. It is spelled out for the pointer and for screen readers. */
+const num = (kind, n, text, shown = String(n)) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, shown);
 const works = (c) => c.active > 0 && !c.turns && !talksIn(c) && `진행 중인 작업 ${c.active}개`;
 const below = (c) => state.chats.filter((x) => x.parent === c.id); // in the order chosen under this parent
 /** A branch put away is shown when the user wants to see those too, while it is open, and for as long as one still in use hangs below it. */
@@ -1905,7 +1907,7 @@ function setTree(change) {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
   draw(true);
 }
-/** What a folded branch does not show: [the counts for its places on the right, the number of branches for beside the time]. */
+/** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
 function inside(kids, current) {
   const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
   kids.forEach(add);
@@ -1925,16 +1927,23 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) 
   const kids = below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
   const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = draftsUnder(c, current), all = [...seen, ...begun], next = all.findIndex((x) => way.has(x.at ? draftKey(x.id) : x.id));
   const [hidden, count] = inside(rest, current);
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
-    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } });
+  const walk = c.walk && WALK[c.walk];
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, !c.base && ring(c.walk));
+  const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"), count));
-  const places = marks({ turns: c.turns, unread: c.unread, over: talksIn(c), active: c.active, steps: c.steps }, hidden);
+    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+      !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
+      !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
+      work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
+      walk && h("span", { class: "sr-only" }, ` ${walk}`)));
+  const places = marks({ turns: c.turns, unread: c.unread }, hidden);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
-    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true" })),
+    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, ring(c.walk))),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
+    count,
     c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
@@ -2186,7 +2195,8 @@ function hiddenGroup(names, current, who) {
   return h("div", { class: "tucked" }, h("button", { class: "tucked-head", type: "button", "data-tucked": "", "aria-expanded": String(open),
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ tucked: !open }); (box.isConnected ? box : main).querySelector("[data-tucked]")?.focus({ preventScroll: true }); } },
   h("span", { class: "tucked-name" }, `숨긴 비서 (${names.length})`),
-  marks({ turns, unread, over })),
+  !turns && over > 0 && num("talk", over, `이야기 중 ${over}`, `이야기 ${over}`),
+  marks({ turns, unread })),
   (open ? names : names.filter((n) => n === here)).map(who));
 }
 
