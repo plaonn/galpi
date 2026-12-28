@@ -154,6 +154,7 @@ function clearAnswers() {
 function toLogin() {
   clearAnswers(); // what was read in that session goes with it
   chatScroll.clear();
+  clearNavPlaces();
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
 }
@@ -733,9 +734,13 @@ addEventListener("pageshow", (e) => { // brought back whole by "back": what was 
   if (!e.persisted) return;
   clearAnswers();
   chatScroll.clear();
+  syncNavFromHistory();
   for (const id of [...smalls.keys(), ...larges.keys()]) forget(id);
   drawn = "";
   refresh();
+});
+addEventListener("pagehide", () => {
+  saveViewPlace();
 });
 /** For good, and said so before it is done, with what it does not reach. */
 function deleteDialog(f) {
@@ -2839,13 +2844,13 @@ function newScreen({ id }) {
     }
   };
   const go = (to, label, target) => h("p", { class: "foot-note" }, h("span", {}, label), button(drafts.get(key)?.trim() ? `쓰던 글을 가지고 ${to}` : to, target, "small"));
-  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); location.replace(chatHash(there)); })
-    : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); location.replace(newHash(above.id)); })
+  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); replaceRoute(chatHash(there)); })
+    : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); replaceRoute(newHash(above.id)); })
       : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
-        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); location.replace(newHash(root.id)); })
+        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
           : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
             keepFresh(id, "");
-            if (route().key === draftKey(id)) location.replace(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { location.hash = chatHash(out.id); }]);
+            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { navigateTo(chatHash(out.id), { origin: "new" }); }]);
           } }));
   return [head(newName(o), pathTo(above), cameFrom, avatar(above.who)),
     h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
@@ -3770,11 +3775,194 @@ function unsentBox() {
 
 /* ---------- drawing ---------- */
 
-function route() {
-  const [screen, id, message, from] = location.hash.slice(1).split("/");
+function routeOfHash(hash) {
+  const [screen, id, message, from] = (hash || "").slice(1).split("/");
   if (screen === "new" && /^[HP]-\d+$/.test(id)) return { screen, id, key: draftKey(id) };
   return ["chat", "task"].includes(screen) && id ? { screen, id, message, from: /^T-\d+$/.test(from) ? from : null, key: `${screen}/${id}` } : { screen: "chats", key: "chats" };
 }
+function route() {
+  return routeOfHash(location.hash);
+}
+
+/* ---------- navigation history & per-entry scroll state ---------- */
+
+const NAV_VERSION = 1;
+const NAV_TAB_KEY = "galpi:nav:tab";
+const NAV_PLACES_KEY = "galpi:nav:places";
+const NAV_MAX_PLACES = 64;
+
+const navTabId = (() => {
+  try {
+    let id = sessionStorage.getItem(NAV_TAB_KEY);
+    if (!id) {
+      id = newOnce().slice(0, 16);
+      sessionStorage.setItem(NAV_TAB_KEY, id);
+    }
+    return id;
+  } catch {
+    return newOnce().slice(0, 16);
+  }
+})();
+
+const entryPlaces = new Map();
+function readNavPlaces() {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(NAV_PLACES_KEY) || "null");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    entryPlaces.clear();
+    for (const [k, v] of Object.entries(raw)) {
+      if (v && typeof v === "object") entryPlaces.set(k, v);
+    }
+  } catch { /* sessionStorage unavailable */ }
+}
+function writeNavPlaces() {
+  while (entryPlaces.size > NAV_MAX_PLACES) entryPlaces.delete(entryPlaces.keys().next().value);
+  try {
+    sessionStorage.setItem(NAV_PLACES_KEY, JSON.stringify(Object.fromEntries(entryPlaces)));
+  } catch { /* sessionStorage unavailable */ }
+}
+function saveNavPlace(entryId, snapshot) {
+  if (!entryId || !snapshot) return;
+  entryPlaces.delete(entryId);
+  entryPlaces.set(entryId, snapshot);
+  writeNavPlaces();
+}
+function clearNavPlaces() {
+  entryPlaces.clear();
+  try { sessionStorage.removeItem(NAV_PLACES_KEY); } catch { /* ignore */ }
+}
+readNavPlaces();
+
+const routeType = (r = route()) => (r.screen === "chats" ? "list" : r.screen);
+const isOwnNavState = (s) => Boolean(s && typeof s === "object" && s.galpiNav === NAV_VERSION && s.tabId === navTabId && typeof s.entryId === "string" && typeof s.seq === "number");
+let navCurrent = null, navSeqCounter = 0, navMode = "initial", navRestoredEntryId = null;
+let pendingNavOrigin = null, lastHandledHash = "", lastHandledEntryId = null;
+
+function newEntryId(seq) {
+  return `${navTabId}:${seq}:${newOnce().slice(0, 8)}`;
+}
+function makeNavState({ seq, entryId, r = route(), hash = location.hash, origin = "direct", parentSeq = null, canPopBack = false }) {
+  return {
+    galpiNav: NAV_VERSION,
+    tabId: navTabId,
+    seq,
+    entryId,
+    routeKey: r.key,
+    hash: hash || "",
+    type: routeType(r),
+    origin,
+    parentSeq,
+    canPopBack: Boolean(canPopBack),
+  };
+}
+function hydrateNavEntry(entry) {
+  if (!entry) return;
+  const snap = entryPlaces.get(entry.entryId);
+  if (!snap || snap.routeKey !== entry.routeKey) return;
+  if (entry.routeKey === "chats") {
+    if (typeof snap.listScrollTop === "number") listScroll.set("chats", snap.listScrollTop);
+    if (typeof snap.listFocus === "string") listFocus.set("chats", snap.listFocus);
+    if (typeof snap.turnExpanded === "boolean") turnExpanded = snap.turnExpanded;
+    if (typeof snap.diagOpen === "boolean") {
+      if (snap.diagOpen) opened.add("diag"); else opened.delete("diag");
+    }
+  } else if (entry.routeKey.startsWith("chat/") && snap.chatPlace) {
+    chatScroll.set(entry.routeKey.slice(5), snap.chatPlace);
+  }
+}
+function initNav() {
+  const r = route();
+  const existing = history.state;
+  if (isOwnNavState(existing) && existing.routeKey === r.key) {
+    navCurrent = existing;
+    navSeqCounter = Math.max(navSeqCounter, existing.seq);
+    navMode = "reload";
+    hydrateNavEntry(navCurrent);
+  } else {
+    navSeqCounter = 0;
+    navCurrent = makeNavState({ seq: 0, entryId: newEntryId(0), r, hash: location.hash, origin: "direct", parentSeq: null, canPopBack: false });
+    navMode = "initial";
+    try { history.replaceState(navCurrent, "", location.href); } catch { /* ignore */ }
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+}
+function syncNavFromHistory() {
+  const r = route();
+  const st = history.state;
+  if (isOwnNavState(st) && st.routeKey === r.key) {
+    navCurrent = st;
+    navSeqCounter = Math.max(navSeqCounter, st.seq);
+    navMode = "pop";
+    navRestoredEntryId = null;
+    hydrateNavEntry(navCurrent);
+  } else {
+    navSeqCounter += 1;
+    navCurrent = makeNavState({ seq: navSeqCounter, entryId: newEntryId(navSeqCounter), r, hash: location.hash, origin: "direct", parentSeq: null, canPopBack: false });
+    navMode = "initial";
+    try { history.replaceState(navCurrent, "", location.href); } catch { /* ignore */ }
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+}
+function isSameDestination(targetHash) {
+  const curHash = location.hash || "";
+  const nextHash = targetHash || "";
+  if (curHash === nextHash) return true;
+  if (routeOfHash(curHash).screen === "chats" && routeOfHash(nextHash).screen === "chats") return true;
+  return false;
+}
+function navigateTo(hash, opts = {}) {
+  const target = hash || "#chats";
+  if (isSameDestination(target)) {
+    const r = routeOfHash(target);
+    if (r.message) { sought = r.message; if (state) draw(true); }
+    else if (opts.refresh) refresh(true);
+    return false;
+  }
+  pendingNavOrigin = opts.origin || (navCurrent ? navCurrent.type : "in-app");
+  location.hash = target;
+  return true;
+}
+function replaceRoute(hash, opts = {}) {
+  const target = hash || "#chats";
+  const r = routeOfHash(target);
+  const prev = navCurrent;
+  const seq = prev ? prev.seq : 0;
+  const next = makeNavState({
+    seq,
+    entryId: newEntryId(seq),
+    r,
+    hash: target,
+    origin: opts.origin || prev?.origin || "direct",
+    parentSeq: prev ? prev.parentSeq : null,
+    canPopBack: Boolean(prev?.canPopBack),
+  });
+  try { history.replaceState(next, "", target); } catch { location.replace(target); return; }
+  navCurrent = next;
+  navMode = "replace";
+  navRestoredEntryId = null;
+  lastHandledHash = location.hash;
+  lastHandledEntryId = next.entryId;
+  applyRouteChange(prev?.hash || "");
+}
+function goBack(fallbackHash = "#chats") {
+  if (navCurrent?.canPopBack && history.length > 1) {
+    history.back();
+    return true;
+  }
+  navigateTo(fallbackHash, { origin: navCurrent ? navCurrent.type : "direct" });
+  return false;
+}
+window.galpiNav = Object.freeze({
+  route,
+  current: () => (navCurrent ? { ...navCurrent } : null),
+  canPopBack: () => Boolean(navCurrent?.canPopBack),
+  navigate: (hash, opts) => navigateTo(hash, opts),
+  replace: (hash, opts) => replaceRoute(hash, opts),
+  goBack: (fallback = "#chats") => goBack(fallback),
+  goHome: (opts) => navigateTo("#chats", { origin: opts?.origin || "home" }),
+});
 
 let current = null; // the answer of the server the screen shows
 const firstRead = new Map(); // chat -> what had been read when it was opened, so the "new" line stays put
@@ -3897,6 +4085,17 @@ function restoreChatPlace(box, place) {
 }
 
 function saveViewPlace() {
+  for (const box of main.querySelectorAll("textarea[data-key]")) {
+    const k = box.dataset.key;
+    if (!k) continue;
+    if (k.startsWith("new/")) {
+      if (state && box.value !== (drafts.get(k) || "")) keepFresh(k.slice(4), box.value, origin(k.slice(4)).at?.id);
+    } else if (box.value !== (drafts.get(k) || "")) {
+      if (box.value) drafts.set(k, box.value);
+      else drafts.delete(k);
+    }
+  }
+  const entryId = navCurrent?.entryId;
   if (onScreen === "chats") {
     const sc = main.querySelector(".scroll");
     if (sc) listScroll.set(onScreen, sc.scrollTop);
@@ -3904,18 +4103,33 @@ function saveViewPlace() {
     const sel = spotSelector(active);
     if (sel) listFocus.set(onScreen, sel);
     else listFocus.delete(onScreen);
+    if (entryId && navCurrent.routeKey === "chats") {
+      saveNavPlace(entryId, {
+        routeKey: "chats",
+        listScrollTop: sc ? sc.scrollTop : (listScroll.get("chats") ?? 0),
+        listFocus: sel || null,
+        turnExpanded,
+        diagOpen: opened.has("diag"),
+      });
+    }
     return;
   }
   if (onScreen?.startsWith("chat/")) {
     const id = onScreen.slice(5), sc = main.querySelector(".scroll");
-    if (sc && !sc.classList.contains("early") && current?.chat?.id === id) chatScroll.set(id, captureChatPlace(sc));
+    if (sc && !sc.classList.contains("early") && current?.chat?.id === id) {
+      const place = captureChatPlace(sc);
+      chatScroll.set(id, place);
+      if (entryId && navCurrent.routeKey === onScreen) saveNavPlace(entryId, { routeKey: onScreen, chatPlace: place });
+    }
     return;
   }
   if (earlyData && earlyShown({ key: earlyData.key })) {
     const sc = main.querySelector(".scroll.early");
     if (sc) {
       const moved = Math.abs(sc.scrollTop - earlyData.restoredTop) > 2;
-      chatScroll.set(earlyData.id, moved ? captureChatPlace(sc) : earlyData.savedPlace);
+      const place = moved ? captureChatPlace(sc) : earlyData.savedPlace;
+      chatScroll.set(earlyData.id, place);
+      if (entryId && navCurrent.routeKey === earlyData.key) saveNavPlace(entryId, { routeKey: earlyData.key, chatPlace: place });
     }
   }
 }
@@ -4365,16 +4579,19 @@ function draw(force = false) {
       main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
       fitBoxes(main);
       const sc = main.querySelector(".scroll.early");
-      const savedPlace = chatScroll.get(r.id) || { kind: "bottom" };
-      if (r.message && sc) {
+      const entrySnap = (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
+      const restoredEntryPlace = entrySnap?.routeKey === r.key ? entrySnap.chatPlace : null;
+      const savedPlace = restoredEntryPlace || chatScroll.get(r.id) || { kind: "bottom" };
+      const useTarget = Boolean(r.message && (!restoredEntryPlace || sought === r.message));
+      if (useTarget && sc) {
         const el = sc.querySelector(`[data-early="${CSS.escape(r.message)}"]`);
         if (el) el.scrollIntoView({ block: "center" });
         else sc.scrollTop = sc.scrollHeight;
       } else if (sc) {
         if (!restoreChatPlace(sc, savedPlace)) sc.scrollTop = sc.scrollHeight;
       }
-      if (sc) watchChatScroll(sc, !r.message && savedPlace.kind === "bottom");
-      earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches };
+      if (sc) watchChatScroll(sc, !useTarget && savedPlace.kind === "bottom");
+      earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches, useTarget };
     } else {
       earlyData = null;
       main.replaceChildren(...loadingScreen(r));
@@ -4400,12 +4617,17 @@ function draw(force = false) {
   // Capture current scroll & focus BEFORE toggling #panel / body.beside so width changes cannot shift the anchor first.
   const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0;
   const wasEarly = earlyShown(r) && earlyData?.key === r.key;
+  const wasEarlyTarget = Boolean(wasEarly && earlyData?.useTarget);
+  const entrySnap = !same && (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
+  const restoredEntryPlace = entrySnap?.routeKey === r.key ? entrySnap.chatPlace : null;
   let placeToRestore = null;
   if (r.screen === "chat") {
     if (same && scroll) placeToRestore = captureChatPlace(scroll);
     else if (wasEarly && scroll) {
       const movedInEarly = Math.abs(scroll.scrollTop - earlyData.restoredTop) > 2;
       placeToRestore = movedInEarly ? captureChatPlace(scroll) : earlyData.savedPlace;
+    } else if (restoredEntryPlace) {
+      placeToRestore = restoredEntryPlace;
     } else if (chatScroll.has(r.id)) {
       placeToRestore = chatScroll.get(r.id);
     }
@@ -4457,7 +4679,8 @@ function draw(force = false) {
   const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message;
   const forceBottom = r.screen === "chat" && pinBottomFor === r.id;
   if (forceBottom) pinBottomFor = null;
-  const explicitTarget = (!same || led) && r.message && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
+  const suppressTarget = !led && ((wasEarly && !wasEarlyTarget) || Boolean(restoredEntryPlace));
+  const explicitTarget = !suppressTarget && (!same || led) && r.message && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
   const newLine = !same && (!placeToRestore || placeToRestore.kind === "bottom") && !r.message && !forceBottom && main.querySelector(".new-line");
   const target = explicitTarget || newLine;
   if (led && target) sought = null;
@@ -4472,7 +4695,10 @@ function draw(force = false) {
     else if (placeToRestore) { if (!restoreChatPlace(body, placeToRestore)) body.scrollTop = body.scrollHeight; }
     else body.scrollTop = body.scrollHeight;
   } else if (same) body.scrollTop = at;
-  else if (r.screen === "chats" && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  else if (r.screen === "chats") {
+    const listTop = entrySnap?.routeKey === "chats" && typeof entrySnap.listScrollTop === "number" ? entrySnap.listScrollTop : listScroll.get(r.key);
+    if (typeof listTop === "number") body.scrollTop = listTop;
+  }
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (box) {
@@ -4486,7 +4712,7 @@ function draw(force = false) {
       }
     }
   } else if (!same && r.screen === "chats" && (!document.activeElement || document.activeElement === document.body)) {
-    const sel = listFocus.get(r.key);
+    const sel = (entrySnap?.routeKey === "chats" && entrySnap.listFocus) || listFocus.get(r.key);
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
   if (r.screen === "chat" && body) {
@@ -4497,12 +4723,12 @@ function draw(force = false) {
     stopChatScrollWatch();
   }
   shown = onScreen = r.key;
+  if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
 }
 
-addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a conversation was opened from
-  const from = new URL(e.oldURL).hash, r = route();
-  saveViewPlace();
+function applyRouteChange(from) {
+  const r = route();
   if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = "#chats";
   if (sought !== r.message) sought = null;
   picked = null;
@@ -4521,6 +4747,63 @@ addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a 
     }
   }
   refresh();
+}
+
+function onRouteTransition(oldHash = null) {
+  const st = history.state;
+  if (location.hash === lastHandledHash && isOwnNavState(st) && st.entryId === lastHandledEntryId) return;
+  const from = oldHash !== null ? oldHash : (navCurrent?.hash || "");
+  saveViewPlace();
+  const r = route();
+  if (isOwnNavState(st) && st.routeKey === r.key) {
+    navCurrent = st;
+    navSeqCounter = Math.max(navSeqCounter, st.seq);
+    navMode = "pop";
+    navRestoredEntryId = null;
+    hydrateNavEntry(navCurrent);
+  } else {
+    const origin = pendingNavOrigin || (navCurrent ? navCurrent.type : "in-app");
+    pendingNavOrigin = null;
+    navSeqCounter += 1;
+    const next = makeNavState({
+      seq: navSeqCounter,
+      entryId: newEntryId(navSeqCounter),
+      r,
+      hash: location.hash,
+      origin,
+      parentSeq: navCurrent ? navCurrent.seq : null,
+      canPopBack: Boolean(navCurrent),
+    });
+    try { history.replaceState(next, "", location.href); } catch { /* ignore */ }
+    navCurrent = next;
+    navMode = "push";
+    navRestoredEntryId = null;
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+  applyRouteChange(from);
+}
+
+addEventListener("popstate", () => onRouteTransition());
+addEventListener("hashchange", (e) => onRouteTransition(new URL(e.oldURL).hash));
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target?.closest?.('a[href^="#"]');
+  if (!a) return;
+  const href = a.getAttribute("href");
+  if (a.classList.contains("back") && phone.matches) {
+    e.preventDefault();
+    goBack(href || "#chats");
+    return;
+  }
+  if (isSameDestination(href)) {
+    e.preventDefault();
+    const r = routeOfHash(href);
+    if (r.message) { sought = r.message; if (state) draw(true); }
+    return;
+  }
+  if (a.closest(".sidebar, .home-wrap")) pendingNavOrigin = "list";
+  else if (navCurrent) pendingNavOrigin = navCurrent.type;
 });
 for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
@@ -4545,4 +4828,5 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
 $("give-open").addEventListener("click", giveDialog);
 $("looks-open").addEventListener("click", looksDialog);
 $("version-open").addEventListener("click", versionDialog);
+initNav();
 refresh();
