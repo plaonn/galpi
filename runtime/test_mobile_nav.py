@@ -338,7 +338,10 @@ class MobileNav(test_ui.Page):
         self.assertEqual(page.evaluate("() => history.length"), hist_len + 1)
 
     def test_reload_multitab_no_duplicate_entries_bfcache_and_no_unintended_seen(self):
-        branches = self.grow("탭1", "탭2", "탭3", "탭4", "탭5", "탭6", "탭7", "탭8", "탭9", "탭10")
+        branches = self.grow(
+            "탭1", "탭2", "탭3", "탭4", "탭5", "탭6", "탭7",
+            "탭8", "탭9", "탭10", "탭11", "탭12", "탭13", "탭14",
+        )
         br_a = branches["탭10"]
         br_b = branches["탭2"]
         self.seed_messages(br_a, "리로드A", pairs=14)
