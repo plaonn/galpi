@@ -2,8 +2,10 @@
   --mine: #9a3412; --mine-bg: #fff1e6; --mine-line: #ea8a4f; --bad: #b42318; --bad-bg: #fdecea; --bad-line: #e2897f; --ok: #14532d; --ok-bg: #e4f6ea; --look-default-hue: var(--text); --sidebar-w: 320px; --panel-w: 360px; color-scheme: light; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* The screen takes its height from the page alone, never from dvh: a browser can count in dvh what it does not show (a taskbar over it), and then
+   the whole page is taller than the screen by that much and scrolls. */
 html, body { height: 100%; margin: 0; }
-body { display: grid; grid-template-columns: var(--sidebar-w, 320px) minmax(0, 1fr); background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; -webkit-font-smoothing: antialiased; word-break: keep-all; overflow-wrap: anywhere; }
+body { display: grid; grid-template-columns: var(--sidebar-w, 320px) minmax(0, 1fr); grid-template-rows: minmax(0, 100%); background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif; -webkit-font-smoothing: antialiased; word-break: keep-all; overflow-wrap: anywhere; }
 h1, h2, h3, p, ol, ul, dl, dd, blockquote, fieldset { margin: 0; padding: 0; border: 0; }
 ol, ul { list-style: none; }
 a { color: inherit; text-decoration: none; }
@@ -14,7 +16,7 @@ button { cursor: pointer; }
 .dim { color: var(--dim); font-size: 14px; }
 
 /* frame */
-.sidebar { position: relative; display: flex; flex-direction: column; height: 100dvh; min-height: 0; min-width: 0; border-right: 1px solid var(--line); background: var(--soft); }
+.sidebar { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); background: var(--soft); }
 .brand-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 56px; padding: 8px 10px 8px 14px; flex: none; }
 .brand { display: inline-flex; align-items: center; flex: none; min-height: 36px; padding: 0 4px; border-radius: 8px; font-size: 19px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
 .brand:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
@@ -89,7 +91,7 @@ button { cursor: pointer; }
 .home-wrap > .turn-mobile { margin: 12px 12px 2px; }
 .home-wrap > .diag-fold { margin: 4px 12px 4px; }
 .home-empty { display: grid; gap: 6px; max-width: 440px; }
-main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* relative: what is hidden for screen readers is placed absolutely, and would otherwise stretch the page itself */
 .scroll { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
 .head { display: flex; align-items: center; gap: 10px; min-height: 64px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--surface); }
@@ -382,7 +384,7 @@ a.fate:hover { text-decoration: underline; }
 .unresolved { font-size: 14px; }
 
 /* the tasks of a conversation */
-#panel { position: relative; display: flex; flex-direction: column; height: 100dvh; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--soft); }
+#panel { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--line); background: var(--soft); }
 .panel-body { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .beside { grid-template-columns: var(--sidebar-w, 320px) minmax(0, 1fr) var(--panel-w, 360px); }
 .resize-handle { position: absolute; top: 0; bottom: 0; z-index: 12; width: 8px; cursor: col-resize; touch-action: none; background: transparent; }
@@ -547,9 +549,9 @@ dialog h2 { font-size: 18px; }
 body:has(.went) .chats { padding-bottom: 72px; }
 
 @media (max-width: 760px) {
-  body { display: flex; flex-direction: column; height: 100dvh; }
+  body { display: flex; flex-direction: column; }
   .sidebar, .resize-handle { display: none; }
-  main { flex: 1; height: auto; min-height: 0; }
+  main { flex: 1; }
   [data-screen="chat"] .foot { padding-bottom: env(safe-area-inset-bottom); }
   .back, [data-screen="task"] .back { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin: 0; font-size: 30px; line-height: 1; }
   .head { min-height: 58px; padding: 6px 14px; } .head:has(.back) { padding-left: 2px; }
