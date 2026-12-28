@@ -104,6 +104,18 @@ class Pictures(unittest.TestCase):
                     for ground in ("#ffffff", "#faf8f4", "#f5f3ee", "#222220", "#171716"):
                         self.assertGreaterEqual(contrast(line, ground), 3, (color, line, ground))
 
+    def test_shades_uses_ties_to_even_rounding_on_halfway_channels(self):
+        expected = {
+            "#e8960b": ("#000000", "#ae7008"),
+            "#81aa4e": ("#000000", "#61803a"),
+            "#b187f6": ("#000000", "#8565b8"),
+            "#000000": ("#ffffff", "#808080"),
+            "#ffffff": ("#000000", "#808080"),
+        }
+        for color, want in expected.items():
+            with self.subTest(color=color):
+                self.assertEqual(looks.shades(color), want)
+
 
 class Registrations(unittest.TestCase):
     """With the very files that say who is registered."""
@@ -455,6 +467,29 @@ class Served(unittest.TestCase):
         self.write(body={"who": "alpha", "reset": True})
         self.write(body={"who": "beta", "reset": True})
         self.assertEqual(self.owner.get(f"/{self.task}").text, before)
+
+    def test_picture_only_look_keeps_brand_and_default_ring_on_record_pages(self):
+        (self.data / "brands.json").write_text(json.dumps({"beta": "chatgpt"}))
+        alpha_pic = self.put("alpha", picture=sent(png(rgb=(40, 120, 200))))["picture"]
+        beta_pic = self.put("beta", picture=sent(png(rgb=(30, 90, 200))))["picture"]
+        for path in ("/records", f"/{self.task}"):
+            text = self.owner.get(path).text
+            self.assertIn('class="who own other', text, path)
+            self.assertIn('class="who own chatgpt', text, path)
+            self.assertIn(f'<image href="{alpha_pic}"', text, path)
+            self.assertIn(f'<image href="{beta_pic}"', text, path)
+            self.assertIn('stroke="var(--who)"', text, path)
+            self.assertNotIn("style=", text, path)
+        custom = self.put("beta", color="#1b7f4b")
+        detail = self.owner.get(f"/{self.task}").text
+        self.assertIn('class="who own now"', detail)
+        self.assertNotIn('class="who own chatgpt', detail)
+        self.assertIn(f'stroke="{custom["line"]}"', detail)
+        self.put("beta", color=None)
+        detail = self.owner.get(f"/{self.task}").text
+        self.assertIn('class="who own chatgpt now"', detail)
+        self.assertIn('stroke="var(--who)"', detail)
+        self.assertNotIn("style=", detail)
 
     def test_assistants_only_read_and_propose(self):
         with self.client() as client:

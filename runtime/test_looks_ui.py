@@ -8,6 +8,8 @@ import base64
 import json
 import os
 from pathlib import Path
+import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +23,7 @@ import uvicorn
 from admin import Tokens, hash_password, write_private
 from chat import Chats
 from grants import Grants
+import looks
 import recovery
 from server import make_app
 from store import Store
@@ -105,9 +108,10 @@ class Settings(unittest.TestCase):
             page.screenshot(path=f"{SHOTS}/{self.engine}-{name}.png")
             page.evaluate("__refused.length = 0")
 
-    def settings(self, page, width, who=None):
+    def settings(self, page, width, who=None, navigate=True):
         if width == "narrow":
-            page.goto(self.url + "/#chats")
+            if navigate:
+                page.goto(self.url + "/#chats")
             page.locator("#main .looks-open").click()
         else:
             page.locator("#looks-open").click()
@@ -451,6 +455,383 @@ class Settings(unittest.TestCase):
                 self.assertIn("직접 정한 모양", page.locator("dialog button[data-who=alpha]").inner_text())
                 context.close()
         self.assertEqual(self.broken, [])
+
+    def test_default_color_sample_preview_and_stem_agree(self):
+        store = Store(self.data / "handoff.sqlite3", lambda: {"alpha", "beta"})
+        chats = Chats(store)
+        last = chats.show(self.home["beta"])["messages"][-1]["id"]
+        branch = chats.start("beta", message=last, title="지어낸 갈래")["id"]
+        brands = self.data / "brands.json"
+        for width in WIDTHS:
+            for scheme in ("light", "dark"):
+                with self.subTest(width=width, scheme=scheme):
+                    brands.write_text(json.dumps({"beta": "chatgpt"}))
+                    context = self.browser.new_context(ignore_https_errors=True, color_scheme=scheme, **WIDTHS[width])
+                    self.addCleanup(context.close)
+                    context.add_init_script("window.__refused = []; addEventListener('securitypolicyviolation', (e) => __refused.push(e.violatedDirective + ' ' + e.blockedURI));")
+                    page = context.new_page()
+                    page.set_default_timeout(10_000)
+                    self.broken = []
+                    page.on("pageerror", lambda error: "ViewTransition opt-in" in str(error) or self.broken.append(str(error)))
+                    page.goto(self.url + "/")
+                    page.fill("input[name=password]", PASSWORD)
+                    page.click("button")
+                    page.wait_for_selector("#main .head")
+                    press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
+
+                    def post_look(data):
+                        self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data=data).status, 200)
+
+                    def rows():
+                        return {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
+
+                    def read_sidebar(expect_own=False, navigate=True):
+                        if width == "narrow":
+                            if navigate:
+                                page.goto(self.url + "/#chats")
+                            scope = "#main"
+                        else:
+                            if navigate:
+                                page.goto(f"{self.url}/#chat/{branch}")
+                            scope = "#chats"
+                        page.locator(f"{scope} section.who[aria-label=beta]{'.own' if expect_own else ''}").wait_for()
+                        return page.evaluate(f"""() => {{
+                          const sec = document.querySelector("{scope} section.who[aria-label=beta]");
+                          const av = sec.querySelector(".root .avatar");
+                          const line = sec.querySelector(".branches .branches > li.on > .branch-row");
+                          return {{
+                            classes: sec.className,
+                            hue: getComputedStyle(sec).getPropertyValue("--hue").trim(),
+                            stem: line ? getComputedStyle(line, "::before").borderLeftColor : null,
+                            ring: getComputedStyle(av).borderTopColor,
+                            bg: getComputedStyle(av).backgroundColor,
+                          }};
+                        }}""")
+
+                    def read_editor():
+                        return page.evaluate("""() => {
+                          const sw = [...document.querySelectorAll("dialog .swatch")];
+                          const defSw = sw[0], ownSw = sw.at(-1);
+                          const picker = document.querySelector("dialog input[type=color]");
+                          const cv = document.querySelector("dialog canvas.look-preview");
+                          return {
+                            defaultChecked: defSw.querySelector("input").checked,
+                            defaultSample: getComputedStyle(defSw.querySelector(".swatchSample")).backgroundColor,
+                            split: getComputedStyle(defSw.querySelector(".swatchSample")).backgroundImage.includes("linear-gradient"),
+                            stemPreview: getComputedStyle(document.querySelector(".look-stem")).backgroundColor,
+                            stemHeight: document.querySelector(".look-stem").getBoundingClientRect().height,
+                            adjacent: ownSw.contains(picker) && !ownSw.querySelector(".swatchSample") && ownSw.querySelector("label")?.htmlFor === picker.id,
+                            borderWidth: parseFloat(getComputedStyle(cv).borderTopWidth),
+                            ownChecked: ownSw.querySelector("input[type=radio]").checked,
+                            picker: picker.value,
+                            border: getComputedStyle(cv).borderTopColor,
+                            corner: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
+                            note: document.querySelector("dialog fieldset .dim")?.textContent || "",
+                          };
+                        }""")
+
+                    post_look({"who": "beta", "reset": True})
+                    # 1) Branded assistant (chatgpt = #1f6fd6) with picture only (color=None / 기본):
+                    #    keeps the theme colour on stem, avatar ring, list, editor default swatch & preview.
+                    post_look({"who": "beta", "registration": rows()["beta"]["registration"], "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode(), "color": None})
+                    page.reload()
+                    page.wait_for_selector("#main .head")
+                    side = read_sidebar()
+                    self.assertIn("own", side["classes"].split())
+                    self.assertIn("brand-chatgpt", side["classes"].split())
+                    self.assertEqual((side["hue"], side["ring"]), ("#1c1b18", "rgb(28, 27, 24)"))
+                    if width == "wide":
+                        self.assertEqual(side["stem"], "rgb(28, 27, 24)")
+                    self.settings(page, width, "beta")
+                    page.wait_for_function("() => document.querySelector('dialog canvas').getContext('2d').getImageData(48, 48, 1, 1).data[2] > 150")
+                    ed = read_editor()
+                    self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["border"], ed["picker"]),
+                                     (True, "rgb(28, 27, 24)", "rgb(28, 27, 24)", "#1c1b18"))
+                    self.assertIn("화면 테마", ed["note"])
+                    self.assertIn("갈래 줄기", ed["note"])
+                    self.fits(page)
+                    self.shot(page, f"{width}-{scheme}-default-brand-pic")
+                    press(page.locator("dialog button", has_text="취소"))
+
+                    # Record page keeps brand ring & light/dark contrast for picture-only look
+                    page.goto(f"{self.url}/{self.task}")
+                    ring, ground = page.locator(".who.own.chatgpt svg circle").last.evaluate(
+                        "(c) => [getComputedStyle(c).stroke, getComputedStyle(document.body).backgroundColor]")
+                    self.assertEqual(ring, "rgb(236, 236, 231)" if scheme == "dark" else "rgb(29, 29, 27)")
+                    light = lambda c: sum(w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for w, v in zip(
+                        (0.2126, 0.7152, 0.0722), (int(n) / 255 for n in re.findall(r"\d+", c)[:3])))
+                    low, high = sorted((light(ring), light(ground)))
+                    self.assertGreaterEqual((high + 0.05) / (low + 0.05), 3)
+                    self.shot(page, f"{width}-{scheme}-record-brand-pic")
+
+                    # 2) Proposal adding picture only preserves brand ring in preview and after apply
+                    post_look({"who": "beta", "reset": True})
+                    made = self.propose(beta={"picture": base64.b64encode(png(rgb=(30, 90, 200))).decode()})
+                    page.goto(self.url + "/#chats")
+                    self.settings(page, width)
+                    waits = page.locator(f"dialog section.proposal[data-proposal='{made['proposal']}']")
+                    waits.wait_for()
+                    after_ring = waits.locator("li .avatar").last.evaluate("(e) => getComputedStyle(e).borderTopColor")
+                    self.assertEqual(after_ring, "rgb(28, 27, 24)")
+                    press(waits.locator("button", has_text="1명 모양 적용"))
+                    page.wait_for_selector("dialog", state="hidden")
+                    side = read_sidebar(expect_own=True)
+                    self.assertEqual((side["hue"], side["ring"]), ("#1c1b18", "rgb(28, 27, 24)"))
+
+                    # 3) Unbranded assistant (beta = index 1 -> hue-1 orange #1c1b18 / tone-1 #fbe3d0):
+                    #    "기본" sample, custom picker initial value, preview fill/border, and stem all agree.
+                    brands.unlink()
+                    post_look({"who": "beta", "reset": True})
+                    page.goto(self.url + "/")
+                    page.wait_for_selector("#main .head")
+                    side = read_sidebar()
+                    self.assertEqual((side["hue"], side["bg"]), ("#1c1b18", "rgb(255, 255, 255)"))
+                    if width == "wide":
+                        self.assertEqual(side["stem"], "rgb(28, 27, 24)")
+                    self.settings(page, width, "beta")
+                    ed = read_editor()
+                    self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["picker"], ed["border"], ed["corner"]),
+                                     (True, "rgb(28, 27, 24)", "#1c1b18", "rgb(28, 27, 24)", [255, 255, 255]))
+                    self.assertIn("화면 테마", ed["note"])
+                    self.assertTrue(ed["split"] and ed["adjacent"])
+                    self.assertEqual(ed["stemPreview"], ed["border"])
+                    self.assertGreaterEqual(ed["stemHeight"], 8)
+                    self.assertGreaterEqual(ed["borderWidth"], 4)
+                    self.fits(page)
+                    self.shot(page, f"{width}-{scheme}-default-turn")
+
+                    # Custom color picker selects custom and updates preview; switching back to "기본" restores default preview
+                    page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                    picked = read_editor()
+                    self.assertEqual((picked["ownChecked"], picked["picker"], picked["corner"]), (True, "#228844", [34, 136, 68]))
+                    press(page.locator("dialog .swatch", has_text="기본"))
+                    back = read_editor()
+                    self.assertEqual((back["defaultChecked"], back["border"], back["corner"]), (True, "rgb(28, 27, 24)", [255, 255, 255]))
+
+                    # Explicitly choosing 파랑 changes stem to blue while "기본" sample still follows the theme
+                    press(page.locator("dialog .swatch", has_text="파랑"))
+                    self.save(page)
+                    side = read_sidebar(expect_own=True)
+                    self.assertEqual(side["hue"], "#1f6fd6")
+                    if width == "wide":
+                        self.assertEqual(side["stem"], "rgb(31, 111, 214)")
+                    self.settings(page, width, "beta")
+                    explicit = read_editor()
+                    self.assertEqual((explicit["defaultChecked"], explicit["defaultSample"], explicit["corner"]),
+                                     (False, "rgb(28, 27, 24)", [31, 111, 214]))
+                    press(page.locator("dialog button", has_text="취소"))
+                    # The main UI is currently light, but when its theme variables change,
+                    # an unset colour follows them rather than the OS preference alone.
+                    post_look({"who": "beta", "reset": True})
+                    page.goto(self.url + "/#chats")
+                    page.reload()
+                    page.locator(("#main" if width == "narrow" else "#chats") + " section.who[aria-label=beta]:not(.own)").wait_for()
+                    # Navigate before injecting a test theme. WebKit can reload a page
+                    # even when goto targets the current hash, discarding inline styles.
+                    read_sidebar()
+                    page.evaluate("() => { document.documentElement.style.setProperty('--text', '#eeeeee'); document.documentElement.style.setProperty('--surface', '#222222'); }")
+                    side = read_sidebar(navigate=False)
+                    self.assertEqual((side["hue"], side["ring"]), ("#eeeeee", "rgb(238, 238, 238)"))
+                    # Already on the right page: opening settings must not reload
+                    # away the injected theme on narrow WebKit.
+                    self.settings(page, width, "beta", navigate=False)
+                    dark = read_editor()
+                    self.assertEqual((dark["picker"], dark["border"], dark["stemPreview"], dark["corner"]), ("#eeeeee", "rgb(238, 238, 238)", "rgb(238, 238, 238)", [34, 34, 34]))
+                    press(page.locator("dialog button", has_text="취소"))
+                    self.assertEqual(self.broken, [])
+                    context.close()
+        brands.unlink(missing_ok=True)
+
+    def test_custom_color_shade_parity_with_server_and_saved_ring(self):
+        store = Store(self.data / "handoff.sqlite3", lambda: {"alpha", "beta"})
+        chats = Chats(store)
+        last = chats.show(self.home["beta"])["messages"][-1]["id"]
+        branch = chats.start("beta", message=last, title="지어낸 대비 갈래")["id"]
+        rng = random.Random(187)
+        colors = ["#e8960b", "#81aa4e", "#b187f6", "#000000", "#ffffff", "#777777", "#767676", "#1f6fd6", "#c2622d"]
+        colors += [f"#{rng.randrange(256):02x}{rng.randrange(256):02x}{rng.randrange(256):02x}" for _ in range(4096)]
+        colors = list(dict.fromkeys(colors))
+        expected = {c: list(looks.shades(c)) for c in colors}
+
+        context, page = self.open("wide")
+        actual = page.evaluate("(list) => Object.fromEntries(list.map((c) => { const s = shadeOf(c); return [c, [s.ink, s.line]]; }))", colors)
+        mismatches = [(c, expected[c], actual[c]) for c in colors if expected[c] != actual[c]]
+        self.assertEqual(mismatches, [], f"{len(mismatches)} mismatches, first: {mismatches[:5]}")
+
+        # Real UI flow on a ties-to-even custom colour (#e8960b -> line #ae7008):
+        # swatch sample keeps raw colour, preview ring matches server-adjusted line, and saved sidebar stem/ring match preview.
+        want_line = looks.shades("#e8960b")[1]
+        want_rgb = "rgb(%d, %d, %d)" % tuple(bytes.fromhex(want_line[1:]))
+        page.goto(f"{self.url}/#chat/{branch}")
+        self.settings(page, "wide", "beta")
+        page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#e8960b'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+        preview = page.evaluate("""() => {
+          const ownSw = [...document.querySelectorAll("dialog .swatch")].at(-1);
+          const picker = ownSw.querySelector("input[type=color]");
+          const cv = document.querySelector("dialog canvas.look-preview");
+          return {
+            duplicateSample: Boolean(ownSw.querySelector(".swatchSample")),
+            ownChecked: ownSw.querySelector("input[type=radio]").checked,
+            pickerValue: picker.value,
+            pickerShadow: getComputedStyle(picker).boxShadow,
+            previewFill: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
+            previewRing: getComputedStyle(cv).borderTopColor,
+            note: document.querySelector("dialog fieldset .dim")?.textContent || "",
+          };
+        }""")
+        self.assertFalse(preview["duplicateSample"])
+        self.assertTrue(preview["ownChecked"])
+        self.assertEqual(preview["pickerValue"], "#e8960b")
+        self.assertNotEqual(preview["pickerShadow"], "none")
+        self.assertEqual(preview["previewFill"], [232, 150, 11])
+        self.assertEqual(preview["previewRing"], want_rgb)
+        self.assertIn("대비", preview["note"])
+        self.save(page)
+
+        page.goto(f"{self.url}/#chat/{branch}")
+        page.locator("section.who[aria-label=beta].own").wait_for()
+        saved = page.evaluate("""() => {
+          const sec = document.querySelector("section.who[aria-label=beta]");
+          const av = sec.querySelector(".root .avatar");
+          const line = sec.querySelector(".branches .branches > li.on > .branch-row");
+          return {
+            hue: getComputedStyle(sec).getPropertyValue("--hue").trim(),
+            stem: getComputedStyle(line, "::before").borderLeftColor,
+            ring: getComputedStyle(av).borderTopColor,
+            bg: getComputedStyle(av).backgroundColor,
+          };
+        }""")
+        self.assertEqual(saved, {"hue": want_line, "stem": want_rgb, "ring": want_rgb, "bg": "rgb(232, 150, 11)"})
+        self.assertEqual(self.broken, [])
+        context.close()
+
+    def test_custom_color_swatch_opens_picker_and_keeps_keyboard_touch_and_cancel(self):
+        want_line = looks.shades("#228844")[1]
+        want_rgb = "rgb(%d, %d, %d)" % tuple(bytes.fromhex(want_line[1:]))
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                context, page = self.open(width)
+                press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
+                self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": "beta", "reset": True}).status, 200)
+                self.settings(page, width, "beta")
+
+                # Single square native color input in the swatches list (no circular duplicate sample), 44px touch targets.
+                layout = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const radio = custom.querySelector("input[type=radio]");
+                  const picker = custom.querySelector("input[type=color]");
+                  const label = custom.querySelector("label.custom-label");
+                  const pBox = picker.getBoundingClientRect(), lBox = label.getBoundingClientRect();
+                  return {
+                    inSwatches: custom.parentElement.classList.contains("swatches"),
+                    duplicateSamples: custom.querySelectorAll(".swatchSample").length,
+                    labelFor: label.htmlFor,
+                    pickerId: picker.id,
+                    labelText: label.textContent,
+                    radioLabel: radio.getAttribute("aria-label"),
+                    pickerLabel: picker.getAttribute("aria-label"),
+                    pickerSize: [pBox.width, pBox.height],
+                    labelHeight: lBox.height,
+                  };
+                }""")
+                self.assertTrue(layout["inSwatches"])
+                self.assertEqual((layout["duplicateSamples"], layout["labelFor"], layout["labelText"], layout["radioLabel"], layout["pickerLabel"]),
+                                 (0, layout["pickerId"], "직접", "직접", "직접 고른 색"))
+                self.assertTrue(layout["pickerSize"][0] >= 43.5 and layout["pickerSize"][1] >= 43.5, layout["pickerSize"])
+                self.assertGreaterEqual(layout["labelHeight"], 43.5)
+                self.fits(page)
+
+                # Clicking/tapping the "직접" text label selects custom and natively activates the color input (which opens the picker).
+                page.evaluate("""() => {
+                  window.__pickerClicks = 0;
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.addEventListener("click", (e) => { window.__pickerClicks += 1; e.preventDefault(); });
+                }""")
+                press(page.locator("dialog label.custom-label"))
+                after_label = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const picker = custom.querySelector("input[type=color]");
+                  return {
+                    clicks: window.__pickerClicks,
+                    checked: custom.querySelector("input[type=radio]").checked,
+                    shadow: getComputedStyle(picker).boxShadow,
+                    previewText: document.querySelector("dialog .look-color-value").textContent,
+                  };
+                }""")
+                self.assertEqual((after_label["clicks"], after_label["checked"]), (1, True))
+                self.assertNotEqual(after_label["shadow"], "none")
+                self.assertFalse(after_label["previewText"].startswith("기본"))
+                self.shot(page, f"{width}-custom-selected")
+
+                # Changing colour updates preview immediately; switching back to 기본 restores default; 취소 discards.
+                page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                updated = page.evaluate("""() => {
+                  const cv = document.querySelector("dialog canvas.look-preview");
+                  return {
+                    fill: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
+                    ring: getComputedStyle(cv).borderTopColor,
+                    stem: getComputedStyle(document.querySelector("dialog .look-stem")).backgroundColor,
+                    text: document.querySelector("dialog .look-color-value").textContent,
+                  };
+                }""")
+                self.assertEqual(updated, {"fill": [34, 136, 68], "ring": want_rgb, "stem": want_rgb, "text": f"줄기 색 {want_line.upper()}"})
+                self.shot(page, f"{width}-custom-picked")
+
+                press(page.locator("dialog .swatch", has_text="기본"))
+                self.assertTrue(page.locator("dialog .look-color-value").inner_text().startswith("기본"))
+                press(page.locator("dialog label.custom-label"))
+                page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                press(page.locator("dialog button", has_text="취소"))
+                page.wait_for_selector("dialog", state="hidden")
+                self.assertEqual(context.request.get(self.url + "/api/state").json()["looks"], {})
+
+                # Keyboard navigation + showPicker/click fallback + Enter on color input (does not submit form).
+                self.settings(page, width, "beta")
+                page.evaluate("""() => {
+                  window.__shown = 0; window.__clicks = 0;
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.addEventListener("click", (e) => { window.__clicks += 1; e.preventDefault(); });
+                  picker.showPicker = () => { window.__shown += 1; };
+                }""")
+                grey_radio = page.locator("dialog .swatch", has_text="회색").locator("input[type=radio]")
+                grey_radio.focus()
+                page.keyboard.press("ArrowRight")
+                nav = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const radio = custom.querySelector("input[type=radio]");
+                  return { focused: document.activeElement === radio, checked: radio.checked, shown: window.__shown, clicks: window.__clicks };
+                }""")
+                self.assertEqual(nav, {"focused": True, "checked": True, "shown": 0, "clicks": 0})
+                page.keyboard.press(" ")
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 0])
+
+                # When showPicker is unsupported or blocked by a gesture restriction, fall back cleanly to picker.click().
+                page.evaluate("""() => {
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.showPicker = () => { throw new DOMException("blocked", "NotAllowedError"); };
+                }""")
+                page.keyboard.press(" ")
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 1])
+
+                picker_el = page.locator("dialog input[type=color]")
+                picker_el.focus()
+                page.keyboard.press("Enter")
+                self.assertTrue(page.locator("dialog").is_visible())  # Enter opens picker instead of submitting the form
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 2])
+
+                # Save persists custom colour and re-opening keeps custom checked with the saved colour.
+                picker_el.evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                self.save(page)
+                self.assertEqual(context.request.get(self.url + "/api/state").json()["looks"]["beta"]["color"], "#228844")
+                self.settings(page, width, "beta")
+                reopened = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  return [custom.querySelector("input[type=radio]").checked, custom.querySelector("input[type=color]").value];
+                }""")
+                self.assertEqual(reopened, [True, "#228844"])
+                press(page.locator("dialog button", has_text="취소"))
+                self.assertEqual(self.broken, [])
+                context.close()
 
 
 class _nothing:
