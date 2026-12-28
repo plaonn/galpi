@@ -38,6 +38,7 @@ from oauth import OAuth, load
 from purpose import Purpose
 from store import Refused, Store
 from version_info import VersionRegistry
+from work_view import MOST_PAGE, PAGE
 from web import Web
 
 INSTRUCTIONS = """\
@@ -172,6 +173,14 @@ def checked_arguments(model):
     return Checked
 
 
+WORK_VIEW = """비우면(full) 전과 같은 inbox입니다. work는 내 앞의 일을 순서대로 놓은 짧은 목록 하나입니다. lane은 do → wait → info 순서이고,
+do는 답할 대화(act=reply, 말단 갈래부터)가 먼저입니다. act: receive(받기) review(결과 검수) check(확인 시각 지남) continue(이어 하기) step(아무도 이어받지 않은 걸음)
+ask_again(이야기한 검수를 다시 요청) unstick(맡긴 일이 멈춤) look(살펴보기. 시간이 지난 추적은 여기서 정리하지 않으니 report_check하세요).
+asks는 사용자 답을 기다리는 결정과 내가 올린 질문이며 작업 전체가 막혔다는 뜻은 아닙니다. wake는 다음 확인 시각, total·remaining·counts·oldest는 목록 전체의 값입니다.
+next가 있으면 after에 적어 이어 읽습니다. 읽은 앞부분의 (ref,turn,act,lane)이 달라졌으면 restarted=true로 처음부터 다시 주며(이때 최소 100개), 같은 항목이 다시 올 수 있습니다.
+아무것도 쓰지 않고 읽음·받음·확인 위치를 바꾸지 않으며 실행 허가가 아닙니다. 내용은 read_chat·get_record로 읽고, 결과를 확인 처리하려면 full을 읽으세요."""
+
+
 def build(store, hooks, chats, looks=None):
     class AssistantMCP(FastMCP):
         # A tool may wait for a lock or the disk, so it runs on a thread and not on the event loop. Still one at a time, in the order
@@ -194,7 +203,8 @@ def build(store, hooks, chats, looks=None):
                 ran = not isinstance(error.__cause__, UnknownArguments)
                 raise
             finally:
-                if ran:  # even a call the store refused may have closed an overdue watch
+                # even a call the store refused may have closed an overdue watch. The work view writes nothing and wakes nobody.
+                if ran and not (name == "inbox" and (arguments or {}).get("view") == "work"):
                     hooks.bell.set()
 
     mcp = AssistantMCP(os.environ.get("GALPI_SERVER_NAME", "galpi"), instructions=INSTRUCTIONS, log_level="ERROR")
@@ -226,12 +236,19 @@ def build(store, hooks, chats, looks=None):
         description=(
             "내 차례인 일, 맡은 일, 멈춘 요청, 최근 결과, 내가 돌리는 추적, 답을 기다리는 대화와 질문을 봅니다. "
             "먼저 호출하세요. "
-            "orphans는 아무도 이어받지 않은 걸음이 남은 갈래(chat, 걸음 번호 steps)입니다. 실행 허가가 아닙니다. "
+            "view='work'는 할 일 순서대로 짧게 봅니다. orphans는 아무도 이어받지 않은 걸음이 남은 갈래(chat, 걸음 번호 steps)입니다. 실행 허가가 아닙니다. "
             f"{mcp_contract.format_contract_marker()} "
             "(등록된 설명에 이 표식이 없거나 응답의 tool_contract.digest와 다르면 도구 목록 갱신이 필요합니다.)"
         ),
     )
-    def inbox(ctx: Context) -> dict:
+    def inbox(
+        ctx: Context,
+        view: Annotated[Literal["full", "work"], Field(description=WORK_VIEW)] = "full",
+        after: Annotated[str, Field(description="view='work'에서만. 앞 응답의 next를 그대로 적어 이어 읽습니다", max_length=100)] = "",
+        limit: Annotated[int, Field(description="view='work'에서만. 한 번에 받을 항목 수", ge=1, le=MOST_PAGE)] = PAGE,
+    ) -> dict:
+        if view == "work":
+            return chats.work_view(me(ctx), after, limit) | {"tool_contract": current_tool_contract()}
         return (
             chats.with_orphans(me(ctx), hooks.read_inbox(me(ctx)))
             | {"chats": chats.waiting(me(ctx))}

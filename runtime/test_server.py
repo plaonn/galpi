@@ -125,6 +125,20 @@ class Live(unittest.TestCase):
         alone = self.ok("elm", "create_task", title="갈래 없는 일", goal="g", done_when="d", worker="elm")["task"]["id"]
         self.assertNotIn("left", self.ok("elm", "add_note", task=alone, text="기록"))
 
+    def test_the_work_view_is_asked_for_and_read_in_pages(self):
+        made = [self.ok("lark", "create_task", title=f"작업 보기 {n}", goal="g", done_when="d", worker="elm")["task"]["id"] for n in range(3)]
+        full, seen, after = self.ok("elm", "inbox"), [], ""
+        while True:
+            page = self.ok("elm", "inbox", view="work", limit=2, **({"after": after} if after else {}))
+            self.assertEqual((page["view"], page["tool_contract"]), ("work", full["tool_contract"]))
+            seen += [(i["ref"], i["turn"], i["act"]) for i in page["items"]]
+            if not (after := page["next"]):
+                break
+        self.assertTrue(set(made) <= {ref for ref, _, _ in seen})
+        self.assertEqual(len(seen), len(set(seen)))
+        for bad in ({"view": "queue"}, {"view": "work", "limit": 201}, {"view": "work", "limit": 0}):
+            self.assertTrue(self.call("elm", ("inbox", bad))[0].isError, bad)
+
     def test_time_without_zone_is_refused(self):
         made = self.ok("lark", "create_task", title="시간대", goal="g", done_when="d", worker="elm")["task"]
         self.assertTrue(self.call("elm", ("ack", dict(task=made["id"], turn=1, next_check="2099-01-01T09:00:00")))[0].isError)

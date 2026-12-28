@@ -34,14 +34,15 @@ class Tool(QueueCase):
         ctx = SimpleNamespace(request_context=SimpleNamespace(request=SimpleNamespace(scope={"assistant": "elm"})))
         self.inbox = lambda **given: asyncio.run(inbox(ctx, **given))
 
-    def test_the_inbox_keeps_its_fields_and_takes_no_argument(self):
+    def test_the_inbox_keeps_its_fields_and_needs_no_argument(self):
         self.work("일")
         old = self.inbox()
         self.assertEqual({k: v for k, v in old.items() if k != "tool_contract"}, self.s.inbox("elm") | {"chats": self.c.waiting("elm")})
         self.assertEqual(list(old), ["me", "now", "to_receive", "holding", "stalled_requests", "recent_results",
                                      "watches_i_run", "my_open_questions", "chats", "tool_contract"])
         schema = next(t for t in asyncio.run(self.server.list_tools()) if t.name == "inbox").inputSchema
-        self.assertEqual(schema.get("properties", {}), {})
+        self.assertEqual(schema.get("required", []), [])
+        self.assertEqual({k: v["default"] for k, v in schema["properties"].items()}, {"view": "full", "after": "", "limit": 15})
 
 
 class DefaultOrder(Tool):

@@ -1189,22 +1189,33 @@ class Store:
 
     # reading
 
+    def _inbox_rows(self, db, me, now):
+        """The rows behind the inbox, so that its views count the same things."""
+        mine = db.execute("SELECT * FROM tasks WHERE state='open' AND holder=? ORDER BY handed_at", (me,)).fetchall()
+        asked = db.execute("SELECT * FROM tasks WHERE state='open' AND requester=? AND holder<>? ORDER BY handed_at", (me, me)).fetchall()
+        return {
+            "mine": mine,
+            "stalled_requests": [t for t in asked if self._stalled(t, now)],
+            "recent_results": db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND worker<>? AND closed_at>? ORDER BY closed_at DESC",
+                                         (me, me, now - RESULT_WINDOW)).fetchall(),
+            "watches_i_run": db.execute("SELECT w.* FROM watches w JOIN runs r ON r.watch=w.id WHERE r.ended_at IS NULL AND r.owner=? ORDER BY w.id",
+                                        (me,)).fetchall(),
+            "my_open_questions": db.execute("SELECT * FROM contacts c WHERE status='open' AND gone_at IS NULL AND actor=? "
+                                            f"AND {CONTACT_END} IS NULL ORDER BY id", (me,)).fetchall(),
+        }
+
     def inbox(self, me):
         def work(db, now):
-            mine = db.execute("SELECT * FROM tasks WHERE state='open' AND holder=? ORDER BY handed_at", (me,)).fetchall()
-            asked = db.execute("SELECT * FROM tasks WHERE state='open' AND requester=? AND holder<>? ORDER BY handed_at", (me, me)).fetchall()
+            rows = self._inbox_rows(db, me, now)
+            mine = rows["mine"]
             return {
                 "me": me, "now": stamp(now),
                 "to_receive": [self._brief(t, now) for t in mine if t["acked_at"] is None],
                 "holding": [self._brief(t, now) for t in mine if t["acked_at"] is not None],
-                "stalled_requests": [self._brief(t, now) for t in asked if self._stalled(t, now)],
-                "recent_results": [self._brief(t, now) for t in db.execute(
-                    "SELECT * FROM tasks WHERE state='closed' AND requester=? AND worker<>? AND closed_at>? ORDER BY closed_at DESC",
-                    (me, me, now - RESULT_WINDOW))],
-                "watches_i_run": [self._watch(db, w, now) for w in db.execute(
-                    "SELECT w.* FROM watches w JOIN runs r ON r.watch=w.id WHERE r.ended_at IS NULL AND r.owner=? ORDER BY w.id", (me,))],
-                "my_open_questions": [self._contact(db, c) for c in db.execute("SELECT * FROM contacts c WHERE status='open' AND gone_at IS NULL AND actor=? "
-                    f"AND {CONTACT_END} IS NULL ORDER BY id", (me,))],
+                "stalled_requests": [self._brief(t, now) for t in rows["stalled_requests"]],
+                "recent_results": [self._brief(t, now) for t in rows["recent_results"]],
+                "watches_i_run": [self._watch(db, w, now) for w in rows["watches_i_run"]],
+                "my_open_questions": [self._contact(db, c) for c in rows["my_open_questions"]],
             }
 
         return self._run(work)
