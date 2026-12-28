@@ -484,12 +484,14 @@ class Settings(unittest.TestCase):
                     def rows():
                         return {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
 
-                    def read_sidebar(expect_own=False):
+                    def read_sidebar(expect_own=False, navigate=True):
                         if width == "narrow":
-                            page.goto(self.url + "/#chats")
+                            if navigate:
+                                page.goto(self.url + "/#chats")
                             scope = "#main"
                         else:
-                            page.goto(f"{self.url}/#chat/{branch}")
+                            if navigate:
+                                page.goto(f"{self.url}/#chat/{branch}")
                             scope = "#chats"
                         page.locator(f"{scope} section.who[aria-label=beta]{'.own' if expect_own else ''}").wait_for()
                         return page.evaluate(f"""() => {{
@@ -624,8 +626,11 @@ class Settings(unittest.TestCase):
                     page.goto(self.url + "/#chats")
                     page.reload()
                     page.locator(("#main" if width == "narrow" else "#chats") + " section.who[aria-label=beta]:not(.own)").wait_for()
+                    # Navigate before injecting a test theme. WebKit can reload a page
+                    # even when goto targets the current hash, discarding inline styles.
+                    read_sidebar()
                     page.evaluate("() => { document.documentElement.style.setProperty('--text', '#eeeeee'); document.documentElement.style.setProperty('--surface', '#222222'); }")
-                    side = read_sidebar()
+                    side = read_sidebar(navigate=False)
                     self.assertEqual((side["hue"], side["ring"]), ("#eeeeee", "rgb(238, 238, 238)"))
                     self.settings(page, width, "beta")
                     dark = read_editor()
