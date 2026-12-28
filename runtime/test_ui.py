@@ -356,11 +356,19 @@ class Tree(Page):
         for width in (344, 1440):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
-                self.assertIn("맛집", names())
-                row("숙소").locator(".arrow").click()
-                self.assertEqual(row("숙소").get_by_role("img", name="하위 내 차례 1").inner_text(), "내 차례 +1")
-                row("여행").locator(".arrow").click()
-                self.assertEqual(row("여행").get_by_role("img", name="하위 내 차례 1").inner_text(), "내 차례 +1")
+                before = names()
+                self.assertIn("맛집", before)
+                for folded, under, hidden in (("숙소", None, None), ("여행", "숙소", "접힌 하위 갈래 2개, 진행 중인 작업 1개")):
+                    row(folded).locator(".arrow").click()
+                    self.assertEqual(names().count("맛집"), 1)  # still listed, and only once
+                    mine = row("맛집").get_by_role("img", name="내 차례 1", exact=True)
+                    self.assertEqual(mine.inner_text(), "내 차례")
+                    self.assertEqual(row(folded).locator(".badge").count(), 0)  # not said a second time above
+                    self.assertEqual(row("맛집").locator(".under").count(), 1 if under else 0)
+                    if under:
+                        self.assertEqual(row("맛집").locator(".under").get_attribute("title"), f"‘{under}’ 아래")
+                        self.assertEqual(row(folded).locator(".num.kids").get_attribute("aria-label"), hidden)
+                self.assertEqual(names(), [n for n in before if n not in ("숙소", "렌터카")])
                 box = row("여행").locator("strong").bounding_box()
                 self.assertGreater(box["width"], 25)
                 page.close()
@@ -482,21 +490,22 @@ class Rows(Page):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
                 self.assertEqual((page.evaluate(self.CUT), [r for r in page.evaluate(LINES) if r["wrong"]]), ([], []))
-                one = 46 if width < 500 else 45
+                one = 56 if width < 500 else 45
                 self.assertEqual((row("짧은 이름").locator(".marks .badge").count(), [row(n).bounding_box()["height"] for n in ("짧은 이름", "숙소", self.LONG)]), (0, [one, one, one + 20]))  # as high with nothing as with something
                 self.assertAlmostEqual(row(self.LONG).locator("strong").bounding_box()["height"], 40, delta=1)
-                self.assertEqual(row("숙소").locator(".num.work").get_attribute("aria-label"), "진행 중인 작업 1개")
+                self.assertEqual(row("숙소").locator(".walk-ring").get_attribute("data-walk"), "doing")  # its task has a step of its own, taken up
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
-                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False))
+                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False))
                 page.close()
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
         page, names, row = self.list_at(344)
-        self.assertEqual(row("숙소").locator(".marks").inner_text().split(), "내 차례 1 새 글 2".split())
+        marked = lambda r: (r.locator(".marks").inner_text().split(), [e.get_attribute("aria-label") for e in r.locator(".marks [role=img]").all()])
+        self.assertEqual(marked(row("숙소")), (["내", "차례"], ["내 차례 1", "새 메시지 2"]))
         row(self.LONG).locator(".arrow").click()
-        self.assertEqual(row(self.LONG).locator(".marks").inner_text().split(), "내 차례 +1 새 글 +2".split())
+        self.assertEqual((marked(row(self.LONG)), marked(row("숙소"))), (([], ["읽음"]), (["내", "차례"], ["내 차례 1", "새 메시지 2"])))  # listed, not counted again
         self.assertEqual(page.evaluate(self.CUT), [])
         page.goto(self.url + f"#chat/{deep}")
         page.locator(".path").wait_for()
@@ -513,7 +522,7 @@ class Rows(Page):
                 self.assertNotIn("기본 대화", page.locator("body").inner_text())
                 root = row("elm")
                 self.assertEqual((root.locator(".avatar").count(), root.locator(".put, .row-more, .graft").count(), row("lark").locator(".arrow").count()), (1, 0, 0))
-                self.assertEqual(root.locator(".marks").inner_text().split(), "내 차례 1 새 글 1".split())
+                self.assertEqual([e.get_attribute("aria-label") for e in root.locator(".marks [role=img]").all()], ["내 차례 1", "새 메시지 1"])
                 self.assertEqual(row("lark").locator(".marks .badge").count(), 0)  # nothing of the one is on the other
                 root.locator(".arrow").focus()
                 page.keyboard.press("Enter")
@@ -1443,7 +1452,7 @@ class Points(Page):
                 for keys in ((False,) if width < 500 else (False, True)):
                     page.goto(self.url + "#chats")
                     self.from_row(page, row, "제주", keys)
-                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", self.NOW])
+                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", "Pin 하기", self.NOW])
                     self.assertEqual(page.get_by_role("menuitem", name=self.NOW).get_attribute("title"), "elm · 올해")
                     page.get_by_role("menuitem", name=self.NOW).click()
                     self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
@@ -1540,7 +1549,7 @@ class Points(Page):
                 self.assertEqual([row(n).locator(".row-more").count() for n in ("elm", "lark")], [0, 0])
                 for name in ("제주", "바로", "나래 것"):  # no order, no other parent, no first words: the two things for every branch
                     self.from_row(page, row, name)
-                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False), name)
+                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False), name)
                     page.keyboard.press("Escape")
                 page.goto(self.url + f"#chat/{bare}")
                 page.locator(".head h1", has_text="바로").wait_for()
@@ -1561,6 +1570,8 @@ class Points(Page):
     def leads_after(self, page, ref):
         page.goto(self.url + "#now")
         page.goto(self.url + f"#chat/{ref}")
+        # A reload that comes before the screen has taken the address up can, in Chromium, bring back the one before it.
+        self.until(f"#chat/{ref}", lambda: page.evaluate("() => history.state?.hash"))
         page.reload()
         page.get_by_role("button", name="갈래 메뉴").click()
         return self.leads(page)
@@ -1599,9 +1610,17 @@ class Points(Page):
                 row(names[-1]).scroll_into_view_if_needed()
                 self.assertGreater(row(names[-1]).locator("strong").evaluate("(e) => e.getBoundingClientRect().width"), 40)
                 self.from_row(page, row, names[-1])
-                self.assertEqual(self.offered(page), ["보관하기"] if gone else ["새 갈래 시작하기", "보관하기"])
+                self.assertEqual(self.offered(page), ["보관하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "보관하기", "Pin 하기"])
                 self.assertLessEqual(page.locator(".row-menu").evaluate("(e) => { const b = e.getBoundingClientRect(); return Math.max(b.right - innerWidth, b.bottom - innerHeight, -b.left, -b.top); }"), 0)
                 page.keyboard.press("Escape")
+                # At every depth the middle of a row opens it, each button is under its own middle, and no button covers what is read.
+                for name in names:
+                    row(name).scroll_into_view_if_needed()
+                    self.assertEqual(row(name).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), at = (x) => { const b = box(x); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
+                        const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.offsetParent);
+                        return { middle: !!at(link)?.closest('.chat-row'), buttons: buttons.length > 0 && buttons.every((b) => b.contains(at(b))),
+                            covered: ['strong', 'time', '.marks'].filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
+                        {"middle": True, "buttons": True, "covered": []}, name)
                 row(names[-1]).locator(".chat-row").click()
                 page.locator(".head h1", has_text=names[-1]).wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
@@ -1645,8 +1664,12 @@ class PutAway(Page):
                     spots = [row("맛집").locator(x).bounding_box() for x in (".sprout", ".put", ".row-more")]
                     self.assertTrue(all(a["x"] + a["width"] <= b["x"] + .5 for a, b in zip(spots, spots[1:])), spots)  # side by side
                 else:
+                    # 44 wide and as high as the line under the name. 44 high would lie over the name or the next row.
                     box = more.bounding_box()
-                    self.assertTrue(box["width"] >= 44 and box["height"] >= 44, box)
+                    self.assertEqual((round(box["width"]), round(box["height"])), (44, 28), box)
+                    self.assertTrue(box["x"] >= 0 and box["x"] + box["width"] <= width, box)
+                    self.assertEqual(row("맛집").evaluate("""(e) => { const box = (s) => e.querySelector(s).getBoundingClientRect(), at = (s) => { const b = box(s); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
+                        return [box('strong').bottom <= box('.row-more').top + .5, !!at('.chat-row').closest('.chat-row'), e.querySelector('.row-more').contains(at('.row-more'))]; }"""), [True, True, True])
                 self.assertEqual(row("elm").locator(".put, .row-more").count(), 0)
                 self.put(page, row, "맛집")
                 notice = page.locator(".went")
@@ -1810,7 +1833,7 @@ class PutAway(Page):
                 keep.click()  # answered meanwhile: to be read, not to be hidden
                 page.locator("#toast", has_text="그 사이 비서가 답해서").wait_for()
                 self.assertEqual((dialog.count(), self.away(ref)), (0, False))
-                row(name).locator(".marks", has_text="새 글 1").wait_for()
+                row(name).locator(".mail.is-new").and_(row(name).get_by_role("img", name="새 메시지 1", exact=True)).wait_for()
                 self.c.say(ref, "또")
                 other = self.list_at(1440)[0]
                 self.put(page, row, name)
@@ -1822,7 +1845,8 @@ class PutAway(Page):
                 page.locator("#toast", has_text="이미 다시 열려 있어요").wait_for()
                 for p in (page, other):  # and on the other device
                     p.evaluate("refresh(true)")
-                    p.locator(".branch-row:visible", has=p.locator("strong", has_text=re.compile(f"^{name}$"))).locator(".marks", has_text="새 글 2").wait_for()
+                    there = p.locator(".branch-row:visible", has=p.locator("strong", has_text=re.compile(f"^{name}$")))
+                    there.locator('.mail.is-new[aria-label="새 메시지 2"]').wait_for()
                 self.until(was, names)
                 other.close()
                 page.close()
@@ -1866,7 +1890,9 @@ class PutAway(Page):
                 self.c.done("elm", task, 1, "completed", "다 됐습니다")
                 page.evaluate("refresh(true)")
                 page.locator(".turn-assist:visible .turn-row", has_text="짐 " + name).wait_for()
-                row(name).locator(".badge.mine", has_text="내 차례 1").wait_for()
+                mine = row(name).get_by_role("img", name="내 차례 1", exact=True)
+                mine.wait_for()
+                self.assertEqual(mine.inner_text(), "내 차례")
                 page.close()
 
     def test_a_long_name_leaves_the_way_back_in_reach(self):
@@ -2431,7 +2457,9 @@ class AskedAgain(Page):
                     self.assertEqual(card.get_by_role("button", name="수락하고 끝내기").count(), 0)
                     self.fits(page)
                     page.goto(self.url + "#chats")
-                    page.locator(".branch-row:visible .badge", has_text="이야기").first.wait_for()
+                    talk = page.locator(".branch-row:visible .num.talk")
+                    talk.wait_for()
+                    self.assertEqual((talk.inner_text(), talk.get_attribute("aria-label")), ("이야기 1", "이야기 중 1"))
                     self.assertEqual(page.locator(".turn-assist:visible .turn-row", has_text=title).count(), 0)
                     self.fits(page)
                     page.goto(self.url + "#chat/H-1")
@@ -3037,7 +3065,9 @@ class Talking(Page):
                 other.evaluate("refresh(true)")
                 there.get_by_text(OVER).wait_for()
                 other.goto(self.url + "#chats")
-                other.locator(".branch-row:visible .badge", has_text="이야기").first.wait_for()
+                talk = other.locator(".branch-row:visible .num.talk")
+                talk.wait_for()
+                self.assertEqual((talk.inner_text(), talk.get_attribute("aria-label")), ("이야기 1", "이야기 중 1"))
                 self.assertEqual(other.locator(".turn-assist:visible .turn-row").count(), 0)
                 other.goto(self.url + f"#task/{task}")
                 other.locator(".card.rests").get_by_text(OVER).wait_for()
@@ -3128,10 +3158,11 @@ class Talking(Page):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 fresh(page, "#chats" if width < 500 else f"#chat/{ids['숙소']}")
                 branch = lambda name: page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{name}$")))
-                self.assertEqual([branch(n).locator(".badge").all_inner_texts() for n in ("숙소", "일", "여행")], [["이야기"], ["내 차례 2"], []])
+                said = lambda name: [(x.inner_text(), x.get_attribute("aria-label")) for x in branch(name).locator(".badge, .num.talk").all()]
+                self.assertEqual([said(n) for n in ("숙소", "일", "여행")], [[("이야기 1", "이야기 중 1")], [("내 차례", "내 차례 2")], []])
                 if width < 500:
                     branch("여행").locator(".arrow").click()
-                    self.assertEqual(branch("여행").locator(".badge").all_inner_texts(), ["이야기 +1"])
+                    self.assertEqual(said("여행"), [("이야기 +1", "하위 이야기 중 1")])
                     branch("여행").locator(".arrow").click()
                     fresh(page, f"#chat/{ids['숙소']}")
                     self.assertEqual(page.locator("#strip").inner_text().strip(), "0/3")
@@ -3975,15 +4006,21 @@ class StepsShown(Page):
         for width in (390, 1280):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
-                marks = row("여행").locator(".marks .badge")
-                self.until(["내 차례 1", "남음 3"], lambda: [t for t in marks.all_inner_texts() if not t.startswith("새 글")])
+                mine = row("여행").get_by_role("img", name="내 차례 1", exact=True)
+                mine.wait_for()
+                self.assertEqual(mine.inner_text(), "내 차례")
+                self.assertEqual(row("여행").locator(".marks > .slot").evaluate_all("(all) => all.map((e) => e.dataset.slot)"), ["mine", "new"])
+                self.assertEqual(row("여행").locator(".walk-ring").get_attribute("data-walk"), "todo")
+                self.assertIn("걸음 남음", row("여행").locator(".chat-row").text_content())
+                self.assertNotIn("남음 3", row("여행").inner_text())
                 self.fits(page)
         self.c.act(task, 2, "accept")
         out = self.c.steps("elm", branch)
         target = next(s["step"] for s in out["steps"] if s["text"] == "표 사기")
         self.c.change_steps("elm", branch, out["version"], "시작", [{"do": "status", "step": target, "status": "doing", "evidence": "예매 중"}])
         page, names, row = self.list_at(390)
-        self.assertEqual(row("여행").get_by_role("img", name="걸음 진행 중").inner_text(), "진행")
+        self.assertEqual(row("여행").locator(".walk-ring").get_attribute("data-walk"), "doing")
+        self.assertIn("걸음 진행 중", row("여행").locator(".chat-row").text_content())
         self.assertNotIn("남음", row("여행").inner_text())
 
     def test_no_list_and_nothing_left_are_told_apart(self):
@@ -3996,8 +4033,12 @@ class StepsShown(Page):
         page.locator(".walk-btn").click()
         self.assertEqual(page.locator(".walk-btn").inner_text().strip(), "1/1")
         self.assertIn("남은 걸음 없음 · 완료 1", page.locator("#drop .steps-count").inner_text())
+        self.grow("목록 없는 갈래")
         other, names, row = self.list_at(390)
-        self.assertNotIn("걸음", row("빈 갈래").inner_text())
+        self.assertEqual(row("빈 갈래").locator(".walk-ring").get_attribute("data-walk"), "done")
+        self.assertIn("남은 걸음 없음", row("빈 갈래").locator(".chat-row").text_content())
+        self.assertEqual(row("목록 없는 갈래").locator(".walk-ring").count(), 0)
+        self.assertNotIn("걸음", row("목록 없는 갈래").text_content())
 
 
 # What the eye has to tell apart, as drawn: the ring against what is around the circle, the initial against its own circle.
@@ -4138,7 +4179,8 @@ class HiddenAssistants(Page):
             group.wait_for()
             self.assertEqual((group.get_attribute("aria-expanded"), shown.count()), ("false", 0))
             self.assertIn("숨긴 비서 (1)", group.inner_text())
-            self.assertIn("새 글", group.inner_text())
+            unread = sum(c["unread"] for c in self.c.state()["chats"] if c["who"] == "elm")
+            self.assertEqual((unread, group.locator(".mail.is-new").get_attribute("aria-label")), (2, "새 메시지 2"))
             self.assertEqual(page.evaluate("document.title"), waiting)
             self.assertIn("lark", rows())
             page.reload()
