@@ -838,6 +838,7 @@ class Web:
             ("POST", "share", 2): lambda: c.share(what[1], text("who"), self._sure(data["on"])),
             ("POST", "seen", 2): lambda: c.seen(what[1], data["upto"], moved.append),
             ("POST", "hide", 2): lambda: c.hide(what[1], self._sure(data.get("hidden"))),
+            ("POST", "manage_assistant", 2): lambda: c.manage_assistant(what[1], text("seen"), text("action")),
             ("POST", "chats", 1): lambda: c.start(text("who"), text("text"), data.get("message"), text("title"), text("parent"), text("project"), text("once"), data.get("naming")),
             ("POST", "projects", 1): lambda: c.project(text("who"), text("name"), text("parent"), guide=given("guide")),
             ("POST", "projects", 2): lambda: c.project("", text("name"), text("parent"), what[1], self._yes(data.get("gone")), given("guide"), given("guide_was")),

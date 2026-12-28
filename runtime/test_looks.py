@@ -403,6 +403,7 @@ class Served(unittest.TestCase):
                     got = nobody.request(method, address, headers=headers | {"If-None-Match": f'"{address[6:]}"'})
                     self.assertEqual((got.status_code, got.headers["cache-control"], got.content), (401, "no-store", b""))
                 self.assertEqual(nobody.get("/api/looks", headers=headers).status_code, 401)
+                self.assertEqual(nobody.post('/api/manage_assistant/alpha', headers=headers | {'Origin': 'https://testserver'}, json={'seen': 'x', 'action': 'hide'}).status_code, 401)
                 for body in ({"who": "alpha", "reset": True}, {"who": "alpha", "registration": mine, "color": "#000000"}):
                     self.assertEqual(self.write(nobody, body, **headers).status_code, 401)
         self.assertEqual(self.put("alpha")["color"], "#c0396b")
@@ -415,6 +416,8 @@ class Served(unittest.TestCase):
             with self.subTest(headers=headers):
                 self.assertEqual(self.write(body=body, **headers).status_code, 403)
         self.assertEqual(self.owner.get("/api/looks/alpha").status_code, 404)
+        seen = self.owner.get('/api/state').json()['assistant_order']['seen']
+        self.assertEqual(self.owner.post('/api/manage_assistant/alpha', headers={'Origin': 'https://evil.example'}, json={'seen': seen, 'action': 'hide'}).status_code, 403)
         self.assertIn("alpha", self.owner.get("/api/state").json()["looks"])
         self.assertEqual(self.write(body={"who": "alpha", "registration": "x", "picture": "A" * 200_000}).status_code, 413)
         self.assertEqual(self.write(body={"who": "alpha", "registration": "x", "color": "#000000"}).status_code, 409)

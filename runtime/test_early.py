@@ -873,6 +873,40 @@ class EarlyLayoutAndScroll(test_ui.Page):
         page.wait_for_timeout(150)
         self.assertFalse(page.evaluate(f"() => answers.has('chats/{br}')"))
 
+    def test_early_to_live_reuses_scroll_container_so_inflight_scroll_handle_stays_attached(self):
+        br_a = self.seed_walk_branch("스크롤노드가", count=24)
+        br_b = self.seed_walk_branch("스크롤노드나", count=4)
+        self.c.seen(br_a, 1 << 40)
+        self.c.seen(br_b, 1 << 40)
+        page = self.open_page(1280)
+        held, holding = [], [False]
+        page.route("**/api/chats/*", lambda r: held.append(r) if holding[0] and r.request.method == "GET" else r.continue_())
+
+        page.goto(self.url + f"#chat/{br_a}")
+        self.live(page)
+        page.evaluate(f"() => {{ location.hash = '#chat/{br_b}'; }}")
+        page.locator(".head h1", has_text="스크롤노드나").wait_for()
+        self.live(page)
+
+        held.clear()
+        holding[0] = True
+        page.go_back()
+        page.locator("#main .scroll.early").wait_for()
+        page.evaluate("() => { window.__earlyScrollEl = document.querySelector('#main .scroll'); }")
+
+        holding[0] = False
+        for r in held:
+            r.continue_()
+        self.live(page)
+
+        same_node = page.evaluate("() => window.__earlyScrollEl === document.querySelector('#main .scroll') && window.__earlyScrollEl.isConnected")
+        self.assertTrue(same_node)
+        # Writing scrollTop = 0 through the pre-transition reference still scrolls the live container and survives refresh.
+        page.evaluate("() => { window.__earlyScrollEl.scrollTop = 0; }")
+        page.evaluate("() => refresh()")
+        page.wait_for_function("() => !asking")
+        self.assertEqual(page.evaluate("() => document.querySelector('#main .scroll').scrollTop"), 0)
+
 
 RESULT = "합성 결과 요약"
 
