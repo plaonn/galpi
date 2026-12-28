@@ -99,7 +99,7 @@ class Settings(unittest.TestCase):
         page.goto(self.url + "/")
         page.fill("input[name=password]", PASSWORD)
         page.click("button")
-        page.wait_for_selector("#main .head")
+        page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
         return context, page
 
     def shot(self, page, name):
@@ -144,6 +144,31 @@ class Settings(unittest.TestCase):
         for width in WIDTHS:
             with self.subTest(width=width):
                 self.flow(width)
+
+    def test_management_order_and_hiding(self):
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                context, page = self.open(width)
+                self.settings(page, width)
+                page.locator('dialog [aria-label="beta 위로"]').focus()
+                page.keyboard.press('Enter')
+                page.wait_for_function("() => document.querySelector('dialog .looked')?.dataset.who === 'beta'")
+                self.assertEqual(page.evaluate("document.activeElement.getAttribute('aria-label')"), 'beta 숨기기')
+                hide = page.locator('dialog [aria-label="alpha 숨기기"]')
+                hide.tap() if width == 'narrow' else hide.click()
+                page.locator('dialog [aria-label="alpha 다시 보이기"]').wait_for()
+                self.assertEqual(page.locator('dialog .looked').count(), 2)
+                self.fits(page)
+                self.shot(page, f'{width}-management-hidden-reordered')
+                page.reload()
+                self.settings(page, width)
+                self.assertEqual(page.locator('dialog .looked').first.get_attribute('data-who'), 'beta')
+                show = page.locator('dialog [aria-label="alpha 다시 보이기"]')
+                show.tap() if width == 'narrow' else show.click()
+                page.locator('dialog [aria-label="alpha 숨기기"]').wait_for()
+                page.locator('dialog [aria-label="alpha 위로"]').click()
+                page.wait_for_function("() => document.querySelector('dialog .looked')?.dataset.who === 'alpha'")
+                context.close()
 
     def flow(self, width):
         context, page = self.open(width)
@@ -206,7 +231,7 @@ class Settings(unittest.TestCase):
         self.shot(page, f"{width}-5-record")
 
         page.goto(self.url + "/")  # a new page: what was saved is there, and only the colour is changed
-        page.wait_for_selector("#main .head")
+        page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
         self.settings(page, width, "alpha")
         page.wait_for_function("() => document.querySelector('dialog canvas').getContext('2d').getImageData(48, 48, 1, 1).data[1] > 120")
         page.locator("dialog .swatch", has_text="초록").click()
@@ -260,7 +285,7 @@ class Settings(unittest.TestCase):
             self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True}).status, 200)
         if width == "narrow":
             page.goto(self.url + "/#chats")
-        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+        self.assertEqual(entry.inner_text(), "비서 관리 ›")
 
         made = self.propose(alpha={"color": "#7c4dbd", "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode()}, beta={"color": "#1b7f4b"})
         entry.filter(has_text="제안 1").wait_for(timeout=25_000)  # the open page hears of it by itself
@@ -288,7 +313,7 @@ class Settings(unittest.TestCase):
         face = self.faces(page, width)
         face("alpha").locator(f"img[src='{address}']").wait_for()
         page.wait_for_function("() => [...document.querySelectorAll('section.who[aria-label=beta] .root .avatar')].some((a) => a.classList.contains('tinted'))")
-        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+        self.assertEqual(entry.inner_text(), "비서 관리 ›")
         self.shot(page, f"{width}-9-applied")
 
         # changed while the preview is open: the press is refused, nothing is written, and what is there now is shown
@@ -425,6 +450,29 @@ class Settings(unittest.TestCase):
         self.assertEqual(page.locator("dialog .looked b").all_inner_texts(), ["beta"])
         self.assertEqual(self.broken, [])
 
+    def test_disconnected_history_without_look_is_management_only(self):
+        names = self.tokens.load()
+        names.pop("alpha")
+        write_private(self.tokens.path, "".join(f"{n}:{d}\n" for n, d in names.items()))
+        context, page = self.open("wide")
+        self.settings(page, "wide")
+        row = page.locator('dialog .assistant-manage', has=page.locator('[data-who="alpha"]'))
+        self.assertIn("연결 끊김 · 대화 기록이 있어요", row.inner_text())
+        self.assertNotIn("저장해 둔 모양", row.inner_text())
+        self.assertEqual(row.locator('button[data-who="alpha"], .assistant-edit').count(), 0)
+        self.assertEqual(page.locator("dialog .looked b").all_inner_texts(), ["beta"])
+        row.locator('[aria-label="alpha 위로"]').click()
+        page.wait_for_function("() => document.querySelector('dialog .assistant-manage [data-who]')?.dataset.who === 'alpha'")
+        page.locator('dialog [aria-label="alpha 숨기기"]').click()
+        page.locator('dialog [aria-label="alpha 다시 보이기"]').wait_for()
+        page.reload()
+        self.settings(page, "wide")
+        self.assertEqual(page.locator('dialog .assistant-manage [data-who]').first.get_attribute('data-who'), 'alpha')
+        page.locator('dialog [aria-label="alpha 다시 보이기"]').click()
+        page.locator('dialog [aria-label="alpha 숨기기"]').wait_for()
+        self.assertEqual(page.locator('dialog button[data-who="alpha"]').count(), 0)
+        self.assertEqual(self.broken, [])
+
     def test_a_token_and_a_sign_in_together_say_why_the_look_is_the_default(self):
         grants = Grants(self.data / "oauth.sqlite3")
         for app in ("made-up app a", "made-up app b"):
@@ -476,7 +524,7 @@ class Settings(unittest.TestCase):
                     page.goto(self.url + "/")
                     page.fill("input[name=password]", PASSWORD)
                     page.click("button")
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
 
                     def post_look(data):
@@ -535,7 +583,7 @@ class Settings(unittest.TestCase):
                     #    keeps the theme colour on stem, avatar ring, list, editor default swatch & preview.
                     post_look({"who": "beta", "registration": rows()["beta"]["registration"], "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode(), "color": None})
                     page.reload()
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     side = read_sidebar()
                     self.assertIn("own", side["classes"].split())
                     self.assertIn("brand-chatgpt", side["classes"].split())
@@ -583,7 +631,7 @@ class Settings(unittest.TestCase):
                     brands.unlink()
                     post_look({"who": "beta", "reset": True})
                     page.goto(self.url + "/")
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     side = read_sidebar()
                     self.assertEqual((side["hue"], side["bg"]), ("#1c1b18", "rgb(255, 255, 255)"))
                     if width == "wide":

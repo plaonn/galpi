@@ -245,6 +245,7 @@ CREATE TABLE IF NOT EXISTS placed(
 CREATE INDEX IF NOT EXISTS placed_chat ON placed(chat);
 CREATE INDEX IF NOT EXISTS placed_source ON placed(source);
 CREATE TABLE IF NOT EXISTS hidden_assistants(who TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_order(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, names TEXT NOT NULL);
 -- how often each name was hidden or shown, so that what was changed and changed back is not what it was (looks.py). Triggers, so that the
 -- count goes with the change itself, also when an earlier version of the program makes it.
 CREATE TABLE IF NOT EXISTS hidden_turns(who TEXT PRIMARY KEY, n INTEGER NOT NULL);
@@ -3669,7 +3670,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
-            return Told(self._holds_until(db, now), {"sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
+            return Told(self._holds_until(db, now), {"assistant_order": self._assistant_order(db, chats), "sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
@@ -3824,6 +3825,41 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 moved(f"{before}>{after}")
 
         return self._run(work, told if moved else None)
+
+    def _assistant_order(self, db, chats=None):
+        saved = db.execute("SELECT revision,names FROM assistant_order WHERE id=1").fetchone()
+        slots = json.loads(saved['names']) if saved else []
+        if chats is None:
+            chats, _ = self._ordered_chats(db)
+        names = list(dict.fromkeys(sorted(self.s.members()) + [r['who'] for r in chats]))
+        ordered = [n for n in slots if n in names] + [n for n in names if n not in slots]
+        hidden, turns = self._hiding(db)
+        snapshot = [recovery.restore_key(db), saved['revision'] if saved else 0, names, sorted(hidden), sorted(turns.items()), [(n, self.registered(n)) for n in names]]
+        return {"names": ordered, "seen": hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()}
+
+    def manage_assistant(self, who, seen, action):
+        def work(db, now):
+            current = self._assistant_order(db)
+            if current['seen'] != seen:
+                raise Refused("비서 목록이 바뀌었어요. 다시 확인해 주세요.")
+            names = current['names']
+            if who not in names:
+                raise Refused("비서를 찾을 수 없어요.")
+            if action in ('hide', 'show'):
+                if action == 'hide':
+                    db.execute("INSERT INTO hidden_assistants(who,hidden_at) VALUES(?,?) ON CONFLICT(who) DO NOTHING", (who, now))
+                else:
+                    db.execute("DELETE FROM hidden_assistants WHERE who=?", (who,))
+            elif action in ('up', 'down'):
+                at = names.index(who)
+                to = at + (-1 if action == 'up' else 1)
+                if 0 <= to < len(names):
+                    names[at], names[to] = names[to], names[at]
+                    db.execute("INSERT INTO assistant_order VALUES(1,1,?) ON CONFLICT(id) DO UPDATE SET revision=revision+1,names=excluded.names", (json.dumps(names),))
+            else:
+                raise Refused("알 수 없는 변경입니다.")
+            return {}
+        return self._run(work)
 
     def hide(self, who, hidden):
         """Owner-only sidebar visibility. Never changes connection, tasks, or notifications."""

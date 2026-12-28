@@ -1,5 +1,6 @@
 """Synthetic browser checks of the steps of a branch: the header that counts them and the list it opens."""
 from datetime import datetime, timedelta, timezone
+import os
 
 from steps import AT_ONCE
 from test_ui import Page
@@ -79,8 +80,8 @@ class Walk(Page):
                     self.assertLess(max(heights), 50)
                     self.assertEqual(page.locator(".walk-more:visible").count(), 0)
                     foot = page.locator(".walk-purpose")
-                    self.assertLess(foot.bounding_box()["height"], 45)
-                    self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.lastChild.scrollWidth > e.lastChild.clientWidth"))
+                    self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.lastChild.scrollHeight > e.lastChild.clientHeight"))
+                    self.assertIn(self.PURPOSE.strip(), foot.inner_text())
                     self.assertGreater(page.locator(".by-step").evaluate("(e) => e.scrollHeight - e.clientHeight"), 0)
                     self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
@@ -205,7 +206,7 @@ class Walk(Page):
 
     def test_a_long_road_is_drawn_once_a_frame_and_one_that_left_is_let_go(self):
         branch = self.branch(many=AT_ONCE, doing=AT_ONCE // 2)
-        for chunk in range(200 // AT_ONCE):
+        for chunk in range(7):  # 240 steps before the refreshes
             out = self.c.steps("elm", branch)
             self.c.change_steps("elm", branch, out["version"], "긴 길", [{"do": "add", "text": f"먼 걸음 {chunk}-{n}"} for n in range(AT_ONCE)])
         for width in (390, 1280):
@@ -286,3 +287,73 @@ class Walk(Page):
         page.set_viewport_size({"width": 390, "height": 800})
         page.locator(".strip", has_text="작업 1").click()
         page.locator("#drop .task", has_text="합성 작업").wait_for()
+
+    def test_parallel_order_and_goal_without_changing_source(self):
+        self.c.state()
+        branch = self.grow("합성 순서")["합성 순서"]
+        changes = [dict(do="add", text=f"완료 {n}", sequence=1, status="done", evidence="합성") for n in range(4)]
+        changes += [dict(do="add", text=f"진행 {n}", sequence=1, status="doing", evidence="합성") for n in range(2)]
+        changes += [dict(do="add", text="예정", sequence=1), dict(do="add", text="포기", sequence=1, status="dropped"), dict(do="add", text="다음 번호", sequence=2)]
+        out = self.c.change_steps("elm", branch, self.c.steps("elm", branch)["version"], "합성", changes)
+        original = [(x["step"], x["status"], x["sequence"]) for x in out["steps"]]
+        for width in (390, 1280):
+            page = self.open(branch, width)
+            rows = page.locator(".progress-steps > li")
+            self.assertEqual(rows.locator(".step-text").all_inner_texts(), [f"완료 {n}" for n in range(4)] + [f"진행 {n}" for n in range(2)] + ["예정", "포기", "다음 번호"])
+            self.assertEqual(rows.locator("summary .badge").all_inner_texts(), ["완료"] * 4 + ["진행 중"] * 2 + ["예정", "포기", "예정"])
+            self.assertEqual(page.locator(".walk-purpose").count(), 0)
+            self.assertNotIn("비서가 정리하는 목록이에요", page.locator("body").inner_text())
+            page.context.close()
+        self.assertEqual([(x["step"], x["status"], x["sequence"]) for x in self.c.steps("elm", branch)["steps"]], original)
+
+    def test_expanded_task_fits_narrow_desktop_and_mobile(self):
+        self.c.state()
+        branch = self.grow("합성 화면")["합성 화면"]
+        self.c.say(branch, "합성 요청")
+        word = self.c.read(branch)["waiting"][-1]["id"]
+        task = self.c.reply("elm", branch, [word], "네", "taking", "갈피 걸음 헤더와 지향점 화면을 정리하기", "합성 결과를 확인하기", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        self.c.set_purpose(branch, "합성 목표를 읽기 쉽게 보여 주기", 0)
+        for width, panel in ((1280, 300), (1280, 317), (1280, 320), (390, None)):
+            page = self.open(branch, width)
+            if panel:
+                page.locator(".beside").evaluate("(e, n) => e.style.gridTemplateColumns = `320px minmax(0, 1fr) ${n}px`", panel)
+            page.locator(".progress-steps > li > details > summary").first.click()
+            card = page.locator(f"#own-{task}")
+            card.locator("summary").click()
+            title = card.locator(".row-top strong")
+            self.assertGreater(title.bounding_box()["width"], 100)
+            self.assertLess(title.bounding_box()["height"], 100)
+            self.assertEqual(card.evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+            self.assertEqual(page.locator(".by-step").evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+            self.assertIn("합성 목표를 읽기 쉽게 보여 주기", page.locator(".walk-purpose").inner_text())
+            if os.environ.get("GALPI_WALK_SCREENSHOTS") and (panel == 317 or width == 390):
+                page.screenshot(path=f"{os.environ['GALPI_WALK_SCREENSHOTS']}/{'desktop' if width == 1280 else 'mobile'}.png")
+            page.context.close()
+
+    def test_mixed_sequences_sort_only_inside_each_group(self):
+        self.c.state()
+        branch = self.grow("합성 번호")["합성 번호"]
+        changes = [dict(do="add", text="둘 완료", sequence=2, status="done", evidence="합성"), dict(do="add", text="첫 예정", sequence=1), dict(do="add", text="첫 완료 가", sequence=1, status="done", evidence="합성"),
+                   dict(do="add", text="첫 진행", sequence=1, status="doing", evidence="합성"), dict(do="add", text="첫 완료 나", sequence=1, status="done", evidence="합성"),
+                   ]
+        out = self.c.change_steps("elm", branch, self.c.steps("elm", branch)["version"], "합성", changes)
+        original = [x["step"] for x in out["steps"]]
+        page = self.open(branch, 390)
+        self.assertEqual(page.locator(".progress-steps > li .step-text").all_inner_texts(), ["첫 완료 가", "첫 완료 나", "첫 진행", "첫 예정", "둘 완료"])
+        self.assertEqual([x["step"] for x in self.c.steps("elm", branch)["steps"]], original)
+        page.context.close()
+
+    def test_stopped_and_awaiting_review_keep_their_labels(self):
+        self.c.state()
+        branch = self.grow("합성 상태")["합성 상태"]
+        stopped = self.s.create_task("elm", "멈춘 작업", "합성", "끝", "elm", False)["task"]["id"]
+        review = self.take("검수할 작업")
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [dict(do="add", text="멈춘 걸음", task=stopped, sequence=1), dict(do="add", text="검수 걸음", task=review, sequence=1)])
+        self.s.done("elm", stopped, 1, "not_completed", "합성 사유")
+        self.c.done("elm", review, 1, "completed", "합성 결과", ["합성 근거"])
+        page = self.open(branch, 390)
+        badges = page.locator(".progress-steps > li > details > summary .badge").all_inner_texts()
+        self.assertIn("끝내지 못함", badges)
+        self.assertIn("검수 대기", badges)
+        page.context.close()

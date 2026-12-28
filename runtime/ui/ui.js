@@ -1,7 +1,7 @@
 "use strict";
-// Screens: #now (one line for each thing that needs the user, is stuck or moves), #chats, #chat/H-1[/message[/T-1]], #task/T-1,
+// Screens: #chats (unified workspace: compact My Turn navigation helper + branch tree + collapsed diagnostics), #chat/H-1[/message[/T-1]], #task/T-1,
 // #new/H-1 or #new/P-1: a branch below that conversation, or from that project, which is not there before its first words are sent.
-// Instead of a message, #chat can name a card in it: D-1 (a decision), C-1 (a question), R-T-1 (a result).
+// Instead of a message, #chat can name a card in it: D-1 (a decision), C-1 (a question), R-T-1 (a result), P-T-1 (a report consent).
 // The last part of #chat is the task one came from, and the way back to it; without it the way back is the conversation above.
 // The tasks of a conversation are beside it (#panel) where there is room; where there is not, they drop down (#drop) from #strip: the line on top of it, or in a branch with steps the button in its header.
 // Every screen is drawn from the server's answer; drafts and the focus survive the redraw that follows each refresh.
@@ -25,7 +25,24 @@ let tree = { folds: {}, kept: false }; // kept: are the branches put away shown 
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
 const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
 let folds = {};
-let state = null, shown = null, drawn = "", listed = "", turn = 0;
+const TURN_FOLD = "my-turn"; // in this browser: did the user collapse the whole "내 차례" helper?
+let state = null, shown = null, drawn = "", listed = "", turnListed = "", diagListed = "", turn = 0;
+let turnFolded = false; // user-controlled whole-panel collapse (persisted in localStorage, never cleared on 0 items or count changes)
+let turnExpanded = false; // whether the open "내 차례" helper is showing all items beyond TURN_TOP
+const TURN_TOP = 3;
+function readTurnFold() {
+  try { turnFolded = localStorage.getItem(TURN_FOLD) === "folded"; } catch { /* until the page is closed */ }
+}
+function setTurnFolded(value) {
+  turnFolded = Boolean(value);
+  try { localStorage.setItem(TURN_FOLD, turnFolded ? "folded" : "open"); } catch { /* until the page is closed */ }
+}
+readTurnFold();
+addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage || (e.key !== TURN_FOLD && e.key !== null)) return;
+  readTurnFold();
+  if (state && shown === route().key) draw(false);
+});
 let onScreen = null; // the route main was last drawn for; shown is also cleared to have the same one scrolled as if new
 
 /* ---------- the first words of branches that are not there yet ---------- */
@@ -242,7 +259,7 @@ const taskHash = (id) => `#task/${id}`;
 const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick }, label);
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
-const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
+const looksLabel = () => (state?.look_check === "owner" ? "비서 관리 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 관리 · 제안 ${state.look_proposals} ›` : "비서 관리 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -992,7 +1009,7 @@ function consentBox(t) {
   const c = t.report_consent;
   if (!c || c.v !== 1 || t.state !== "open") return null; // a version this page does not know: nothing to press
   const g = c.granted, offered = (c.scopes || []).filter((s) => Object.hasOwn(SCOPES, s));
-  const box = (css, title, ...more) => h("section", { class: `consent ${css}`, "aria-label": `‘${t.title}’ 검수 없이 보고받기 동의` }, h("h3", {}, title), more);
+  const box = (css, title, ...more) => h("section", { class: `consent ${css}`, id: `ask-P-${t.id}`, tabIndex: -1, "aria-label": `‘${t.title}’ 검수 없이 보고받기 동의` }, h("h3", {}, title), more);
   if (g) return box("given", "검수 없이 보고받기에 동의했어요",
     h("p", {}, `범위: ${GRANTED[g.scope] || "이 화면이 모르는 범위"} · ${moment(g.at)}`),
     h("p", { class: "dim" }, "조건에 맞는 보고가 오면 검수 없이 끝나요. 내가 수락한 것으로 치지 않아요."),
@@ -1206,34 +1223,224 @@ function stuckActions(t) {
     : button("소식 묻기", (e) => send(e.currentTarget, () => act(t, "nudge"), () => toast(`${t.holder}에게 소식을 물었어요.`)), "primary");
 }
 
-/* ---------- the first screen ---------- */
+/* ---------- my-turn navigation helper & collapsed diagnostics ---------- */
 
 const card = (kind, ...content) => h("section", { class: `card ${kind}` }, content);
 
-/** One line on the first screen: what it is and its state, where it is, and what is wanted. */
+/** One line in secondary lists: what it is and its state, where it is, and what is wanted. */
 const line = (who, title, where, end) => [avatar(who), h("span", { class: "row-text" }, h("strong", {}, title), h("small", {}, where)), end];
 /** The conversation every branch comes from goes by the name of its assistant. */
 const nameOf = (c) => (c?.base ? c.who : c?.title);
-const place = (who, id) => `${chat(id).base ? who : `${who} · ${chat(id).title}`}${chat(id).archived ? " (보관됨)" : ""}`;
+const place = (who, id) => {
+  const c = chat(id);
+  if (!c) return who;
+  return `${c.base ? who : `${who} · ${c.title}`}${c.archived ? " (보관됨)" : ""}`;
+};
 const wanted = (text) => h("span", { class: "badge mine" }, `${text} ›`);
 
-/** Leads to the card in its conversation. What has no conversation is dealt with on the page of the task. */
-function mineRow(item) {
-  if (item.kind === "question") {
-    const q = item.question;
-    return item.chat ? h("a", { class: "row", href: chatHash(item.chat, q.id) }, line(q.by, item.title || q.about, `입력 필요 · ${place(q.by, item.chat)}`, wanted("답하기"))) : questionAlone(item);
+/** Independent real user actions (reply / decision / review / report consent) derived from `state`.
+ * Deduplicates ONLY exact duplicates of the same action card; never merges distinct cards, decisions, questions, reviews or responsibilities. */
+function myTurnItems(data = state) {
+  if (!data) return [];
+  const byKey = new Map();
+  const put = (item) => {
+    const prev = byKey.get(item.key);
+    if (prev) {
+      prev.dup += 1;
+      if (item.at && (!prev.at || item.at < prev.at)) prev.at = item.at;
+      return;
+    }
+    byKey.set(item.key, { ...item, dup: 1 });
+  };
+
+  for (const item of data.mine || []) {
+    if (item.kind === "question") {
+      const q = item.question;
+      if (!q) continue;
+      const where = item.chat ? place(q.by, item.chat) : q.by;
+      const fallbackTitle = String(q.text || "").split("\n").find((l) => l.trim()) || "질문";
+      const mainTitle = q.about && item.title && q.about !== item.title ? q.about : (item.title || q.about || fallbackTitle);
+      const context = item.title && mainTitle !== item.title ? `${item.title} · ${where}` : where;
+      put({
+        key: `question:${q.id}`,
+        kind: "question",
+        permission: Boolean(q.permission),
+        who: q.by,
+        chat: item.chat || null,
+        targetId: q.id,
+        href: item.chat ? chatHash(item.chat, q.id) : q.ref?.startsWith("T-") ? taskHash(q.ref) : null,
+        title: mainTitle,
+        context,
+        verb: q.permission ? "권한 답하기" : "답하기",
+        at: item.at || q.at || "",
+        standalone: !item.chat && !q.ref?.startsWith("T-") ? item : null,
+      });
+      continue;
+    }
+    const t = item.task;
+    if (!t) continue;
+    const where = t.chat ? place(t.worker, t.chat) : t.worker;
+    const openDecisions = (item.decisions || []).filter((d) => d.status === "open" && !d.talk);
+    for (const d of openDecisions) {
+      const mainTitle = d.title || t.title;
+      const context = d.title && d.title !== t.title ? `${t.title} · ${where}` : where;
+      put({
+        key: `decision:${d.id}`,
+        kind: "decision",
+        permission: Boolean(d.permission),
+        who: t.worker,
+        chat: t.chat || null,
+        targetId: d.id,
+        href: t.chat ? chatHash(t.chat, d.id) : taskHash(t.id),
+        title: mainTitle,
+        context,
+        verb: d.permission ? "권한 고르기" : "고르기",
+        at: d.at || item.at || "",
+      });
+    }
+    if (item.kind === "result") {
+      const failed = t.view === "failed";
+      const stateLabel = failed ? "끝내지 못함" : openDecisions.length ? `검수 대기 · 먼저 고를 것 ${openDecisions.length}` : "검수 대기";
+      put({
+        key: `result:${t.id}`,
+        kind: failed ? "failed" : "result",
+        permission: false,
+        who: t.worker,
+        chat: t.chat || null,
+        targetId: `R-${t.id}`,
+        href: t.chat ? chatHash(t.chat, `R-${t.id}`) : taskHash(t.id),
+        title: t.title,
+        context: `${stateLabel} · ${where}`,
+        verb: failed ? "결과 정하기" : "검수하기",
+        at: t.result_at || item.at || t.handed_at || "",
+      });
+    }
   }
-  const t = item.task, first = item.decisions.find((d) => d.status === "open" && !d.talk), n = t.to_decide;
-  return h("a", { class: "row", href: t.chat ? chatHash(t.chat, first ? first.id : `R-${t.id}`) : taskHash(t.id) },
-    line(t.worker, t.title, `${phase(t)[0]} · ${t.chat ? place(t.worker, t.chat) : t.worker}`, wanted(first ? `고르기${n > 1 ? ` ${n}` : ""}` : verb({ ...t, to_answer: 0 }))));
+
+  for (const entry of data.consents || []) {
+    const t = entry.task, asked = t?.report_consent?.asked;
+    if (!t || !asked) continue;
+    const where = t.chat ? place(t.worker, t.chat) : t.worker;
+    const cardId = asked.card || `P-${t.id}`;
+    put({
+      key: `consent:${cardId}`,
+      kind: "consent",
+      permission: false,
+      who: t.worker,
+      chat: t.chat || null,
+      targetId: `P-${t.id}`,
+      href: t.chat && !t.chat_move ? chatHash(t.chat, `P-${t.id}`) : taskHash(t.id),
+      title: t.title,
+      context: `보고 동의 요청 · ${where}`,
+      verb: "동의 정하기",
+      at: entry.at || asked.at || "",
+    });
+  }
+
+  return [...byKey.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.key.localeCompare(b.key)));
 }
+
 function questionAlone(item) {
   const q = item.question;
   return card("mine", by(q.by, "질문", ago(q.at)), item.title && h("p", { class: "label" }, h("a", { href: taskHash(q.ref) }, item.title)), prose(q.text, "asks", "h2"),
       questionBox(q));
 }
 
-/** A line too, which opens into what can be done about it. */
+function openStandaloneQuestion(item) {
+  if (dialog.open) dialog.close();
+  dialog.className = "";
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", class: "sr-only" }, "질문 답하기"), questionAlone(item), button("닫기", () => dialog.close())));
+  dialog.showModal();
+}
+
+/** One compact navigation row for a single real user action. Pure navigation only: never auto-answers, accepts, grants or completes. */
+function turnRow(item, currentHash) {
+  const active = Boolean(item.href) && currentHash === item.href;
+  const badgeEl = h("span", { class: `badge mine ${item.permission ? "perm" : ""}` }, item.verb);
+  const body = [avatar(item.who), h("span", { class: "turn-body" }, h("strong", {}, item.title), h("small", {}, item.context)), badgeEl];
+  if (!item.href) {
+    return h("li", {}, h("button", { class: "turn-row", type: "button", "data-turn-key": item.key, onclick: () => openStandaloneQuestion(item.standalone) }, body));
+  }
+  return h("li", {}, h("a", {
+    class: "turn-row",
+    href: item.href,
+    "data-turn-key": item.key,
+    "data-turn-kind": item.kind,
+    "aria-current": active ? "location" : null,
+    onclick: (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (item.chat && item.targetId) {
+        sought = String(item.targetId);
+        if (location.hash === item.href) {
+          e.preventDefault();
+          sought = null;
+          jump(item.targetId);
+        }
+      }
+    },
+  }, body));
+}
+
+/** Compact "내 차례" navigation helper.
+ * Hidden at 0 items (while remembering the user's collapsed preference); for any >0 items offers an always-available
+ * whole-panel collapse/expand header with count, plus a separate 3-vs-all toggle when open with >3 items. */
+function turnAssistContent(items, inMain = false) {
+  if (!items.length) return [];
+  const expanded = turnExpanded || items.length <= TURN_TOP;
+  const visible = expanded ? items : items.slice(0, TURN_TOP);
+  const hiddenCount = items.length - visible.length;
+  const panelId = inMain ? "my-turn-panel-main" : "my-turn-panel-side";
+  const listId = inMain ? "my-turn-list-main" : "my-turn-list-side";
+  const currentHash = location.hash;
+  return [
+    h("div", { class: "turn-head" },
+      h("h2", { class: "turn-heading" },
+        h("button", {
+          class: "turn-collapse",
+          type: "button",
+          "data-turn-collapse": "",
+          "aria-expanded": String(!turnFolded),
+          "aria-controls": panelId,
+          onclick: (e) => {
+            const box = e.currentTarget.closest(".turn-assist");
+            setTurnFolded(!turnFolded);
+            if (inMain) draw(true);
+            else drawSidebarTurn(myTurnItems(state));
+            (box?.isConnected ? box : main).querySelector("[data-turn-collapse]")?.focus({ preventScroll: true });
+          },
+        },
+        h("span", { class: "turn-chevron", "aria-hidden": "true" }, turnFolded ? "▸" : "▾"),
+        h("span", { class: "turn-title" }, "내 차례", h("span", { class: "count" }, `${items.length}건`)),
+        h("span", { class: "turn-state" }, turnFolded ? "펼치기" : "접기")))),
+    h("div", { class: "turn-panel", id: panelId, hidden: turnFolded },
+      !turnFolded && [
+        h("ul", { class: `turn-list ${turnExpanded ? "expanded" : ""}`, id: listId, role: "list" }, visible.map((item) => turnRow(item, currentHash))),
+        items.length > TURN_TOP && h("button", {
+          class: "link turn-toggle",
+          type: "button",
+          "data-turn-toggle": "",
+          "aria-expanded": String(turnExpanded),
+          "aria-controls": listId,
+          onclick: (e) => {
+            const box = e.currentTarget.closest(".turn-assist");
+            turnExpanded = !turnExpanded;
+            if (inMain) draw(true);
+            else drawSidebarTurn(myTurnItems(state));
+            (box?.isConnected ? box : main).querySelector("[data-turn-toggle]")?.focus({ preventScroll: true });
+          },
+        }, turnExpanded ? `상위 ${TURN_TOP}건만 보기` : `전체 보기 (+${hiddenCount})`),
+      ]),
+  ];
+}
+
+function lookCheckCard() {
+  return state.look_check === "owner" && h("section", { class: "card mine look-check" },
+    h("h2", {}, "기록을 복원했어요"),
+    h("p", {}, "숨길 비서를 확인하기 전에는 비서에게 비서 모양을 보여 주지 않아요."),
+    h("div", { class: "buttons end" }, button("숨길 비서 확인하기", () => lookCheckDialog(), "primary")));
+}
+
+/** A line too, which opens into what can be done about it. Preserves original warning text and diagnostic actions. */
 function stuckRow(item) {
   const key = `stuck/${item.kind === "task" ? item.task.id : item.message.id}`, words = item.kind === "words";
   const top = item.kind === "task" ? line(item.task.holder, item.task.title, next(item.task)) : line(item.who, item.message.text, words ? "말만 하고 맡은 기록이 없어요" : `${span(item.message.at)}째 답이 없어요`);
@@ -1244,34 +1451,109 @@ function stuckCard(item) {
     const t = item.task;
     return h("div", { class: "whole" }, pace(t), h("div", { class: "buttons" }, stuckActions(t), moreButton(t)), h("div", { class: "talk" }, link("작업 보기", taskHash(t.id)), talkLink(t)));
   }
-  const m = item.message, words = item.kind === "words";
+  const m = item.message, words = item.kind === "words", to = chatHash(item.chat, m.id);
   return h("div", { class: "whole" }, h("blockquote", {}, h("small", {}, words ? item.who : m.asks_about ? "내가 되물은 말" : "나"), m.text),
     item.declared && h("p", { class: "dim" }, "비서는 남은 일이 없다고 했지만, 시각이나 할 일을 말해서 남겨 뒀어요."),
     h("div", { class: "buttons" },
       !item.gone && !m.asks_about && !m.effect && button("작업으로 맡기기", (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 }), () => toast("작업으로 맡겼어요. 비서가 받는지 지켜볼게요.")), "primary"),
       button("괜찮아요", (e) => send(e.currentTarget, () => api(`dismiss/${m.id}`, {})))),
-    link("대화 보기", chatHash(item.chat, m.id)));
+    h("a", { class: "more", href: to, onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) { e.preventDefault(); leadTo({ chat: item.chat, message: m.id }); } } }, "대화 보기 ›"));
 }
 
 const taskRow = (t) => h("a", { class: "row", href: taskHash(t.id) }, line(t.worker, t.title, `${t.worker} · ${next(t)}`, t.state !== "open" && badge(t)));
 
-/** An assistant asks whether a result may be told without review: the answer is a button on the card this leads to. */
-const consentRow = ({ task: t }) => h("a", { class: "row", href: taskHash(t.id) }, line(t.worker, t.title, `${t.worker} · 검수 없이 보고해도 되는지 물었어요`, wanted("동의 정하기")));
-function nowScreen() {
-  const { mine, stalled, done, own, others } = state, asks = state.consents || [], above = new Set(asks.map((x) => x.task.id));
-  const over = state.moving.filter((t) => talks(t) && !above.has(t.id)), moving = state.moving.filter((t) => !needsMe(t) && !talks(t) && !above.has(t.id)); // what waits for the user is above already
-  const standing = state.standing || [];
-  const group = (title, items, css) => items.length > 0 && h("section", { class: `group ${css}` }, h("h1", {}, title, h("span", {}, String(items.length))), items);
-  return [h("header", { class: "head" }, h("h1", {}, "지금"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
-    h("div", { class: "scroll" }, h("div", { class: "page" },
-      state.look_check === "owner" && h("section", { class: "card mine look-check" }, h("h2", {}, "기록을 복원했어요"),
-        h("p", {}, "숨길 비서를 확인하기 전에는 비서에게 비서 모양을 보여 주지 않아요."), h("div", { class: "buttons end" }, button("숨길 비서 확인하기", () => lookCheckDialog(), "primary"))),
-      !mine.length && !asks.length && !stalled.length && h("p", { class: "calm" }, !state.assistants.length ? NOBODY : over.length ? "지금 꼭 할 일은 없어요. 이야기 중인 일은 비서의 답을 기다려요." : moving.length ? "지금 할 일은 없어요. 맡긴 일은 모두 움직이고 있어요." : "지금 할 일도, 맡긴 일도 없어요."),
-      group("내 차례", [...mine.map(mineRow), ...asks.map(consentRow)], "g-mine"), group("소식이 늦어요", stalled.map(stuckRow), "g-stuck"), group("이야기 중", over.map(taskRow), "g-talk"), group("진행 중", moving.map(taskRow), "g-on"),
-      standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
-      own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
-      others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
-      done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow))))];
+/** Separate collapsed diagnostics and secondary overview (delays, sentence-based warnings, standing roles, self-registered/other/recent tasks).
+ * Never inflates "내 차례" counts or interrupts focus; preserves all original warning text and diagnostic controls. */
+function diagData(data = state) {
+  if (!data) return null;
+  const stalled = data.stalled || [], standing = data.standing || [], own = data.own || [], others = data.others || 0, done = data.done || [];
+  const unplaced = (data.moving || []).filter((t) => !t.chat);
+  const totalSecondary = standing.length + own.length + (others > 0 ? 1 : 0) + done.length + unplaced.length;
+  if (!stalled.length && !totalSecondary) return null;
+  return { stalled, standing, own, others, done, unplaced, totalSecondary };
+}
+
+function diagBody(d) {
+  const { stalled, standing, own, others, done, unplaced } = d;
+  return h("div", { class: "diag-body" },
+    stalled.length > 0 && h("section", { class: "diag-group g-stuck", "aria-label": "지연 및 진단 경고" },
+      h("h3", {}, "지연·진단", h("span", {}, String(stalled.length))),
+      stalled.map(stuckRow)),
+    unplaced.length > 0 && fold("unplaced-now", `대화 없는 진행 중 작업 ${unplaced.length}`, unplaced.map(taskRow)),
+    standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
+    own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
+    others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
+    done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow)));
+}
+
+function diagSection(inMain = false) {
+  const d = diagData(state);
+  if (!d) return null;
+  const { stalled, standing, own, others, done } = d;
+  const label = stalled.length > 0 ? "지연·진단" : "보조 현황";
+  const summaryBits = [
+    stalled.length > 0 && `지연·진단 ${stalled.length}건`,
+    standing.length > 0 && `지속 역할 ${standing.length}개`,
+    own.length > 0 && `비서 등록 작업 ${own.length}개`,
+    others > 0 && `비서끼리 작업 ${others}개`,
+    done.length > 0 && `최근 완료 ${done.length}개`,
+  ].filter(Boolean).join(", ");
+  const syncBody = (details, isOpen) => {
+    if (isOpen) opened.add("diag");
+    else opened.delete("diag");
+    const existing = details.querySelector(":scope > .diag-body");
+    if (isOpen) {
+      if (!existing) details.append(diagBody(diagData(state) || d));
+    } else if (existing) {
+      existing.remove();
+    }
+    if (!inMain) diagListed = diagSignature();
+  };
+  const details = h("details", {
+    class: "diag-fold",
+    "data-diag": "",
+    open: opened.has("diag"),
+    ontoggle: (e) => syncBody(e.currentTarget, e.currentTarget.open),
+  },
+  h("summary", {
+    "aria-label": summaryBits || label,
+    onclick: (e) => {
+      e.preventDefault();
+      details.open = !details.open;
+      syncBody(details, details.open);
+    },
+  },
+  h("span", { class: "diag-title" }, label),
+  stalled.length > 0 && h("span", { class: "badge diag-count" }, String(stalled.length))),
+  opened.has("diag") && diagBody(d));
+  return details;
+}
+
+function homeScreen(items) {
+  if (phone.matches) {
+    return [
+      h("header", { class: "head" }, h("h1", {}, "갈피"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
+      h("div", { class: "scroll" },
+        h("div", { class: "home-wrap" },
+          lookCheckCard(),
+          items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
+          h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)),
+          diagSection(true),
+          h("a", { class: "records", href: "/records" }, "전체 기록 ›"),
+          h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()),
+          h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))),
+    ];
+  }
+  const restore = lookCheckCard();
+  if (restore) return [h("div", { class: "scroll" }, h("div", { class: "page" }, restore))];
+  if (!state.assistants.length) return [h("div", { class: "scroll" }, h("p", { class: "calm" }, NOBODY))];
+  const stalledCount = (state.stalled || []).length;
+  return [h("div", { class: "scroll" }, h("div", { class: "calm home-empty" },
+    items.length > 0
+      ? h("p", {}, "왼쪽 ", h("strong", {}, `내 차례 ${items.length}건`), "에서 바로 이동하거나 대화를 고르세요.")
+      : stalledCount > 0
+        ? [h("p", {}, "지금 직접 답하거나 정할 일은 없어요."), h("p", { class: "dim" }, "왼쪽 대화에서 이어 가거나, 아래 ‘지연·진단’을 열어 참고 항목을 확인할 수 있어요.")]
+        : h("p", {}, "왼쪽에서 대화를 고르세요.")))];
 }
 
 function fold(key, title, ...content) {
@@ -1485,11 +1767,15 @@ const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`
 /** A selector for the same control in a list after it is drawn again, or on return to it. */
 function spotSelector(el) {
   if (!el || el === document.body) return null;
-  const { fold, put, more, sprout: from } = el.dataset, href = el.getAttribute("href");
+  const { fold, put, more, sprout: from, turnKey } = el.dataset, href = el.getAttribute("href");
   if (fold) return `[data-fold="${CSS.escape(fold)}"]`;
   if (put) return `[data-put="${CSS.escape(put)}"]`;
   if (more) return `[data-more="${CSS.escape(more)}"]`;
   if (from) return `[data-sprout="${CSS.escape(from)}"]`;
+  if (turnKey) return `[data-turn-key="${CSS.escape(turnKey)}"]`;
+  if (el.matches("[data-turn-collapse]")) return "[data-turn-collapse]";
+  if (el.matches("[data-turn-toggle]")) return "[data-turn-toggle]";
+  if (el.matches(".diag-fold > summary")) return ".diag-fold > summary";
   if (href) return `[href="${CSS.escape(href)}"]`;
   if (el.matches(".keep input")) return ".keep input";
   if (el.matches("[data-tucked]")) return "[data-tucked]";
@@ -1593,7 +1879,7 @@ function wentAway(c, out, keys = false, words = 0) { // words: how many without 
     }).then(() => { if (away.includes(item)) leave(TAKE_BACK); else { const row = rowOf(c.id); row?.scrollIntoView({ block: "nearest" }); if (typed) row?.focus({ preventScroll: true }); } });
   } }, "실행 취소");
   item.el = h("div", { class: "went", onpointerenter: (e) => e.pointerType === "mouse" && stay(), onpointerleave: (e) => e.pointerType === "mouse" && !undo.disabled && !item.el.contains(document.activeElement) && leave(AGAIN),
-    onfocusin: stay, onfocusout: () => !undo.disabled && leave(AGAIN), onkeydown: (e) => { if (e.key === "Escape") { dropAway(item); (rowOf(c.parent) || $("nav-now")).focus(); } } },
+    onfocusin: stay, onfocusout: () => !undo.disabled && leave(AGAIN), onkeydown: (e) => { if (e.key === "Escape") { dropAway(item); (rowOf(c.parent) || $("give-open") || $("chats").querySelector("a, button"))?.focus(); } } },
   h("span", { class: "name" }, `‘${c.title}’`), h("span", {}, "보관됨 ·"), undo,
   (out.below > 0 || words > 0 || out.tracking > 0) && h("small", {}, [out.tracking > 0 && "추적은 계속돼요", out.below > 0 && "하위 갈래가 열려 있어 목록에 남아요", words > 0 && "비서가 답하면 다시 열려요"].filter(Boolean).join(" · ")));
   away.filter((x) => x.id === c.id).forEach(dropAway);
@@ -1611,7 +1897,7 @@ function dropAway(item) {
 const NOBODY = "아직 연결된 비서가 없어요. 비서를 연결하면 여기서 대화하고 일을 맡길 수 있어요.";
 
 function chatList(current) {
-  const names = [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
+  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
   const away = new Set(state.hidden), seen = names.filter((n) => !away.has(n)), tucked = names.filter((n) => away.has(n));
   const who = (name) => {
     const root = state.chats.find((c) => c.who === name && c.base), here = state.assistants.includes(name);
@@ -1790,7 +2076,7 @@ function reviewLine(m, data) {
   const over = data.results.filter((r) => r.expired && r.ended_by === m.id && cardOver(data.tasks[r.task]) && data.results.findLast((x) => x.task === r.task) === r).map((r) => data.tasks[r.task]);
   if (over.length) return over.map((t) => h("div", { class: "fate review" }, h("span", { class: "name" }, `${t.view === "failed" ? "요청" : "검수 요청"}이 답 없이 끝났어요 · ‘${t.title}’`), h("div", { class: "asides" }, renew(t))));
   if (!live.length) return null;
-  if (!t) return h("a", { class: "fate mine", href: "#now" }, h("b", {}, `검수할 결과 ${live.length}개`), h("span", {}, "보기 ›"));
+  if (!t) return h("a", { class: "fate mine", href: "#chats" }, h("b", {}, `검수할 결과 ${live.length}개`), h("span", {}, "보기 ›"));
   const failed = t.view === "failed", first = data.decisions.find((d) => d.task === t.id && WAITS.includes(d.status)), link = (label, onclick) => h("button", { class: "link", type: "button", onclick }, label);
   return h("div", { class: `fate ${t.review_talk ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${t.review_talk ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
     !failed && (first ? link("먼저 고를 것 보기", () => jump(first.id)) : link("수락하고 끝내기", (e) => accept(e.currentTarget, t))), link(failed ? "다시 맡기기" : "고쳐 달라고 하기", () => sendBack(t, m.text))));
@@ -1812,7 +2098,7 @@ function settledLine(m) {
   const proof = !ref ? null : ref.startsWith("T-") ? link(`근거: 작업 ${ref}`, taskHash(ref)) : ref.startsWith("W-") ? h("span", {}, `근거: 추적 ${ref}`) : ref.startsWith("H-") ? h("span", {}, "근거: 이 갈래를 보관함") : link(m.settled.result_chat ? "근거: 하위 갈래의 결과" : "근거: 그 뒤에 한 말", chatHash(m.settled.result_chat || route().id, ref));
   return h("details", { class: "fate settled", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, `맡은 기록 없음 · ${SETTLED[how]}`),
     h("div", {}, reason && h("p", {}, reason), proof, h("p", { class: "dim" }, `${by} · ${moment(at)}`),
-      h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`flag/${m.id}`, {}), () => toast("‘소식이 늦어요’에 다시 표시했어요.")) }, "아직 할 일이에요 (다시 표시)")));
+      h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`flag/${m.id}`, {}), () => toast("‘지연·진단’에 다시 표시했어요.")) }, "아직 할 일이에요 (다시 표시)")));
 }
 /** What became of a request, right under the words that made it. */
 function fate(m, tasks, isLast, here, shownResult) {
@@ -1886,7 +2172,7 @@ const sources = new WeakMap(); // bubble -> its message as it was written, where
 
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
 function safeLink(raw) {
-  const own = /^(?:#(?:now|chats|task\/T-\d+|chat\/H-\d+(?:\/(?:\d+|[DCR]-(?:T-)?\d+)?(?:\/T-\d+)?)?)|\/records(?:#[a-z]+)?|\/[TMWC]-\d+)$/;
+  const own = /^(?:#(?:now|chats|task\/T-\d+|chat\/H-\d+(?:\/(?:\d+|[DCRP]-(?:T-)?\d+)?(?:\/T-\d+)?)?)|\/records(?:#[a-z]+)?|\/[TMWC]-\d+)$/;
   if (own.test(raw)) return { href: raw };
   if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|%(?:[01][0-9a-f]|7f)/iu.test(raw)) return null;
   let url;
@@ -2267,8 +2553,8 @@ function toCard(t, data) {
 const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
   h("h2", {}, walks(data) ? "걸음" : `이 대화의 작업 ${own(data).busy.length}`),
   h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data) : taskList(data)];
-/** What the branch is after, one line that stays below the steps however far they are scrolled. */
-const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+/** What the branch is after, kept below the steps however far they are scrolled. */
+const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
 function taskList(data) {
   const { busy, done } = own(data), left = loose(data);
   const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
@@ -2380,7 +2666,7 @@ function paintRoad(road, it) {
     pen = way;
   }
   if (goal) { // from where the list is cut off, through the clear strip under it
-    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top, mid = ((start + gy) / 2).toFixed(1);
+    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top + 1, mid = ((start + gy) / 2).toFixed(1);
     d[split === Infinity ? "past" : "next"] += `M${x(to)} ${start.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
   }
   line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
@@ -2725,15 +3011,14 @@ function stepCounts(data) {
 }
 function stepList(data) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
-  // Within a parallel group, keep tasks waiting for the user easy to find.
-  const priority = (x) => (x.owned_tasks || []).reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
-  const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || priority(a) - priority(b));
+  // Keep the path chronological within a parallel group, without changing stored order.
+  const order = { done: 0, doing: 1, todo: 2, stopped: 3, dropped: 4 };
+  const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || (order[a.status] ?? 5) - (order[b.status] ?? 5));
   const size = (n) => rows.filter((x) => x.sequence === n).length, placed = new Set(rows.flatMap((x) => x.owned_tasks || []));
   const out = (list) => list.filter((t) => !placed.has(t.id)), rest = out(busy), past = out(done);
   return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1))),
     rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"), rest.map((t) => taskItem(t, data)),
       past.length > 0 && fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data)))),
-    h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 같은 번호는 함께 진행해요."),
     s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))];
 }
 
@@ -2788,7 +3073,7 @@ function taskScreen(t) {
   const steps = (list) => h("ol", { class: "history" }, list), some = rows.length > 7 ? 5 : rows.length;
   const top0 = t.chat ? null : t.origin?.message; // the words the link at the top already leads to
   const words = (m) => m.id !== top0 && (t.chat !== m.chat || m.id !== t.origin?.message) && link("원래 대화", chatHash(m.chat, m.id, t.id));
-  return [head(t.title, h("p", {}, badge(t), avatar(t.worker), h("span", {}, t.worker), talkHash(t) ? link("대화 보기", talkHash(t)) : h("span", {}, "· 연결된 대화 없음")), "#now", null, moreButton(t)),
+  return [head(t.title, h("p", {}, badge(t), avatar(t.worker), h("span", {}, t.worker), talkHash(t) ? link("대화 보기", talkHash(t)) : h("span", {}, "· 연결된 대화 없음")), "#chats", null, moreButton(t)),
     h("div", { class: "scroll" }, h("div", { class: "page" }, h("div", { class: "group" }, top),
       made.length > 0 && h("section", {}, h("h3", {}, "정한 것"), h("dl", {}, made.map((d) => [h("dt", {}, d.title), h("dd", {}, { made: d.choice, ended: "정하지 않고 끝남", withdrawn: `비서가 거둠 · ${d.why}`, replaced: `새 결정으로 바뀜 · ${d.why}` }[d.status])]))),
       h("section", {}, h("h3", {}, "지나온 단계"), steps(rows.slice(0, some)), rows.length > some && fold(`history/${t.id}`, `이전 단계 ${rows.length - some}개`, steps(rows.slice(some)))),
@@ -2891,15 +3176,29 @@ async function lookCheckDialog(why = "") { // why: what was refused just now, sa
 }
 
 async function looksDialog() {
-  let rows, proposals;
-  try { ({ looks: rows, proposals } = await api("looks")); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  let rows, proposals, current;
+  try { [{ looks: rows, proposals }, current] = await Promise.all([api("looks"), api("state")]); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  const byName = new Map(rows.map((row) => [row.who, row]));
+  const names = [...current.assistant_order.names, ...rows.map((r) => r.who).filter((n) => !current.assistant_order.names.includes(n))];
+  rows = names.map((who) => byName.get(who) || { who, registration: null, look: null, old: false, managementOnly: true, connected: current.assistants.includes(who) });
   if (dialog.open) dialog.close();
   dialog.className = "";
-  const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
+  const change = async (e, row, action) => {
+    e.currentTarget.disabled = true;
+    try {
+      await api(`manage_assistant/${encodeURIComponent(row.who)}`, { seen: current.assistant_order.seen, action });
+      await refresh(true); await looksDialog();
+      const controls = [...dialog.querySelectorAll("[data-manage-who]")].filter((b) => b.dataset.manageWho === row.who && !b.disabled);
+      (controls.find((b) => b.dataset.action === (action === "hide" ? "show" : action === "show" ? "hide" : action)) || controls[0])?.focus();
+    }
+    catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); await refresh(true); await looksDialog(); }
+  };
+  const line = (row, i) => h("div", { class: "assistant-manage" }, h(row.managementOnly ? "div" : "button", row.managementOnly ? { class: "assistant-identity", "data-who": row.who } : { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
     faceOf(row.who, row.look),
-    h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
+    h("span", {}, h("b", {}, row.who), h("small", {}, row.managementOnly ? (row.connected ? "모양 정보를 다시 확인해 주세요" : "연결 끊김 · 대화 기록이 있어요") : row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양"), !row.managementOnly && h("span", { class: "assistant-edit" }, "그림·색 설정 ›"))),
+    h("div", { class: "assistant-controls" }, ...[[current.hidden.includes(row.who) ? "다시 보이기" : "숨기기", current.hidden.includes(row.who) ? "show" : "hide"], ["위로", "up"], ["아래로", "down"]].map(([label, action]) => h("button", { type: "button", "data-manage-who": row.who, "data-action": action, "aria-label": `${row.who} ${label}`, disabled: !current.assistant_order.names.includes(row.who) || (action === "up" && i === 0) || (action === "down" && i === current.assistant_order.names.length - 1), onclick: (e) => change(e, row, action) }, label))));
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 관리"),
     h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 이 화면에 쓰이고, 연결된 비서들도 읽을 수 있어요. 숨긴 비서의 모양은 비서에게 보이지 않아요." : NOBODY),
     state.look_check === "owner" && h("p", { class: "warn" }, "기록을 복원한 뒤 숨길 비서를 확인하기 전이라, 지금은 비서에게 모양을 보여 주지 않아요."),
     state.look_check === "owner" && button("숨길 비서 확인하기", () => lookCheckDialog(), "primary"),
@@ -3390,7 +3689,7 @@ function archiveDialog(c, { left, data, chats }) {
     questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${questions.length}`), h("ul", {}, questions.map((q) => h("li", {}, h("span", {}, q.about))))),
     below.length > 0 && h("div", { class: "warning" }, h("b", {}, `열려 있는 하위 갈래 ${below.length}`), h("ul", {}, below.map((x) => h("li", {}, x.title)))),
     ids.length > 0 && h("p", { class: "dim" }, "그대로 보관해도 이 말은 답을 기다리는 채로 남아요. 비서가 답하거나 물어보면 이 갈래가 다시 열려요."),
-    (warn || !ids.length) && h("p", { class: "dim" }, ids.length ? (going ? "작업은 멈추지 않고, 작업과 질문은 ‘지금’에 계속 보여요." : "하위 갈래는 그 자리에 그대로 있어요.") : warn ? "그래도 보관하면 작업은 멈추지 않고, 작업과 질문은 ‘지금’에 계속 보여요. 하위 갈래도 그 자리에 그대로 있어요." : "진행 중인 작업이나 하위 갈래가 없어요. 언제든 다시 열 수 있어요.")],
+    (warn || !ids.length) && h("p", { class: "dim" }, ids.length ? (going ? "작업은 멈추지 않고, 작업과 질문은 ‘내 차례’에 계속 보여요." : "하위 갈래는 그 자리에 그대로 있어요.") : warn ? "그래도 보관하면 작업은 멈추지 않고, 작업과 질문은 ‘내 차례’에 계속 보여요. 하위 갈래도 그 자리에 그대로 있어요." : "진행 중인 작업이나 하위 갈래가 없어요. 언제든 다시 열 수 있어요.")],
   () => tryAway(c, { anyway: going, ...(ids.length ? { unanswered: ids, seen: left.upto } : {}) }).catch((err) => { if (err.told) dialog.close(); throw err; }), // answered meanwhile: to be read first
   (out) => (out.done ? wentAway(c, out.done, byKeys(), ids.length) : archiveDialog(c, out)), warn && !ids.length ? "그대로 두기" : "", ids.length ? ["대화 보기", () => { location.hash = chatHash(c.id, ids[0]); }] : null);
 }
@@ -3418,16 +3717,16 @@ function unsentBox() {
 function route() {
   const [screen, id, message, from] = location.hash.slice(1).split("/");
   if (screen === "new" && /^[HP]-\d+$/.test(id)) return { screen, id, key: draftKey(id) };
-  return ["chat", "task"].includes(screen) && id ? { screen, id, message, from: /^T-\d+$/.test(from) ? from : null, key: `${screen}/${id}` } : { screen: screen === "chats" ? "chats" : "now", key: screen === "chats" ? "chats" : "now" };
+  return ["chat", "task"].includes(screen) && id ? { screen, id, message, from: /^T-\d+$/.test(from) ? from : null, key: `${screen}/${id}` } : { screen: "chats", key: "chats" };
 }
 
 let current = null; // the answer of the server the screen shows
 const firstRead = new Map(); // chat -> what had been read when it was opened, so the "new" line stays put
-const listScroll = new Map(), listFocus = new Map(); // in-memory scroll and focused control for #chats / #now
-const isList = (r) => r.screen === "chats" || r.screen === "now";
+const listScroll = new Map(), listFocus = new Map(); // in-memory scroll and focused control for #chats
+const isList = (r) => r.screen === "chats";
 const hasDetail = (r) => (r.screen === "chat" && current?.chat?.id === r.id) || (r.screen === "task" && current?.id === r.id);
 function saveListPlace() {
-  if (onScreen !== "chats" && onScreen !== "now") return;
+  if (onScreen !== "chats") return;
   const sc = main.querySelector(".scroll");
   if (sc) listScroll.set(onScreen, sc.scrollTop);
   const active = main.contains(document.activeElement) ? document.activeElement : null;
@@ -3436,7 +3735,7 @@ function saveListPlace() {
   else listFocus.delete(onScreen);
 }
 function loadingScreen(r) {
-  const back = r.screen === "chat" ? (r.from ? taskHash(r.from) : cameFrom) : "#now";
+  const back = r.screen === "chat" ? (r.from ? taskHash(r.from) : cameFrom) : "#chats";
   return [h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), h("div", { class: "head-text" }, h("p", { class: "dim" }, "불러오는 중…"))),
     h("div", { class: "scroll" }, h("div", { class: "calm", role: "status", "aria-live": "polite" }, h("p", {}, "불러오는 중…")))];
 }
@@ -3535,7 +3834,7 @@ async function ask(force, heard = false) {
     }
     if (state && isList(r)) { current = null; return draw(); } // what was there last, under the line that says so
     shown = onScreen = null;
-    main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#now" }, "지금으로")));
+    main.replaceChildren(h("div", { class: "calm" }, h("p", {}, err.told ? err.message : "연결하지 못했어요."), h("a", { class: "btn", href: "#chats" }, "대화로")));
   } finally {
     asking -= 1;
     restUntil = Date.now() + Math.min(PATIENT, REST * (Date.now() - began));
@@ -3674,24 +3973,69 @@ function putAround(box, parts) {
 
 /* ---------- the screen ---------- */
 
+function drawSidebarTurn(items) {
+  const box = $("my-turn");
+  const listItems = phone.matches ? [] : items;
+  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
+  if (sig === turnListed) return;
+  const list = box.querySelector(".turn-list"), at = list?.scrollTop ?? 0;
+  const on = box.contains(document.activeElement) ? document.activeElement : null;
+  if (!listItems.length) {
+    box.hidden = true;
+    box.classList.remove("is-folded");
+    box.replaceChildren();
+  } else {
+    box.hidden = false;
+    box.classList.toggle("is-folded", turnFolded);
+    box.replaceChildren(...turnAssistContent(listItems, false));
+    const nextList = box.querySelector(".turn-list");
+    if (nextList) nextList.scrollTop = at;
+    if (on) sameIn(box, on)?.focus({ preventScroll: true });
+  }
+  turnListed = sig;
+}
+
+function diagSignature() {
+  const d = diagData(state);
+  if (!d) return "none";
+  const openKeys = [...opened].filter((k) => k === "diag" || k.startsWith("stuck/") || k === "standing-now" || k === "done" || k === "unplaced-now").sort();
+  return JSON.stringify([d.stalled, d.standing, d.own, d.others, d.done, d.unplaced, state.assistants, openKeys, state.now.slice(0, 16)]);
+}
+
+function drawSidebarDiag() {
+  const slot = $("diag-slot"), sig = phone.matches ? "phone" : diagSignature();
+  if (sig === diagListed) return;
+  const body = slot.querySelector(".diag-body"), at = body?.scrollTop ?? 0;
+  const on = slot.contains(document.activeElement) ? document.activeElement : null;
+  const el = phone.matches ? null : diagSection(false);
+  if (!el) {
+    slot.hidden = true;
+    slot.replaceChildren();
+  } else {
+    slot.hidden = false;
+    slot.replaceChildren(el);
+    const nextBody = slot.querySelector(".diag-body");
+    if (nextBody) nextBody.scrollTop = at;
+    if (on) sameIn(slot, on)?.focus({ preventScroll: true });
+  }
+  diagListed = sig;
+}
+
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
-  const waiting = state.mine.length + (state.consents || []).length + state.stalled.length, unread = state.chats.filter((c) => !c.archived).reduce((n, c) => n + c.unread, 0);
-  document.title = waiting ? `(${waiting}) 갈피` : "갈피";
-  for (const id of ["nav-now", "tab-now", "tab-chats"]) {
-    const n = id === "tab-chats" ? unread : waiting, mark = $(id).querySelector("span");
-    mark.textContent = n;
-    mark.hidden = !n;
-    $(id).toggleAttribute("aria-current", id === "tab-chats" ? ["chats", "chat", "new"].includes(r.screen) : ["now", "task"].includes(r.screen));
-  }
+  const turnItems = myTurnItems(state);
+  if (turnItems.length <= TURN_TOP) turnExpanded = false;
+  document.title = turnItems.length ? `(${turnItems.length}) 갈피` : "갈피";
+  $("give-open").hidden = !state.assistants.length;
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
   $("looks-open").textContent = looksLabel();
-  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  drawSidebarTurn(turnItems);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -3701,6 +4045,7 @@ function draw(force = false) {
     listed = side;
     keepRowMenu();
   }
+  drawSidebarDiag();
   drawTimes();
   for (const item of away) if (chat(item.id) && !chat(item.id).archived && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
   if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
@@ -3721,7 +4066,10 @@ function draw(force = false) {
   const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
-  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent]);
+  const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded]);
+  const look = phoneChats
+    ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent])
+    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded]);
   const beside = r.screen === "chat" && panelShown(current);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
@@ -3738,8 +4086,7 @@ function draw(force = false) {
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
   const early = earlyPlace(r);
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
-  const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
-    ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
+  const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const under = same && $("drop"), low = under && scrolls(under).scrollTop, was = under && placeOf(scrolls(under)), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
@@ -3761,7 +4108,7 @@ function draw(force = false) {
       if (on) el?.focus({ preventScroll: true });
     }
   }
-  if (same && active && !key && active.closest(".chats, .page")) sameIn(main, active)?.focus({ preventScroll: true });
+  if (same && active && !key && active.closest(".chats, .page, .home-wrap")) sameIn(main, active)?.focus({ preventScroll: true });
   if (low && $("drop")) scrolls($("drop")).scrollTop = low;
   if ($("drop")) placeSteps(scrolls($("drop")), was);
   if (active?.id === "strip") $("strip")?.focus({ preventScroll: true });
@@ -3772,9 +4119,9 @@ function draw(force = false) {
   refusals.clear();
   const kept = unsentBox();
   if (kept) (main.querySelector(".scroll") || main.lastChild).before(kept);
-  const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message, target = (!same || led) && ((/^[DCR]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target") || main.querySelector(".new-line"));
+  const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message, target = (!same || led) && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target") || main.querySelector(".new-line"));
+  if (led && target) sought = null;
   if (led && target?.matches(".target")) { // read out where it leads, and go on from there by keyboard
-    sought = null;
     if (!stayed) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
   }
   if (!stayed && target?.id) jump(r.message); // with the keyboard in a box, it stays there
@@ -3785,7 +4132,7 @@ function draw(force = false) {
     const there = reading && body.querySelector(`[data-message="${reading.dataset.message}"]`);
     if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
   }
-  else if ((r.screen === "chats" || r.screen === "now") && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  else if (r.screen === "chats" && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
   if (early && !early.length && !r.message) body.scrollTop = 0;
   const earlier = early?.length && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
   if (earlier) body.scrollTop += earlier.getBoundingClientRect().top - early[1]; // goes on where the user was reading
@@ -3801,7 +4148,7 @@ function draw(force = false) {
         box.scrollIntoView({ block: "nearest" });
       }
     }
-  } else if (!same && (r.screen === "chats" || r.screen === "now") && (!document.activeElement || document.activeElement === document.body)) {
+  } else if (!same && r.screen === "chats" && (!document.activeElement || document.activeElement === document.body)) {
     const sel = listFocus.get(r.key);
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
@@ -3809,10 +4156,10 @@ function draw(force = false) {
   keepRowMenu();
 }
 
-addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen a conversation was opened from
+addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a conversation was opened from
   const from = new URL(e.oldURL).hash, r = route();
   saveListPlace();
-  if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = from.startsWith("#chats") ? "#chats" : "#now";
+  if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = "#chats";
   if (sought !== r.message) sought = null;
   picked = null;
   if (state) {
@@ -3824,6 +4171,8 @@ addEventListener("hashchange", (e) => { // "back" on a phone goes to the screen 
       }
     } else if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
       current = null;
+      draw();
+    } else if (sought && hasDetail(r)) {
       draw();
     }
   }
@@ -3849,6 +4198,7 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && onScreen === route().key) draw();
   listen();
 }, 500);
+$("give-open").addEventListener("click", giveDialog);
 $("looks-open").addEventListener("click", looksDialog);
 $("version-open").addEventListener("click", versionDialog);
 refresh();
