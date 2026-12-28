@@ -380,7 +380,35 @@ class MyTurnNavigation(Page):
         self.assertEqual(composer.input_value(), "작성 중 초안 한")
         self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), scroll_before, delta=2)
 
-        # Keyboard activation on toggle & row
+        # Whole-panel collapse via sidebar preserves composer DOM, draft, scroll, and stays collapsed during live IME refresh
+        collapse = page.locator("#my-turn [data-turn-collapse]")
+        collapse.click()
+        self.assertEqual(collapse.get_attribute("aria-expanded"), "false")
+        self.assertEqual(page.locator("#my-turn .turn-row").count(), 0)
+        self.assertTrue(page.evaluate("() => window.__box.isConnected"))
+        self.assertEqual(composer.input_value(), "작성 중 초안 한")
+        self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), scroll_before, delta=2)
+
+        composer.focus()
+        cdp.send("Input.imeSetComposition", {"text": "ㄱ", "selectionStart": 1, "selectionEnd": 1})
+        t_extra2 = self.make_task("H-1", "접힘 중 실시간 추가 건")
+        self.c.propose("elm", t_extra2, "접힘 중 결정", ["예", "아니오"], "예", "이유")
+        page.evaluate("refresh(true)")
+        page.locator("#my-turn .turn-title .count", has_text="6건").wait_for()
+        # Still collapsed, composer still focused with active IME intact
+        self.assertEqual(page.locator("#my-turn [data-turn-collapse]").get_attribute("aria-expanded"), "false")
+        self.assertEqual(page.locator("#my-turn .turn-row").count(), 0)
+        self.assertTrue(page.evaluate("() => window.__box.isConnected && document.activeElement === window.__box"))
+        cdp.send("Input.insertText", {"text": "글"})
+        self.assertEqual(composer.input_value(), "작성 중 초안 한글")
+
+        # Keyboard activation on whole-panel collapse & 3-vs-all toggle & row
+        collapse = page.locator("#my-turn [data-turn-collapse]")
+        collapse.focus()
+        page.keyboard.press("Space")
+        self.assertEqual(collapse.get_attribute("aria-expanded"), "true")
+        self.assertEqual(page.locator("#my-turn .turn-row").count(), 6)
+        self.assertEqual(page.evaluate("() => document.activeElement?.matches('[data-turn-collapse]')"), True)
         toggle = page.locator("#my-turn [data-turn-toggle]")
         toggle.focus()
         page.keyboard.press("Enter")
@@ -392,6 +420,184 @@ class MyTurnNavigation(Page):
         page.wait_for_function("() => /^ask-D-/.test(document.activeElement?.id || '')")
         self.assertEqual(errors, [])
         page.close()
+
+    def test_persistent_whole_panel_collapse_across_counts_reload_and_zero_transition(self):
+        b_work = self.make_branch("H-1", "집중 갈래")
+        self.c.seen("H-1", 1 << 40)
+        self.c.seen(b_work, 1 << 40)
+
+        t1 = self.make_task(b_work, "안건 하나")
+        d1 = self.c.propose("elm", t1, "첫 번째 결정", ["안 1", "안 2"], "안 1", "이유")["decision"]["id"]
+
+        def record_snapshot():
+            return self.s._run(lambda db, now: {
+                "tasks": [tuple(r) for r in db.execute("SELECT id,state,holder,turn,result FROM tasks ORDER BY id")],
+                "decisions": [tuple(r) for r in db.execute("SELECT id,choice FROM decisions ORDER BY id")],
+                "contacts": [tuple(r) for r in db.execute("SELECT id,status,answer FROM contacts ORDER BY id")],
+                "events": db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+            })
+
+        # 1 -> collapse -> 3 -> 5 (count changes while collapsed) -> reload -> reopen (top 3 vs all 5)
+        for width in (1280, 390):
+            with self.subTest(phase="1-3-many-reload", width=width):
+                page, errors = self.open_page(width, 844 if width < 500 else 850)
+                page.goto(self.url)
+                box = page.locator(".turn-assist:visible")
+                collapse = box.locator("[data-turn-collapse]")
+                collapse.wait_for()
+                # Accessible 44px touch target and valid aria-controls even for 1 item
+                self.assertGreaterEqual(collapse.bounding_box()["height"], 43.5)
+                self.assertEqual(collapse.get_attribute("aria-expanded"), "true")
+                panel_id = collapse.get_attribute("aria-controls")
+                self.assertTrue(panel_id and page.locator(f"#{panel_id}").count() == 1)
+                self.assertIn("내 차례", collapse.inner_text())
+                self.assertIn("1건", collapse.inner_text())
+                self.assertEqual(box.locator("[data-turn-toggle]").count(), 0)
+
+                before = record_snapshot()
+                collapse.click()
+                self.assertEqual(collapse.get_attribute("aria-expanded"), "false")
+                self.assertEqual(box.locator(".turn-row").count(), 0)
+                self.assertIn("내 차례", collapse.inner_text())
+                self.assertIn("1건", collapse.inner_text())
+                self.assertIn("펼치기", collapse.inner_text())
+                self.assertEqual(page.evaluate("() => localStorage.getItem('my-turn')"), "folded")
+                self.assertEqual(record_snapshot(), before)
+                self.fits(page)
+                self.snap(page, f"10-collapse-1-folded-{width}")
+                page.close()
+                self.assertEqual(errors, [])
+
+        # Grow to 3 items and verify a browser with collapsed preference stays collapsed at 3건, then grows to 5건 and survives reload
+        t2 = self.make_task(b_work, "안건 둘")
+        self.c.contact("elm", "question", "두 번째 질문", "언제 확인하실까요?", t2)
+        t3 = self.make_task(b_work, "안건 셋")
+        self.s.done("elm", t3, 1, "completed", "세 번째 결과 초안", check=["요약 확인"])
+
+        t4 = self.make_task(b_work, "안건 넷")
+        d4 = self.c.propose("elm", t4, "네 번째 결정", ["예", "아니오"], "예", "이유")["decision"]["id"]
+        t5 = self.make_task(b_work, "안건 다섯")
+        d5 = self.c.propose("elm", t5, "다섯 번째 결정", ["가", "나"], "가", "이유")["decision"]["id"]
+
+        for width in (1280, 390):
+            with self.subTest(phase="count-change-and-reload", width=width):
+                page, errors = self.open_page(width, 844 if width < 500 else 850)
+                # Start collapsed at 5 items, simulate live count change to 6 while collapsed, and reload
+                page.goto(self.url)
+                box = page.locator(".turn-assist:visible")
+                box.locator("[data-turn-collapse]").wait_for()
+                # Collapse from open state
+                box.locator("[data-turn-collapse]").click()
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "false")
+                self.assertEqual(box.locator(".turn-row").count(), 0)
+                self.assertEqual(box.locator("[data-turn-toggle]").count(), 0)
+                self.assertIn("5건", box.locator("[data-turn-collapse]").inner_text())
+                # Live count change while collapsed (5 -> 6): count updates without unexpected expansion
+                t_live = self.make_task(b_work, f"실시간 추가 {width}")
+                d_live = self.c.propose("elm", t_live, f"실시간 결정 {width}", ["예", "아니오"], "예", "이유")["decision"]["id"]
+                page.evaluate("refresh(true)")
+                box.locator("[data-turn-collapse] .count", has_text="6건").wait_for()
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "false")
+                self.assertEqual(box.locator(".turn-row").count(), 0)
+                # Reload preserves collapsed state with updated count
+                page.reload()
+                box.locator("[data-turn-collapse]").wait_for()
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "false")
+                self.assertEqual(box.locator(".turn-row").count(), 0)
+                self.assertIn("6건", box.locator("[data-turn-collapse]").inner_text())
+                self.fits(page)
+                self.snap(page, f"12-collapse-many-folded-reloaded-{width}")
+
+                # Re-open shows top 3 + separate 3-vs-all toggle (both >= 44px and non-confusing)
+                box.locator("[data-turn-collapse]").click()
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "true")
+                self.assertEqual(box.locator(".turn-row").count(), 3)
+                toggle = box.locator("[data-turn-toggle]")
+                self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+                self.assertIn("전체 보기 (+3)", toggle.inner_text())
+                self.assertGreaterEqual(toggle.bounding_box()["height"], 43.5)
+                self.fits(page)
+                self.snap(page, f"13-collapse-many-reopened-top3-{width}")
+
+                # Expand 3 -> all 6, then verify whole-panel collapse still collapses everything cleanly
+                toggle.click()
+                self.assertEqual(box.locator(".turn-row").count(), 6)
+                self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+                self.assertIn("상위 3건만 보기", toggle.inner_text())
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "true")
+                self.fits(page)
+                self.snap(page, f"14-collapse-many-reopened-all-{width}")
+
+                box.locator("[data-turn-collapse]").click()
+                self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "false")
+                self.assertEqual(box.locator(".turn-row").count(), 0)
+                self.assertEqual(box.locator("[data-turn-toggle]").count(), 0)
+                self.c.withdraw("elm", d_live, "테스트 정리")
+                page.close()
+                self.assertEqual(errors, [])
+
+    def test_zero_items_hides_helper_but_remembers_collapsed_preference_on_zero_to_nonzero(self):
+        b_work = self.make_branch("H-1", "전환 확인")
+        self.c.seen("H-1", 1 << 40)
+        self.c.seen(b_work, 1 << 40)
+
+        t1 = self.make_task(b_work, "임시 결정 건")
+        d1 = self.c.propose("elm", t1, "선택 1", ["예", "아니오"], "예", "이유")["decision"]["id"]
+        t2 = self.make_task(b_work, "둘째 결정 건")
+        d2 = self.c.propose("elm", t2, "선택 2", ["예", "아니오"], "예", "이유")["decision"]["id"]
+        t3 = self.make_task(b_work, "셋째 결정 건")
+        d3 = self.c.propose("elm", t3, "선택 3", ["예", "아니오"], "예", "이유")["decision"]["id"]
+
+        contexts = []
+        for width in (1280, 390):
+            page, errors = self.open_page(width, 844 if width < 500 else 850)
+            page.goto(self.url)
+            box = page.locator(".turn-assist:visible")
+            box.locator("[data-turn-collapse]").wait_for()
+            self.assertEqual(box.locator(".turn-row").count(), 3)
+            box.locator("[data-turn-collapse]").click()
+            self.assertEqual(box.locator("[data-turn-collapse]").get_attribute("aria-expanded"), "false")
+            self.assertIn("3건", box.locator("[data-turn-collapse]").inner_text())
+            self.fits(page)
+            self.snap(page, f"11-collapse-3-folded-{width}")
+            contexts.append((width, page, errors))
+
+        # Resolve all 3 items -> count becomes 0 -> helper hides completely while localStorage remembers 'folded'
+        for d in (d1, d2, d3):
+            self.c.withdraw("elm", d, "정리됨")
+
+        for width, page, errors in contexts:
+            page.evaluate("refresh(true)")
+            page.locator(".turn-assist:visible").wait_for(state="detached")
+            self.assertEqual(page.evaluate("document.title"), "갈피")
+            self.assertEqual(page.evaluate("() => localStorage.getItem('my-turn')"), "folded")
+            self.fits(page)
+            self.snap(page, f"15-zero-after-folded-{width}")
+
+        # 0 -> nonzero: new item arrives -> helper reappears STILL collapsed with count '1건'
+        t_new = self.make_task(b_work, "새 도착 건")
+        d_new = self.c.propose("elm", t_new, "새로 도착한 결정", ["진행", "보류"], "진행", "확인 필요")["decision"]["id"]
+
+        for width, page, errors in contexts:
+            page.evaluate("refresh(true)")
+            box = page.locator(".turn-assist:visible")
+            collapse = box.locator("[data-turn-collapse]")
+            collapse.wait_for()
+            self.assertEqual(collapse.get_attribute("aria-expanded"), "false")
+            self.assertIn("내 차례", collapse.inner_text())
+            self.assertIn("1건", collapse.inner_text())
+            self.assertEqual(box.locator(".turn-row").count(), 0)
+            self.assertEqual(page.evaluate("document.title"), "(1) 갈피")
+            self.fits(page)
+            self.snap(page, f"16-zero-to-nonzero-still-folded-{width}")
+
+            # User can open at any time and jump directly to the exact card
+            collapse.click()
+            self.assertEqual(collapse.get_attribute("aria-expanded"), "true")
+            box.locator(".turn-row", has_text="새로 도착한 결정").click()
+            page.wait_for_function("(id) => document.activeElement?.id === id", arg=f"ask-{d_new}")
+            self.assertEqual(errors, [])
+            page.close()
 
 
 if __name__ == "__main__":

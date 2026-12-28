@@ -26,10 +26,19 @@ button { cursor: pointer; }
 .records { padding: 12px 22px; color: var(--dim); font-size: 13.5px; }
 
 /* compact "내 차례" navigation helper */
-.turn-assist { flex: none; display: grid; gap: 6px; margin: 2px 10px 8px; padding: 10px; border: 1px solid var(--mine-line); border-radius: 12px; background: var(--mine-bg); }
-.turn-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
-.turn-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--mine); }
-.turn-toggle { padding: 2px 4px; font-size: 12.5px; }
+.turn-assist { flex: none; display: grid; gap: 6px; margin: 2px 10px 8px; padding: 4px 10px 10px; border: 1px solid var(--mine-line); border-radius: 12px; background: var(--mine-bg); }
+.turn-assist.is-folded { gap: 0; padding: 0; }
+.turn-head { min-width: 0; }
+.turn-heading { margin: 0; font-size: inherit; font-weight: inherit; }
+.turn-collapse { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 4px 2px; border: 0; border-radius: 10px; background: none; text-align: left; }
+.turn-assist.is-folded .turn-collapse { padding: 4px 12px; }
+.turn-collapse:hover { background: color-mix(in srgb, var(--mine-line) 14%, transparent); }
+.turn-chevron { flex: none; color: var(--mine); font-size: 12px; line-height: 1; }
+.turn-title { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0; font-size: 13.5px; font-weight: 700; color: var(--mine); }
+.turn-state { flex: none; color: var(--dim); font-size: 12.5px; font-weight: 600; }
+.turn-panel { display: grid; gap: 6px; min-width: 0; }
+.turn-toggle { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; padding: 6px 10px; border-radius: 10px; font-size: 13px; }
+.turn-toggle:hover { background: color-mix(in srgb, var(--surface) 75%, transparent); text-decoration: none; }
 .turn-list { display: grid; gap: 6px; min-width: 0; }
 .sidebar .turn-list.expanded { max-height: min(40dvh, 340px); overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .turn-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 44px; padding: 7px 9px; border: 1px solid color-mix(in srgb, var(--mine-line) 55%, var(--line)); border-radius: 10px; background: var(--surface); text-align: left; }
@@ -504,7 +513,6 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .card .buttons .btn { flex: 1; }
   .picked .meta .link, .meta .stays, .fate .link, .of-task .link, .fate:is(a, button) { min-height: 40px; } .up { min-height: 34px; line-height: 34px; } .head p:has(.up) { margin: 0; }
   .chats { overflow: visible; flex: none; }
-  .turn-toggle { min-height: 36px; padding: 4px 6px; }
   .diag-fold > summary { min-height: 44px; }
   #away { right: 14px; bottom: calc(16px + env(safe-area-inset-bottom)); left: 14px; width: auto; } [data-screen="chat"] #away { bottom: calc(80px + env(safe-area-inset-bottom)); } body:has(.went) #toast { bottom: 150px; }
   .branches { --gut: 40px; --mid: 18px; } .branch-row:not(.root) > .arrow { height: 44px; margin-top: calc(var(--mid) - 22px); } .branches .branches.deep { --in: 6px; } .branches .branches.deepest { --in: 5px; } .root .acts > .arrow { width: 44px; } .root .acts > .link { min-height: 44px; } .who-more { width: 44px; } .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root:has(.acts > .arrow) { --buttons: 184px; } .branch-row.root.gone { --buttons: 44px; } .keep { min-height: 44px; } .noted summary { padding-block: 9px; }

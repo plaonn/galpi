@@ -25,9 +25,24 @@ let tree = { folds: {}, kept: false }; // kept: are the branches put away shown 
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
 const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
 let folds = {};
+const TURN_FOLD = "my-turn"; // in this browser: did the user collapse the whole "내 차례" helper?
 let state = null, shown = null, drawn = "", listed = "", turnListed = "", diagListed = "", turn = 0;
-let turnExpanded = false; // whether the compact "내 차례" navigation helper is showing all items beyond TURN_TOP
+let turnFolded = false; // user-controlled whole-panel collapse (persisted in localStorage, never cleared on 0 items or count changes)
+let turnExpanded = false; // whether the open "내 차례" helper is showing all items beyond TURN_TOP
 const TURN_TOP = 3;
+function readTurnFold() {
+  try { turnFolded = localStorage.getItem(TURN_FOLD) === "folded"; } catch { /* until the page is closed */ }
+}
+function setTurnFolded(value) {
+  turnFolded = Boolean(value);
+  try { localStorage.setItem(TURN_FOLD, turnFolded ? "folded" : "open"); } catch { /* until the page is closed */ }
+}
+readTurnFold();
+addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage || (e.key !== TURN_FOLD && e.key !== null)) return;
+  readTurnFold();
+  if (state && shown === route().key) draw(false);
+});
 let onScreen = null; // the route main was last drawn for; shown is also cleared to have the same one scrolled as if new
 
 /* ---------- the first words of branches that are not there yet ---------- */
@@ -1366,32 +1381,55 @@ function turnRow(item, currentHash) {
   }, body));
 }
 
-/** Compact "내 차례" navigation helper. Hidden at 0 items; shows top 3 by default with a toggle to reach every real action. */
+/** Compact "내 차례" navigation helper.
+ * Hidden at 0 items (while remembering the user's collapsed preference); for any >0 items offers an always-available
+ * whole-panel collapse/expand header with count, plus a separate 3-vs-all toggle when open with >3 items. */
 function turnAssistContent(items, inMain = false) {
   if (!items.length) return [];
   const expanded = turnExpanded || items.length <= TURN_TOP;
   const visible = expanded ? items : items.slice(0, TURN_TOP);
   const hiddenCount = items.length - visible.length;
+  const panelId = inMain ? "my-turn-panel-main" : "my-turn-panel-side";
   const listId = inMain ? "my-turn-list-main" : "my-turn-list-side";
   const currentHash = location.hash;
   return [
     h("div", { class: "turn-head" },
-      h("h2", { class: "turn-title" }, "내 차례", h("span", { class: "count" }, String(items.length))),
-      items.length > TURN_TOP && h("button", {
-        class: "link turn-toggle",
-        type: "button",
-        "data-turn-toggle": "",
-        "aria-expanded": String(turnExpanded),
-        "aria-controls": listId,
-        onclick: (e) => {
-          const box = e.currentTarget.closest(".turn-assist");
-          turnExpanded = !turnExpanded;
-          if (inMain) draw(true);
-          else drawSidebarTurn(myTurnItems(state));
-          (box?.isConnected ? box : main).querySelector("[data-turn-toggle]")?.focus({ preventScroll: true });
+      h("h2", { class: "turn-heading" },
+        h("button", {
+          class: "turn-collapse",
+          type: "button",
+          "data-turn-collapse": "",
+          "aria-expanded": String(!turnFolded),
+          "aria-controls": panelId,
+          onclick: (e) => {
+            const box = e.currentTarget.closest(".turn-assist");
+            setTurnFolded(!turnFolded);
+            if (inMain) draw(true);
+            else drawSidebarTurn(myTurnItems(state));
+            (box?.isConnected ? box : main).querySelector("[data-turn-collapse]")?.focus({ preventScroll: true });
+          },
         },
-      }, turnExpanded ? "접기" : `전체 보기 (+${hiddenCount})`)),
-    h("ul", { class: `turn-list ${turnExpanded ? "expanded" : ""}`, id: listId, role: "list" }, visible.map((item) => turnRow(item, currentHash))),
+        h("span", { class: "turn-chevron", "aria-hidden": "true" }, turnFolded ? "▸" : "▾"),
+        h("span", { class: "turn-title" }, "내 차례", h("span", { class: "count" }, `${items.length}건`)),
+        h("span", { class: "turn-state" }, turnFolded ? "펼치기" : "접기")))),
+    h("div", { class: "turn-panel", id: panelId, hidden: turnFolded },
+      !turnFolded && [
+        h("ul", { class: `turn-list ${turnExpanded ? "expanded" : ""}`, id: listId, role: "list" }, visible.map((item) => turnRow(item, currentHash))),
+        items.length > TURN_TOP && h("button", {
+          class: "link turn-toggle",
+          type: "button",
+          "data-turn-toggle": "",
+          "aria-expanded": String(turnExpanded),
+          "aria-controls": listId,
+          onclick: (e) => {
+            const box = e.currentTarget.closest(".turn-assist");
+            turnExpanded = !turnExpanded;
+            if (inMain) draw(true);
+            else drawSidebarTurn(myTurnItems(state));
+            (box?.isConnected ? box : main).querySelector("[data-turn-toggle]")?.focus({ preventScroll: true });
+          },
+        }, turnExpanded ? `상위 ${TURN_TOP}건만 보기` : `전체 보기 (+${hiddenCount})`),
+      ]),
   ];
 }
 
@@ -1478,7 +1516,7 @@ function homeScreen(items) {
       h("div", { class: "scroll" },
         h("div", { class: "home-wrap" },
           lookCheckCard(),
-          items.length > 0 && h("section", { class: "turn-assist turn-mobile", "aria-label": "내 차례" }, turnAssistContent(items, true)),
+          items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
           h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)),
           diagSection(true),
           h("a", { class: "records", href: "/records" }, "전체 기록 ›"),
@@ -1715,6 +1753,7 @@ function spotSelector(el) {
   if (more) return `[data-more="${CSS.escape(more)}"]`;
   if (from) return `[data-sprout="${CSS.escape(from)}"]`;
   if (turnKey) return `[data-turn-key="${CSS.escape(turnKey)}"]`;
+  if (el.matches("[data-turn-collapse]")) return "[data-turn-collapse]";
   if (el.matches("[data-turn-toggle]")) return "[data-turn-toggle]";
   if (el.matches(".diag-fold > summary")) return ".diag-fold > summary";
   if (href) return `[href="${CSS.escape(href)}"]`;
@@ -3904,15 +3943,17 @@ function putAround(box, parts) {
 function drawSidebarTurn(items) {
   const box = $("my-turn");
   const listItems = phone.matches ? [] : items;
-  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnExpanded, listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
+  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
   if (sig === turnListed) return;
   const list = box.querySelector(".turn-list"), at = list?.scrollTop ?? 0;
   const on = box.contains(document.activeElement) ? document.activeElement : null;
   if (!listItems.length) {
     box.hidden = true;
+    box.classList.remove("is-folded");
     box.replaceChildren();
   } else {
     box.hidden = false;
+    box.classList.toggle("is-folded", turnFolded);
     box.replaceChildren(...turnAssistContent(listItems, false));
     const nextList = box.querySelector(".turn-list");
     if (nextList) nextList.scrollTop = at;
@@ -3992,10 +4033,10 @@ function draw(force = false) {
   const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
-  const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnExpanded]);
+  const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded]);
   const look = phoneChats
     ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent])
-    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnExpanded]);
+    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded]);
   const beside = r.screen === "chat" && panelShown(current);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
