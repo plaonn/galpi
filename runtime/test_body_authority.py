@@ -597,6 +597,7 @@ syntax    web.py:Web.upload  re.fullmatch*1
 migration review_migration.py:<module>  re.compile*6
 migration review_migration.py:Snapshot.freeze  call:_command_target*1 call:_mentioned_task_ids*1
 migration review_migration.py:_separate_clause  _ASIDE.fullmatch*1 compare*1
+migration review_migration.py:_unportable  compare*1
 migration review_migration.py:eligible  compare*1
 migration review_migration.py:keeps_open  CLOSES_AFTER.finditer*1 CLOSES_BEFORE.search*1 UNSAID.match*1 re.split*1 re.sub*1
 migration review_migration.py:says  UNSAID.match*1
