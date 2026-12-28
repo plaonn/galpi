@@ -31,6 +31,198 @@ addEventListener("storage", (e) => {
   folded = next;
   if (state) draw();
 });
+
+/* ---------- desktop left & right sidebar resize ---------- */
+
+const SIDEBAR_LEFT_KEY = "sidebar-left-width", SIDEBAR_RIGHT_KEY = "sidebar-right-width";
+const SIDEBAR_LEFT_DEFAULT = 320, SIDEBAR_LEFT_MIN = 240, SIDEBAR_LEFT_MAX = 560;
+const SIDEBAR_RIGHT_DEFAULT = 360, SIDEBAR_RIGHT_MIN = 260, SIDEBAR_RIGHT_MAX = 640;
+const MAIN_MIN_WIDTH = 380, RESIZE_STEP = 16, RESIZE_STEP_BIG = 48;
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+function readStoredWidth(key, fallback, min, max) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null || raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clampNum(n, min, max) : fallback;
+  } catch { return fallback; }
+}
+let savedLeftWidth = readStoredWidth(SIDEBAR_LEFT_KEY, SIDEBAR_LEFT_DEFAULT, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+let savedRightWidth = readStoredWidth(SIDEBAR_RIGHT_KEY, SIDEBAR_RIGHT_DEFAULT, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+let resizing = null; // { side, pointerId, startX, startWidth, prevSaved, handle }
+
+function saveStoredWidth(side, px) {
+  const key = side === "left" ? SIDEBAR_LEFT_KEY : SIDEBAR_RIGHT_KEY;
+  try {
+    if (px === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(px)));
+  } catch { /* until the page is closed */ }
+}
+
+function computeSidebarWidths(activeSide = null, candidate = null) {
+  const vw = innerWidth || 1280;
+  const beside = !phone.matches && document.body.classList.contains("beside");
+  let l = clampNum(activeSide === "left" && candidate !== null ? candidate : savedLeftWidth, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+  let r = clampNum(activeSide === "right" && candidate !== null ? candidate : savedRightWidth, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+  if (!beside) {
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, vw - MAIN_MIN_WIDTH));
+    l = clampNum(l, SIDEBAR_LEFT_MIN, maxLeft);
+    return { left: l, right: r, maxLeft, maxRight: SIDEBAR_RIGHT_MAX };
+  }
+  const budget = Math.max(SIDEBAR_LEFT_MIN + SIDEBAR_RIGHT_MIN, vw - MAIN_MIN_WIDTH);
+  if (activeSide === "left") {
+    r = clampNum(r, SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - SIDEBAR_LEFT_MIN));
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+    l = clampNum(l, SIDEBAR_LEFT_MIN, maxLeft);
+    const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+    return { left: l, right: r, maxLeft, maxRight };
+  }
+  if (activeSide === "right") {
+    l = clampNum(l, SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - SIDEBAR_RIGHT_MIN));
+    const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+    r = clampNum(r, SIDEBAR_RIGHT_MIN, maxRight);
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+    return { left: l, right: r, maxLeft, maxRight };
+  }
+  if (l + r > budget) {
+    const excessL = l - SIDEBAR_LEFT_MIN, excessR = r - SIDEBAR_RIGHT_MIN, totalExcess = excessL + excessR;
+    const allowExcess = Math.max(0, budget - SIDEBAR_LEFT_MIN - SIDEBAR_RIGHT_MIN);
+    if (totalExcess > 0) {
+      l = SIDEBAR_LEFT_MIN + Math.round(excessL * (allowExcess / totalExcess));
+      r = Math.max(SIDEBAR_RIGHT_MIN, budget - l);
+    } else {
+      l = SIDEBAR_LEFT_MIN;
+      r = SIDEBAR_RIGHT_MIN;
+    }
+  }
+  const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+  const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+  return { left: l, right: r, maxLeft, maxRight };
+}
+
+function applySidebarWidths(activeSide = null, candidate = null) {
+  const { left, right, maxLeft, maxRight } = computeSidebarWidths(activeSide, candidate);
+  document.documentElement.style.setProperty("--sidebar-w", `${left}px`);
+  document.documentElement.style.setProperty("--panel-w", `${right}px`);
+  const leftEl = $("resize-left"), rightEl = $("resize-right");
+  if (leftEl) {
+    leftEl.setAttribute("aria-valuemin", String(SIDEBAR_LEFT_MIN));
+    leftEl.setAttribute("aria-valuemax", String(maxLeft));
+    leftEl.setAttribute("aria-valuenow", String(left));
+    leftEl.setAttribute("aria-valuetext", `${left}px`);
+  }
+  if (rightEl) {
+    rightEl.setAttribute("aria-valuemin", String(SIDEBAR_RIGHT_MIN));
+    rightEl.setAttribute("aria-valuemax", String(maxRight));
+    rightEl.setAttribute("aria-valuenow", String(right));
+    rightEl.setAttribute("aria-valuetext", `${right}px`);
+  }
+  if (typeof menuFor !== "undefined" && menuFor) placeRowMenu();
+  return { left, right, maxLeft, maxRight };
+}
+
+function finishResize(cancel = false) {
+  if (!resizing) return;
+  const active = resizing;
+  resizing = null;
+  document.body.classList.remove("resizing");
+  active.handle.classList.remove("is-dragging");
+  try { if (active.handle.hasPointerCapture?.(active.pointerId)) active.handle.releasePointerCapture(active.pointerId); } catch { /* already released */ }
+  if (cancel) {
+    if (active.side === "left") savedLeftWidth = active.prevSaved;
+    else savedRightWidth = active.prevSaved;
+    applySidebarWidths();
+  } else {
+    const { left, right } = applySidebarWidths(active.side, active.side === "left" ? savedLeftWidth : savedRightWidth);
+    if (active.side === "left") { savedLeftWidth = left; saveStoredWidth("left", left); }
+    else { savedRightWidth = right; saveStoredWidth("right", right); }
+  }
+  pressed = false;
+  if (typeof resume === "function") resume();
+}
+
+function startResize(side, e) {
+  if (phone.matches) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  if (side === "right" && (!document.body.classList.contains("beside") || $("panel").hidden)) return;
+  e.preventDefault();
+  const handle = e.currentTarget;
+  const cur = applySidebarWidths();
+  const startWidth = side === "left" ? cur.left : cur.right;
+  const prevSaved = side === "left" ? savedLeftWidth : savedRightWidth;
+  resizing = { side, pointerId: e.pointerId, startX: e.clientX, startWidth, prevSaved, handle };
+  document.body.classList.add("resizing");
+  handle.classList.add("is-dragging");
+  try { handle.setPointerCapture?.(e.pointerId); } catch { /* fallback to window events */ }
+}
+
+function moveResize(e) {
+  if (!resizing) return;
+  if (e.pointerId !== undefined && resizing.pointerId !== undefined && e.pointerId !== resizing.pointerId) return;
+  const delta = resizing.side === "left" ? (e.clientX - resizing.startX) : (resizing.startX - e.clientX);
+  const applied = applySidebarWidths(resizing.side, resizing.startWidth + delta);
+  if (resizing.side === "left") savedLeftWidth = applied.left;
+  else savedRightWidth = applied.right;
+}
+
+function resetSidebarWidth(side) {
+  if (phone.matches) return;
+  if (side === "left") { savedLeftWidth = SIDEBAR_LEFT_DEFAULT; saveStoredWidth("left", null); }
+  else { savedRightWidth = SIDEBAR_RIGHT_DEFAULT; saveStoredWidth("right", null); }
+  applySidebarWidths();
+}
+
+function resizeKeydown(side, e) {
+  if (phone.matches) return;
+  if (side === "right" && (!document.body.classList.contains("beside") || $("panel").hidden)) return;
+  const step = e.shiftKey ? RESIZE_STEP_BIG : RESIZE_STEP;
+  const cur = applySidebarWidths();
+  const currentW = side === "left" ? cur.left : cur.right;
+  const minW = side === "left" ? SIDEBAR_LEFT_MIN : SIDEBAR_RIGHT_MIN;
+  const maxW = side === "left" ? cur.maxLeft : cur.maxRight;
+  let next = null;
+  if (e.key === "ArrowLeft") next = side === "left" ? currentW - step : currentW + step;
+  else if (e.key === "ArrowRight") next = side === "left" ? currentW + step : currentW - step;
+  else if (e.key === "Home") next = minW;
+  else if (e.key === "End") next = maxW;
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); resetSidebarWidth(side); return; }
+  else return;
+  e.preventDefault();
+  const applied = applySidebarWidths(side, next);
+  const committed = side === "left" ? applied.left : applied.right;
+  if (side === "left") { savedLeftWidth = committed; saveStoredWidth("left", committed); }
+  else { savedRightWidth = committed; saveStoredWidth("right", committed); }
+}
+
+function bindResizeHandles() {
+  for (const [id, side] of [["resize-left", "left"], ["resize-right", "right"]]) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener("pointerdown", (e) => startResize(side, e));
+    el.addEventListener("pointermove", moveResize);
+    el.addEventListener("pointerup", () => finishResize(false));
+    el.addEventListener("pointercancel", () => finishResize(true));
+    el.addEventListener("lostpointercapture", () => finishResize(false));
+    el.addEventListener("dblclick", () => resetSidebarWidth(side));
+    el.addEventListener("keydown", (e) => resizeKeydown(side, e));
+  }
+  addEventListener("pointermove", moveResize);
+  addEventListener("pointerup", () => finishResize(false));
+  addEventListener("pointercancel", () => finishResize(true));
+  addEventListener("blur", () => finishResize(false));
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && resizing) { e.preventDefault(); e.stopPropagation(); finishResize(true); }
+  }, true);
+  addEventListener("resize", () => { if (phone.matches && resizing) finishResize(false); applySidebarWidths(); });
+  addEventListener("storage", (e) => {
+    if (e.storageArea !== localStorage) return;
+    if (e.key !== SIDEBAR_LEFT_KEY && e.key !== SIDEBAR_RIGHT_KEY && e.key !== null) return;
+    savedLeftWidth = readStoredWidth(SIDEBAR_LEFT_KEY, SIDEBAR_LEFT_DEFAULT, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+    savedRightWidth = readStoredWidth(SIDEBAR_RIGHT_KEY, SIDEBAR_RIGHT_DEFAULT, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+    applySidebarWidths();
+  });
+  applySidebarWidths();
+}
 let tree = { folds: {}, kept: false }; // kept: are the branches put away shown too; tucked: are the hidden assistants unfolded; folds: from before they were kept in FOLDS, until they are moved there
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
 const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
@@ -142,6 +334,21 @@ function boxIcon(filled = false) {
   const solid = filled ? { fill: "currentColor" } : {};
   svg.append(make("rect", { class: "lid", x: 1.5, y: 2.5, width: 13, height: 3.5, rx: 1, ...solid }), make("path", { class: "box", d: filled ? "M3 7.5h10v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" : "M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6", ...solid }));
   if (!filled) svg.append(make("path", { class: "handle", d: "M6 8.75h4" }));
+  return svg;
+}
+function recordsIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M3.5 5.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 6h6.5" }),
+    make("path", { d: "M3.5 10.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 11h6.5" }),
+    make("path", { d: "M3.5 15.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 16h6.5" }));
+  return svg;
+}
+function settingsIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("circle", { cx: 10, cy: 10, r: 2.7 }),
+    make("path", { d: "M10 2.6v1.8M10 15.6v1.8M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M2.6 10h1.8M15.6 10h1.8M4.8 15.2l1.3-1.3M13.9 6.1l1.3-1.3" }));
   return svg;
 }
 const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
@@ -283,6 +490,17 @@ const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
 const looksLabel = () => (state?.look_check === "owner" ? "비서 관리 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 관리 · 제안 ${state.look_proposals} ›` : "비서 관리 ›");
+const settingsHasAlert = () => state?.look_check === "owner" || Boolean(state?.look_proposals);
+const settingsLabel = () => (state?.look_check === "owner" ? "설정 · 복원 확인 필요" : state?.look_proposals ? `설정 · 제안 ${state.look_proposals}` : "설정");
+function syncSettingsButton(el) {
+  if (!el) return;
+  const label = settingsLabel(), alert = settingsHasAlert();
+  el.setAttribute("aria-label", label);
+  el.title = label;
+  el.dataset.alert = alert ? "true" : "";
+  const dot = el.querySelector(".icon-dot");
+  if (dot) dot.hidden = !alert;
+}
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -1564,29 +1782,43 @@ function diagSection(inMain = false) {
 
 function homeScreen(items) {
   if (phone.matches) {
+    const alert = settingsHasAlert(), label = settingsLabel();
     return [
-      h("header", { class: "head" }, h("h1", {}, "갈피"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
+      h("header", { class: "head home-head" },
+        h("h1", { class: "brand-heading" }, h("a", { class: "brand", href: "#chats", "aria-label": "갈피 홈", "aria-current": "page" }, "갈피")),
+        h("div", { class: "brand-actions" },
+          state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small give-open"),
+          h("a", { class: "brand-icon records-open", href: "/records", "aria-label": "작업 보기", title: "작업 보기" }, recordsIcon()),
+          h("button", {
+            class: "brand-icon settings-open",
+            type: "button",
+            "aria-haspopup": "dialog",
+            "aria-label": label,
+            title: label,
+            "data-alert": alert ? "true" : "",
+            onclick: (e) => settingsDialog(e.currentTarget),
+          }, settingsIcon(), h("span", { class: "icon-dot", "aria-hidden": "true", hidden: !alert })))),
       h("div", { class: "scroll" },
         h("div", { class: "home-wrap" },
           lookCheckCard(),
           items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
           h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)),
-          diagSection(true),
-          h("a", { class: "records", href: "/records" }, "전체 기록 ›"),
-          h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()),
-          h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))),
+          diagSection(true))),
     ];
   }
   const restore = lookCheckCard();
   if (restore) return [h("div", { class: "scroll" }, h("div", { class: "page" }, restore))];
   if (!state.assistants.length) return [h("div", { class: "scroll" }, h("p", { class: "calm" }, NOBODY))];
   const stalledCount = (state.stalled || []).length;
+  const openBranches = state.chats.filter((c) => !c.base && !c.archived).length;
   return [h("div", { class: "scroll" }, h("div", { class: "calm home-empty" },
+    h("h1", { class: "home-title" }, "갈피"),
     items.length > 0
       ? h("p", {}, "왼쪽 ", h("strong", {}, `내 차례 ${items.length}건`), "에서 바로 이동하거나 대화를 고르세요.")
       : stalledCount > 0
         ? [h("p", {}, "지금 직접 답하거나 정할 일은 없어요."), h("p", { class: "dim" }, "왼쪽 대화에서 이어 가거나, 아래 ‘지연·진단’을 열어 참고 항목을 확인할 수 있어요.")]
-        : h("p", {}, "왼쪽에서 대화를 고르세요.")))];
+        : h("p", {}, "왼쪽에서 대화를 고르세요."),
+    h("p", { class: "home-meta" }, `연결된 비서 ${state.assistants.length}명 · 열린 갈래 ${openBranches}개`)))];
 }
 
 function fold(key, title, ...content) {
@@ -2558,6 +2790,44 @@ function bubbles(data, target) {
 function head(title, sub, back, face, ...tools) {
   return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, h("h1", {}, title), sub), tools);
 }
+function branchHead(title, top, sub, back, face, ...tools) {
+  return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, top, h("h1", {}, title), sub), tools);
+}
+/** Existing assistant avatar linked to that assistant's root conversation. */
+function rootAvatarLink(who, currentId = null) {
+  const root = state?.chats?.find((x) => x.who === who && x.base);
+  if (!root) return avatar(who);
+  const here = root.id === currentId;
+  return h("a", {
+    class: "head-root-link",
+    href: chatHash(root.id),
+    title: here ? `${who} 기본 대화` : `${who} 기본 대화로 이동`,
+    "aria-label": here ? `${who} 기본 대화 (현재 대화)` : `${who} 기본 대화로 이동`,
+    "aria-current": here ? "page" : null,
+  }, avatar(who));
+}
+/** Original fork point when a branch has been moved away from its original parent. */
+function movedOriginOf(c, data = null) {
+  const pt = c?.points?.first || (data?.first ? { chat: data.first.chat, message: data.first.id } : null);
+  if (!pt || !pt.chat || pt.chat === c.parent) return null;
+  const orig = chat(pt.chat);
+  return orig ? { ...pt, orig } : null;
+}
+/** Small lineage row above the branch title: current parent breadcrumb + distinct original origin badge if moved. */
+function headTop(above, origin = null, readonly = false) {
+  const originEl = origin && (() => {
+    const label = `원래 출발: ${nameOf(origin.orig)}${origin.orig.archived ? " (보관됨)" : ""}`;
+    if (readonly) return h("span", { class: "origin-link", title: label }, label);
+    return h("a", {
+      class: "origin-link",
+      href: chatHash(origin.chat, origin.message),
+      title: `${nameOf(origin.orig)} 대화의 처음 갈라진 말로 이동`,
+      "aria-label": `${label} — 처음 갈라진 말로 이동`,
+      onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) sought = String(origin.message); },
+    }, label);
+  })();
+  return h("div", { class: "head-top" }, pathTo(above), originEl);
+}
 
 /** Questions that belong to no task beside this conversation. */
 const loose = (data) => data.questions.filter((q) => !q.asking && !(data.own.includes(q.ref) && data.tasks[q.ref].state === "open"));
@@ -2789,6 +3059,7 @@ function openTask(id) {
   if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
 }
 dialog.addEventListener("close", () => {
+  if (dialog.open) return; // another dialog reopened synchronously before this queued close event fired
   dialog.className = "";
   succeedToken += 1;
   const back = menuReturn;
@@ -2799,6 +3070,12 @@ dialog.addEventListener("close", () => {
   if (backWho) {
     const root = state?.chats?.find((c) => c.who === backWho && c.base);
     const el = root && inList("more", root.id);
+    if (el?.checkVisibility()) el.focus({ preventScroll: true });
+  }
+  const backSettings = settingsReturn;
+  settingsReturn = null;
+  if (backSettings) {
+    const el = backSettings.isConnected ? backSettings : (phone.matches ? main.querySelector(".settings-open") : $("settings-open"));
     if (el?.checkVisibility()) el.focus({ preventScroll: true });
   }
 });
@@ -2815,7 +3092,7 @@ const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세�
 function pathTo(above) {
   const path = [];
   for (let x = above; x; x = chat(x.parent)) path.unshift(x);
-  return h("p", { class: "path" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+  return h("p", { class: "path", "aria-label": "현재 갈래 위치" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
 }
 /** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
 function newScreen({ id }) {
@@ -2847,7 +3124,7 @@ function newScreen({ id }) {
             keepFresh(id, "");
             if (route().key === draftKey(id)) location.replace(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { location.hash = chatHash(out.id); }]);
           } }));
-  return [head(newName(o), pathTo(above), cameFrom, avatar(above.who)),
+  return [branchHead(newName(o), headTop(above), null, cameFrom, rootAvatarLink(above.who)),
     h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
       h("div", { "data-drop": true, hidden: !sprouts[id] }, button("쓰던 글 지우기", () => { const { text } = sprouts[id]; keepFresh(id, ""); draw(true); toast("쓰던 글을 지웠어요.", ["되돌리기", () => { keepFresh(id, text, above.id); draw(true); }]); }, "small")),
       o.project && pastOf(o.project))), foot];
@@ -2924,10 +3201,11 @@ function chatScreen(data, route) {
         writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, pasteFiles: c.id, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
-  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
+  const top = above ? headTop(above, movedOriginOf(c, data), false) : null;
+  const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+  return [branchHead(nameOf(c), top, sub, from ? taskHash(from) : cameFrom, rootAvatarLink(c.who, c.id), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     standingBox(data),
@@ -3229,6 +3507,21 @@ async function lookCheckDialog(why = "") { // why: what was refused just now, sa
     asked.assistants.length ? asked.assistants.map(one) : h("p", { class: "calm" }, NOBODY),
   ], () => api("look_check", { basis: asked.basis, hidden: said() }).catch((err) => { if (err.told) lookCheckDialog(err.message); throw err; }), // refused: ask about what is there now
   () => toast("숨길 비서를 확인했어요."));
+}
+
+let settingsReturn = null;
+function settingsDialog(trigger = null) {
+  settingsReturn = trigger || (phone.matches ? main.querySelector(".settings-open") : $("settings-open"));
+  if (dialog.open) dialog.close();
+  dialog.className = "settings-dialog";
+  dialog.replaceChildren(h("div", { class: "menu" },
+    h("h2", { id: "dialog-title" }, "설정"),
+    h("button", { class: "looks-open", type: "button", "aria-haspopup": "dialog", onclick: () => looksDialog() },
+      h("b", {}, looksLabel()), h("small", {}, "비서 순서, 숨기기, 그림·테마색과 모양 제안을 관리해요.")),
+    h("button", { class: "version-open", type: "button", "aria-haspopup": "dialog", onclick: () => versionDialog() },
+      h("b", {}, "실행 버전 ›"), h("small", {}, "현재 실행 빌드, 배포 이력과 시각별 버전 조회를 확인해요.")),
+    button("닫기", () => dialog.close())));
+  dialog.showModal();
 }
 
 async function looksDialog() {
@@ -3999,7 +4292,8 @@ function earlyScreen(r, data) {
       h("span", {}, text),
       now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
   })();
-  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
+  const top = above ? headTop(above, movedOriginOf(c, data), true) : null;
+  const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
     : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", h("button", { class: "btn small", type: "button", disabled: true }, "다시 열기"))
       : h("footer", { class: "foot" },
@@ -4007,7 +4301,7 @@ function earlyScreen(r, data) {
         selected && h("div", { class: "tag replying", role: "status" }, h("span", { class: "quote" }, "↩ " + excerpt(selected)), h("button", { type: "button", disabled: true, "aria-label": "답장 취소" }, "×")),
         earlyComposerForm(c, key));
   return [
-    head(nameOf(c), sub, r.from ? taskHash(r.from) : cameFrom, avatar(c.who),
+    branchHead(nameOf(c), top, sub, r.from ? taskHash(r.from) : cameFrom, rootAvatarLink(c.who, c.id),
       walks(data) && walkButton(data, true),
       here && !c.archived && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작` }, sprout()),
       !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": "갈래 메뉴" }, "⋯")),
@@ -4032,12 +4326,13 @@ function syncEarlyPanel(r) {
   const wasBeside = document.body.classList.contains("beside");
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
+  applySidebarWidths();
   if (beside) {
-    if (!wasBeside || !$("panel").childElementCount) {
-      keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(data, button("접기", () => setFolded(true), "small"), true)));
+    if (!wasBeside || !$("panel-body").childElementCount) {
+      keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(data, button("접기", () => setFolded(true), "small"), true)));
     }
   } else {
-    $("panel").replaceChildren();
+    $("panel-body").replaceChildren();
   }
   if (walks(data)) {
     const btn = $("strip");
@@ -4211,7 +4506,7 @@ let pressed = false, pressedAt = 0; // a pointer is down: what is under it must 
 const composingIn = (box) => Boolean(box) && composing?.box === box && box.isConnected && document.activeElement === box && Date.now() - composing.at < STUCK;
 const calm = (box) => new Promise((go) => { const look = () => (composingIn(box) ? setTimeout(look, 100) : go()); look(); });
 /** What waited is drawn at once, after the last input of the syllable. */
-const resume = () => setTimeout(() => { if (later && !pressed && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
+const resume = () => setTimeout(() => { if (later && !pressed && !resizing && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
 document.addEventListener("selectionchange", () => {
   if (later && !pressed && !composingIn(composing?.box) && !String(getSelection()) && state && (onScreen === route().key || earlyShown(route()))) draw();
 });
@@ -4315,15 +4610,24 @@ function drawSidebarDiag() {
 function draw(force = false) {
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
-  if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
+  if (same && !force && (resizing || (pressed && Date.now() - pressedAt < PRESS))) { later = true; return; } // the click or resize would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
   const turnItems = myTurnItems(state);
   if (turnItems.length <= TURN_TOP) turnExpanded = false;
   document.title = turnItems.length ? `(${turnItems.length}) 갈피` : "갈피";
   $("give-open").hidden = !state.assistants.length;
+  const brandHome = $("brand-home");
+  if (brandHome) {
+    if (r.screen === "chats") brandHome.setAttribute("aria-current", "page");
+    else brandHome.removeAttribute("aria-current");
+  }
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
-  $("looks-open").textContent = looksLabel();
+  syncSettingsButton($("settings-open"));
+  if (dialog.open && dialog.classList.contains("settings-dialog")) {
+    const looksTitle = dialog.querySelector(".looks-open b");
+    if (looksTitle) looksTitle.textContent = looksLabel();
+  }
   drawSidebarTurn(turnItems);
   const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
@@ -4355,11 +4659,12 @@ function draw(force = false) {
     const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
     document.body.classList.toggle("beside", beside);
     $("panel").hidden = !beside;
+    applySidebarWidths();
     if (beside) {
-      if (before) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(before, button("접기", () => setFolded(true), "small"), true)));
-      else $("panel").replaceChildren(...loadingPanelBody(meta, button("접기", () => setFolded(true), "small")));
+      if (before) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(before, button("접기", () => setFolded(true), "small"), true)));
+      else $("panel-body").replaceChildren(...loadingPanelBody(meta, button("접기", () => setFolded(true), "small")));
     } else {
-      $("panel").replaceChildren();
+      $("panel-body").replaceChildren();
     }
     if (before) {
       main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
@@ -4418,9 +4723,10 @@ function draw(force = false) {
 
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
-  if (!same && !wasEarly) $("panel").replaceChildren();
-  if (beside) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
-  else $("panel").replaceChildren();
+  applySidebarWidths();
+  if (!same && !wasEarly) $("panel-body").replaceChildren();
+  if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
+  else $("panel-body").replaceChildren();
 
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
@@ -4539,10 +4845,10 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
-  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
+  if (later && !resizing && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
   listen();
 }, 500);
 $("give-open").addEventListener("click", giveDialog);
-$("looks-open").addEventListener("click", looksDialog);
-$("version-open").addEventListener("click", versionDialog);
+$("settings-open").addEventListener("click", (e) => settingsDialog(e.currentTarget));
+bindResizeHandles();
 refresh();

@@ -112,9 +112,10 @@ class Settings(unittest.TestCase):
         if width == "narrow":
             if navigate:
                 page.goto(self.url + "/#chats")
-            page.locator("#main .looks-open").click()
+            page.locator("#main .settings-open").click()
         else:
-            page.locator("#looks-open").click()
+            page.locator("#settings-open").click()
+        page.locator("dialog.settings-dialog[open] .looks-open").click()
         page.locator("dialog[open] .looked").first.wait_for()
         if who:
             page.locator(f"dialog button[data-who='{who}']").click()
@@ -280,16 +281,19 @@ class Settings(unittest.TestCase):
     def proposed(self, width):
         context, page = self.open(width)
         press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
-        entry = page.locator("#main .looks-open" if width == "narrow" else "#looks-open")
+        entry = page.locator("#main .settings-open" if width == "narrow" else "#settings-open")
         for who in ("alpha", "beta"):  # each width starts from the default, also when the one before stopped half way
             self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True}).status, 200)
         if width == "narrow":
             page.goto(self.url + "/#chats")
-        self.assertEqual(entry.inner_text(), "비서 관리 ›")
+        self.assertEqual(entry.get_attribute("aria-label"), "설정")
 
         made = self.propose(alpha={"color": "#7c4dbd", "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode()}, beta={"color": "#1b7f4b"})
-        entry.filter(has_text="제안 1").wait_for(timeout=25_000)  # the open page hears of it by itself
+        page.locator(f"{'#main .settings-open' if width == 'narrow' else '#settings-open'}[aria-label*='제안 1']").wait_for(timeout=25_000)  # the open page hears of it by itself
         press(entry)
+        looks_entry = page.locator("dialog.settings-dialog[open] .looks-open")
+        looks_entry.filter(has_text="제안 1").wait_for()
+        press(looks_entry)
         waits = page.locator(f"dialog section.proposal[data-proposal='{made['proposal']}']")
         waits.wait_for()
         self.assertIn("연결된 비서들도 읽을 수 있어요", page.locator("dialog").inner_text())
@@ -313,12 +317,13 @@ class Settings(unittest.TestCase):
         face = self.faces(page, width)
         face("alpha").locator(f"img[src='{address}']").wait_for()
         page.wait_for_function("() => [...document.querySelectorAll('section.who[aria-label=beta] .root .avatar')].some((a) => a.classList.contains('tinted'))")
-        self.assertEqual(entry.inner_text(), "비서 관리 ›")
+        self.assertEqual(entry.get_attribute("aria-label"), "설정")
         self.shot(page, f"{width}-9-applied")
 
         # changed while the preview is open: the press is refused, nothing is written, and what is there now is shown
         stale = self.propose(alpha={"color": "#c4633f"}, beta={"color": "#c0396b"})
         press(entry)
+        press(page.locator("dialog.settings-dialog[open] .looks-open"))
         waits = page.locator(f"dialog section.proposal[data-proposal='{stale['proposal']}']")
         waits.locator("button", has_text="모양 적용").wait_for()
         rows = {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
@@ -339,6 +344,7 @@ class Settings(unittest.TestCase):
         context.request.post(self.url + "/api/looks", headers={"Origin": self.url},
                              data={"who": "alpha", "registration": rows["alpha"]["registration"], "color": "#1f6fd6"})
         press(entry)
+        press(page.locator("dialog.settings-dialog[open] .looks-open"))
         waits = page.locator(f"dialog section.proposal[data-proposal='{late['proposal']}']")
         waits.locator(".warn", has_text="적용할 수 없어요").wait_for()
         self.assertEqual(waits.locator("button").all_inner_texts(), ["버리기"])
@@ -407,7 +413,8 @@ class Settings(unittest.TestCase):
 
         if width == "narrow":
             page.goto(self.url + "/#chats")
-        press(page.locator("#main .looks-open" if width == "narrow" else "#looks-open"))
+        press(page.locator("#main .settings-open" if width == "narrow" else "#settings-open"))
+        press(page.locator("dialog.settings-dialog[open] .looks-open"))
         page.locator("dialog[open] .warn", has_text="복원 확인이 끝나기 전").wait_for()
         self.fits(page)
         self.shot(page, f"{width}-restore-4-confirming")
