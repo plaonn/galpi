@@ -145,6 +145,31 @@ class Settings(unittest.TestCase):
             with self.subTest(width=width):
                 self.flow(width)
 
+    def test_management_order_and_hiding(self):
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                context, page = self.open(width)
+                self.settings(page, width)
+                page.locator('dialog [aria-label="beta 위로"]').focus()
+                page.keyboard.press('Enter')
+                page.wait_for_function("() => document.querySelector('dialog .looked')?.dataset.who === 'beta'")
+                self.assertEqual(page.evaluate("document.activeElement.getAttribute('aria-label')"), 'beta 숨기기')
+                hide = page.locator('dialog [aria-label="alpha 숨기기"]')
+                hide.tap() if width == 'narrow' else hide.click()
+                page.locator('dialog [aria-label="alpha 다시 보이기"]').wait_for()
+                self.assertEqual(page.locator('dialog .looked').count(), 2)
+                self.fits(page)
+                self.shot(page, f'{width}-management-hidden-reordered')
+                page.reload()
+                self.settings(page, width)
+                self.assertEqual(page.locator('dialog .looked').first.get_attribute('data-who'), 'beta')
+                show = page.locator('dialog [aria-label="alpha 다시 보이기"]')
+                show.tap() if width == 'narrow' else show.click()
+                page.locator('dialog [aria-label="alpha 숨기기"]').wait_for()
+                page.locator('dialog [aria-label="alpha 위로"]').click()
+                page.wait_for_function("() => document.querySelector('dialog .looked')?.dataset.who === 'alpha'")
+                context.close()
+
     def flow(self, width):
         context, page = self.open(width)
         face = self.faces(page, width)
@@ -260,7 +285,7 @@ class Settings(unittest.TestCase):
             self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": who, "reset": True}).status, 200)
         if width == "narrow":
             page.goto(self.url + "/#chats")
-        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+        self.assertEqual(entry.inner_text(), "비서 관리 ›")
 
         made = self.propose(alpha={"color": "#7c4dbd", "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode()}, beta={"color": "#1b7f4b"})
         entry.filter(has_text="제안 1").wait_for(timeout=25_000)  # the open page hears of it by itself
@@ -288,7 +313,7 @@ class Settings(unittest.TestCase):
         face = self.faces(page, width)
         face("alpha").locator(f"img[src='{address}']").wait_for()
         page.wait_for_function("() => [...document.querySelectorAll('section.who[aria-label=beta] .root .avatar')].some((a) => a.classList.contains('tinted'))")
-        self.assertEqual(entry.inner_text(), "비서 모양 ›")
+        self.assertEqual(entry.inner_text(), "비서 관리 ›")
         self.shot(page, f"{width}-9-applied")
 
         # changed while the preview is open: the press is refused, nothing is written, and what is there now is shown
