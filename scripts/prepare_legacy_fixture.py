@@ -1,9 +1,12 @@
-"""Prepare and cryptographically verify the historical 8c67a236 runtime fixture.
+"""Verify and locally export the historical 8c67a236 runtime fixture.
 
-Used in official CI before network isolation (`docker run --network none`) to export
-the exact historical `runtime/` tree of commit 8c67a236 into a read-only fixture
-directory, and imported by `runtime/test_form_migration.py` to verify provenance and
-content integrity both in hermetic containers (without `git`) and local git clones.
+In official CI, `.github/workflows/regression.yml` verifies immutable Git object
+identities and archives the pinned `8c67a236:runtime` tree using only trusted
+host `git`/`tar` commands into a newly created temp directory (without executing
+PR code on the host), then mounts it read-only into the offline container.
+Inside the container (and in local git clones), `runtime/test_form_migration.py`
+imports this module to verify exact file count, regular-file entries, and
+deterministic SHA-256 content integrity.
 """
 
 import argparse
@@ -12,9 +15,7 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
-import shutil
 import subprocess
-import sys
 import tarfile
 
 ENV_VAR = "GALPI_LEGACY_8C67A236_RUNTIME"
@@ -79,14 +80,10 @@ def verify_runtime_dir(runtime_dir: Path) -> str:
     return actual
 
 
-def export_fixture(repo_root: Path, dest_dir: Path, *, clean: bool = False) -> Path:
-    """Verify git provenance of 8c67a236 and export `runtime/` into `dest_dir/runtime`."""
+def export_fixture(repo_root: Path, dest_dir: Path) -> Path:
+    """Verify git provenance of 8c67a236 and export `runtime/` into a fresh `dest_dir/runtime`."""
     repo_root = repo_root.resolve()
     dest_dir = dest_dir.resolve()
-    if clean and dest_dir.exists():
-        if dest_dir == repo_root or dest_dir == dest_dir.parent:
-            raise ValueError(f"refusing to clean unsafe destination: {dest_dir}")
-        shutil.rmtree(dest_dir)
 
     checks = (
         (f"{LEGACY_COMMIT}^{{commit}}", LEGACY_COMMIT, "commit"),
@@ -103,7 +100,7 @@ def export_fixture(repo_root: Path, dest_dir: Path, *, clean: bool = False) -> P
     os.chmod(dest_dir, 0o755)
     runtime_dir = dest_dir / "runtime"
     if runtime_dir.exists():
-        raise ValueError(f"destination already exists (pass --clean to replace): {runtime_dir}")
+        raise ValueError(f"destination already exists: {runtime_dir}")
     runtime_dir.mkdir(parents=True, exist_ok=False)
     os.chmod(runtime_dir, 0o755)
 
@@ -138,7 +135,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--dest", type=Path)
-    parser.add_argument("--clean", action="store_true")
     parser.add_argument("--verify", type=Path, help="Verify an existing exported runtime directory without git")
     args = parser.parse_args(argv)
 
@@ -155,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dest is None:
         parser.error("--dest is required unless --verify is given")
-    runtime_dir = export_fixture(args.repo, args.dest, clean=args.clean)
+    runtime_dir = export_fixture(args.repo, args.dest)
     print(json.dumps({
         "commit": LEGACY_COMMIT,
         "commit_tree": LEGACY_COMMIT_TREE,

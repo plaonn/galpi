@@ -946,3 +946,20 @@ class Forms(CardCase):
             with patch.object(legacy_fixture.subprocess, "run", side_effect=FileNotFoundError("git")):
                 with self.assertRaisesRegex(RuntimeError, "git binary not available"):
                     legacy_fixture.export_fixture(repo_root, td / "no_git")
+
+            # scripts/check.py core requires GALPI_LEGACY_8C67A236_RUNTIME in official CI or when git is unavailable,
+            # while allowing local git clones without setting the CI fixture env var.
+            check_path = repo_root / "scripts" / "check.py"
+            check_spec = importlib.util.spec_from_file_location("galpi_check_script", check_path)
+            assert check_spec and check_spec.loader
+            check_mod = importlib.util.module_from_spec(check_spec)
+            check_spec.loader.exec_module(check_mod)
+            with patch.object(check_mod, "_has_local_legacy_git", return_value=True):
+                self.assertTrue(check_mod._requires_legacy_fixture_env("core", {"GITHUB_ACTIONS": "true"}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env(
+                    "core", {"GITHUB_ACTIONS": "true", legacy_fixture.ENV_VAR: str(copy_dir)}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("core", {}))
+            with patch.object(check_mod, "_has_local_legacy_git", return_value=False):
+                self.assertTrue(check_mod._requires_legacy_fixture_env("core", {}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("core", {legacy_fixture.ENV_VAR: str(copy_dir)}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("http", {}))

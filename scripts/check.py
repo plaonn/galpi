@@ -7,6 +7,7 @@ import os
 import importlib.metadata
 import re
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -151,6 +152,24 @@ def run(mode):
     return int(not result.testsRun or not result.wasSuccessful() or bool(result.skipped))
 
 
+def _has_local_legacy_git():
+    if shutil.which("git") is None:
+        return False
+    return subprocess.run(
+        ["git", "-C", str(ROOT), "cat-file", "-e", "8c67a23626f6ea1903e7b84f66771cc08b232fb2^{commit}"],
+        capture_output=True,
+    ).returncode == 0
+
+
+def _requires_legacy_fixture_env(mode, env=None):
+    if mode != "core":
+        return False
+    env = os.environ if env is None else env
+    if env.get("GALPI_LEGACY_8C67A236_RUNTIME"):
+        return False
+    return env.get("GITHUB_ACTIONS") == "true" or not _has_local_legacy_git()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("focus", "plan", "prototype", *SHARDS))
@@ -172,8 +191,10 @@ def main():
         if args.mode in BROWSERS:
             env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
         legacy_fixture = os.environ.get("GALPI_LEGACY_8C67A236_RUNTIME")
-        if args.mode == "core" and not legacy_fixture:
-            parser.error("core shard requires GALPI_LEGACY_8C67A236_RUNTIME prepared before network isolation")
+        if _requires_legacy_fixture_env(args.mode):
+            parser.error(
+                "core shard requires GALPI_LEGACY_8C67A236_RUNTIME in official CI or when local git 8c67a236 is unavailable"
+            )
         if legacy_fixture:
             env["GALPI_LEGACY_8C67A236_RUNTIME"] = legacy_fixture
         command = "import check, sys; sys.exit(check.run(sys.argv[1]))"
