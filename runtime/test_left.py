@@ -10,7 +10,7 @@ from store import Refused, USER
 from test_hooks import URL, KEY, whsec, EVENT
 from test_steps import ADD
 from test_store import HOUR
-from test_branch_order import QueueCase
+from test_inbox_order import QueueCase
 
 
 class LeftCase(QueueCase):
@@ -164,7 +164,7 @@ class Left(LeftCase):
         self.say("어디까지 했어?", chat=self.branch)
         self.now += HOUR
         self.assertIn(self.due()[0], self.signals())
-        self.assertEqual(self.c.prioritized("elm", self.s.inbox("elm"))["orphans"], [{"chat": self.branch, "steps": [two]}])
+        self.assertEqual(self.c.with_orphans("elm", self.s.inbox("elm"))["orphans"], [{"chat": self.branch, "steps": [two]}])
 
     def test_12_a_step_whose_own_work_has_a_time_or_is_the_users_waits(self):
         first, _ = self.plan("회신 받기", "보내기")
@@ -202,7 +202,7 @@ class Left(LeftCase):
         self.assertEqual((self.signals(), self.screen()), ([], []))
 
     def test_16_the_full_inbox_names_them_and_marks_nothing(self):
-        inbox = lambda: self.c.prioritized("elm", self.s.inbox("elm"))
+        inbox = lambda: self.c.with_orphans("elm", self.s.inbox("elm"))
         self.assertNotIn("orphans", inbox())
         first, second = self.orphaned()
 
@@ -313,7 +313,7 @@ class Left(LeftCase):
         one, two = self.plan("가", "나", sequence=1)
         peer = self.s.create_task("elm", "가", "g", "d", "lark")["task"]["id"]
         self.change({"do": "link", "step": one, "task": peer})
-        uncovered = lambda: [o["steps"] for o in self.c.prioritized("elm", self.s.inbox("elm")).get("orphans", [])]
+        uncovered = lambda: [o["steps"] for o in self.c.with_orphans("elm", self.s.inbox("elm")).get("orphans", [])]
         self.now += HOUR
         self.assertEqual(uncovered(), [[one, two]])
         self.s.contact_user("lark", "question", "확인", "어느 쪽인가요?", ref=peer)

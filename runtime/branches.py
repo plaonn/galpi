@@ -1,8 +1,7 @@
-"""The order of an assistant's work, leaf branches first, and what is left of a branch. It only reads.
+"""What is left of a branch: the facts behind `left`, the inbox's `orphans`, the wake and putting away. It only reads.
 
-The inbox keeps what it says and only lists it in this order (`prioritized`). Nothing is marked
-read or seen, and nothing listed here is a permission to act, to close work or to put a
-conversation away. Only recorded facts decide; no free text is read for that.
+Nothing is marked read or seen, and nothing listed here is a permission to act, to close work or to
+put a conversation away. Only recorded facts decide; no free text is read for that.
 """
 
 from steps import Steps
@@ -119,84 +118,10 @@ class Branches(Branch):
         left = chat and self.left(me, chat)
         return answer | {"left": left} if left else answer
 
-    def prioritized(self, me, inbox):
-        """The full inbox with my turns listed in the order of work: the same entries, nothing added or left out."""
+    def with_orphans(self, me, inbox):
+        """The inbox as it was, in its own order, naming my branches with steps left to nobody where there are any."""
         def work(db, now):
-            out = dict(inbox)
-            for key in ("to_receive", "holding"):
-                entries = {int(e["id"][2:]): e for e in out[key]}
-                rows = [t for t in (self.s._task(db, ident) for ident in entries) if t]
-                ranked = [t["id"] for t in self._in_priority(db, me, now, rows)]
-                out[key] = [entries[i] for i in ranked] + [e for i, e in entries.items() if i not in ranked]
-            if left := [{"chat": f"H-{o['chat']}", "steps": o["steps"]} for o in self.orphans(db, me) if o["at"] <= now]:
-                out["orphans"] = left
-            return out
+            left = [{"chat": f"H-{o['chat']}", "steps": o["steps"]} for o in self.orphans(db, me) if o["at"] <= now]
+            return inbox | {"orphans": left} if left else inbox
 
         return self.s.read(work)
-
-    def _my_chats(self, db, me):
-        return {c["id"]: c for c in db.execute("SELECT * FROM chats WHERE who=?", (me,))}
-
-    def _in_priority(self, db, me, now, tasks):
-        """Late ones first, oldest first. Then by branch (`_post_order`) and step; work without a branch of mine
-        follows in the order it came in. Nothing comes before work listed here that it waits for."""
-        rank = {c["id"]: i for i, c in enumerate(self._post_order(db, self._my_chats(db, me)))}
-        lists, homes = {}, {}
-        for t in tasks:
-            chat = t["chat"] if t["chat"] in rank and t["worker"] == me else None
-            if chat is not None and chat not in lists:
-                lists[chat] = self._progress_list(db, chat)
-                homes.update((ident, (lists[chat], s)) for s in lists[chat] for ident in s["owned"])
-
-        def key(t):
-            if self.s._stalled(t, now):
-                return (0, t["next_check"] or t["handed_at"])
-            if t["chat"] in lists and t["worker"] == me:
-                return (1, rank[t["chat"]], homes[t["id"]][1]["position"] if t["id"] in homes else -1, t["handed_at"])
-            return (2, t["handed_at"])
-
-        ordered = sorted(tasks, key=lambda t: (key(t), t["id"]))
-        listed, done, out = {t["id"]: t for t in ordered}, set(), []
-
-        def first(t):
-            """What `t` waits for, then `t`."""
-            if t["id"] in done:
-                return
-            done.add(t["id"])
-            before = {r["id"] for r in db.execute("SELECT id FROM tasks WHERE parent=? AND state='open'", (t["id"],))}
-            if t["id"] in homes:
-                for s in self._arranged_later(db, *homes[t["id"]]):
-                    before |= {*s["owned"], s["task"]}
-            for other in ordered:
-                if other["id"] in before and other["id"] in listed:
-                    first(other)
-            out.append(t)
-
-        for t in ordered:
-            first(t)
-        return out
-
-    def _post_order(self, db, chats):
-        """Children before their parent, siblings in the order of the user's screen. Where a branch
-        hangs is no dependency, and a branch that was put away is still walked through."""
-        children = {}
-        for parent in {c["parent"] for c in chats.values() if c["parent"] in chats}:
-            children[parent] = [i for i in self._siblings(db, parent)[0] if i in chats and chats[i]["parent"] == parent]
-        roots = sorted((c for c in chats.values() if c["parent"] not in chats), key=lambda c: (c["base"], c["id"]))
-        stack = [(c["id"], False) for c in reversed(roots)]
-        while stack:
-            ident, below_done = stack.pop()
-            if below_done:
-                yield chats[ident]
-                continue
-            stack.append((ident, True))
-            stack.extend((child, False) for child in reversed(children.get(ident, ())))
-
-    def _arranged_later(self, db, rows, step):
-        """The steps a home step has to wait for. Only a step somebody added or moved says an order:
-        one the program made for an arriving task just joins the last group (steps.place_task)."""
-        current = self._current_sequence(rows)
-        if current is None or step["position"] + 1 <= current or not db.execute(
-                "SELECT 1 FROM step_log WHERE step=? AND action IN ('add','move')", (step["id"],)).fetchone():
-            return []
-        return [s for s in rows if s["position"] + 1 == current and s["progress"] in ("todo", "doing")]

@@ -38,7 +38,7 @@ class FakeHooks:
 
 
 class FakeChats:
-    def prioritized(self, me, inbox):
+    def with_orphans(self, me, inbox):
         return inbox
 
     def waiting(self, me):

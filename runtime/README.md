@@ -115,17 +115,9 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
-## Order of the inbox
-
-`inbox` has the same fields and entries as before; `orphans` is added only when there is something to name (below). The order of `to_receive`, `holding` and `chats` changed:
-
-1. Late ones first, oldest first: a task counted as stalled, by its check time or else by when the turn came; a conversation silent for over an hour. There is no separate urgency flag.
-2. Then branches below before the branch they hang under, siblings as arranged on the user's screen (unarranged ones by number, new ones last), the base conversation last, by step within a branch. Archived branches are walked through. Work without a branch of the reader follows in the order it came in.
-3. An exception to both: within a list, a task never comes before an open subtask or an earlier placed step's task that is listed there. Where a branch hangs is no dependency.
-
-`stalled_requests` and `recent_results` hold work of other assistants, and open questions and watches keep their own order. Ordering writes nothing and grants nothing. No schema changes. The tool contract digest changed, so clients compare it and refresh their tool list.
-
 ## What is left of a branch
+
+`inbox` keeps its fields and order; `orphans` is added only when there is something to name (below). No new argument. The tool contract digest changed, so clients compare it and refresh their tool list.
 
 `branches.Branch` and `Branches.left` read the records below. They write nothing, and nothing in them is a permission to act. The wording of a message is never read.
 

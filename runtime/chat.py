@@ -1170,15 +1170,10 @@ class Chats(Cards, Files, Purposes, Branches, Steps, ct.Contracts):
 
     def waiting(self, me):
         """Which conversations wait for me. No text and no title: what was said stays inside its own conversation."""
-        return self._run(lambda db, now: self._waiting(db, me, now))
-
-    def _waiting(self, db, me, now):
-        """Those silent for too long first, oldest first; then in the order of work (branches.py)."""
-        found = db.execute("SELECT c.id,COUNT(*) n,MIN(m.at) since FROM chats c JOIN messages m ON m.chat=c.id"
-                           " WHERE c.who=? AND m.sender=? AND m.handled_at IS NULL GROUP BY c.id ORDER BY since,c.id", (me, USER)).fetchall()
-        rank = {c["id"]: i for i, c in enumerate(self._post_order(db, self._my_chats(db, me)))}
-        found.sort(key=lambda c: (0, c["since"], rank[c["id"]]) if now - c["since"] > REPLY_STALL else (1, rank[c["id"]]))
-        return [{"chat": f"H-{c['id']}", "messages": c["n"], "since": stamp(c["since"])} for c in found]
+        return self._run(lambda db, now: [
+            {"chat": f"H-{c['id']}", "messages": c["n"], "since": stamp(c["since"])} for c in db.execute(
+                "SELECT c.id,COUNT(*) n,MIN(m.at) since FROM chats c JOIN messages m ON m.chat=c.id"
+                " WHERE c.who=? AND m.sender=? AND m.handled_at IS NULL GROUP BY c.id ORDER BY since", (me, USER))])
 
     def read(self, ref, before=None, me=None, presented=None):
         """me: the assistant reading, who is given only a conversation of its own and moves its read mark, never backwards.

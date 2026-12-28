@@ -225,8 +225,7 @@ def build(store, hooks, chats, looks=None):
         annotations=ADDS_ONCE,
         description=(
             "내 차례인 일, 맡은 일, 멈춘 요청, 최근 결과, 내가 돌리는 추적, 답을 기다리는 대화와 질문을 봅니다. "
-            "먼저 호출하세요. to_receive·holding·chats는 늦어진 것 먼저(오래된 순), 그다음 말단 갈래부터(하위 먼저, 형제는 사용자 화면 순서) 놓이며 "
-            "기다려야 하는 일은 그 앞 일 뒤에 옵니다. 순서는 권한이 아닙니다. "
+            "먼저 호출하세요. "
             "orphans는 아무도 이어받지 않은 걸음이 남은 갈래(chat, 걸음 번호 steps)입니다. 실행 허가가 아닙니다. "
             f"{mcp_contract.format_contract_marker()} "
             "(등록된 설명에 이 표식이 없거나 응답의 tool_contract.digest와 다르면 도구 목록 갱신이 필요합니다.)"
@@ -234,7 +233,7 @@ def build(store, hooks, chats, looks=None):
     )
     def inbox(ctx: Context) -> dict:
         return (
-            chats.prioritized(me(ctx), hooks.read_inbox(me(ctx)))
+            chats.with_orphans(me(ctx), hooks.read_inbox(me(ctx)))
             | {"chats": chats.waiting(me(ctx))}
             | {"tool_contract": current_tool_contract()}
         )
