@@ -108,9 +108,10 @@ class Settings(unittest.TestCase):
             page.screenshot(path=f"{SHOTS}/{self.engine}-{name}.png")
             page.evaluate("__refused.length = 0")
 
-    def settings(self, page, width, who=None):
+    def settings(self, page, width, who=None, navigate=True):
         if width == "narrow":
-            page.goto(self.url + "/#chats")
+            if navigate:
+                page.goto(self.url + "/#chats")
             page.locator("#main .looks-open").click()
         else:
             page.locator("#looks-open").click()
@@ -632,7 +633,9 @@ class Settings(unittest.TestCase):
                     page.evaluate("() => { document.documentElement.style.setProperty('--text', '#eeeeee'); document.documentElement.style.setProperty('--surface', '#222222'); }")
                     side = read_sidebar(navigate=False)
                     self.assertEqual((side["hue"], side["ring"]), ("#eeeeee", "rgb(238, 238, 238)"))
-                    self.settings(page, width, "beta")
+                    # Already on the right page: opening settings must not reload
+                    # away the injected theme on narrow WebKit.
+                    self.settings(page, width, "beta", navigate=False)
                     dark = read_editor()
                     self.assertEqual((dark["picker"], dark["border"], dark["stemPreview"], dark["corner"]), ("#eeeeee", "rgb(238, 238, 238)", "rgb(238, 238, 238)", [34, 34, 34]))
                     press(page.locator("dialog button", has_text="취소"))
