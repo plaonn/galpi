@@ -2403,9 +2403,9 @@ function startCard(c, word, small) {
     h("small", {}, `처음 갈라진 말 · ${from?.base ? "기본 대화에서 " : from ? `‘${nameOf(from)}’에서 ` : ""}${word.from === "user" ? "나" : word.from} · 원문 보기 ›`), h("span", {}, text),
     now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
 }
-/* New words take the place of the cards they are about: those are over without an answer. Before that the box says which, and the user can keep them.
-   Here as on the server: the task or question the words are plainly about, else all that waits when it is a single card or belongs to one task.
-   Where several things wait it is not plain, and nothing ends. The server ends only cards named here, and only those still waiting. */
+/* Ordinary words in this conversation end the shown unanswered cards without a choice or approval. The composer names them explicitly and allows keeping them.
+   A task- or question-directed reply still names only its own cards. Answering a card uses its own endpoint, not this composer.
+   The server ends only cards named here, and only those still waiting; older clients and newly arrived cards keep their existing protections. */
 const keptCards = new Set(), firstShown = new Map(); // cards the user keeps; card -> when this page first showed it
 const FRESH_CARD = 1500; // ms: one that came up under the hands is not what the words are about
 let settling; // draws once more when such a card is no longer new: what the box says ends is just what is sent
@@ -2419,9 +2419,7 @@ function aimedCards(data, about, selected) {
   if (about) return cards.filter((c) => c.task === about.id);
   if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
   if (selected?.task) return cards.filter((c) => c.task === selected.task);
-  const talked = data.own.map((id) => data.tasks[id]).filter((t) => cardOver(t) || t.state === "open" && t.unresolved?.some((x) => x.status === "expired")).map((t) => t.id)
-    .concat(data.talked || []); // as the server counts them, until it says so itself
-  return new Set([...cards.map((c) => c.task || c.id), ...talked]).size === 1 ? cards : [];
+  return cards;
 }
 const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
 function endsTag(aimed) {

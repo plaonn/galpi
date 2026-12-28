@@ -75,6 +75,30 @@ class Ended(Page):
             self.c.act(task, 1, "stop")
             page.close()
 
+    def test_general_words_end_shown_cards_across_tasks_but_card_answers_do_not(self):
+        for name, room in self.pages():
+            first = self.take(f"첫 작업 {name}")
+            second = self.take(f"둘째 작업 {name}")
+            third = self.take(f"셋째 작업 {name}")
+            a = self.c.propose("elm", first, "첫 선택?", ["가", "나"], "", "이유")["decision"]["id"]
+            b = self.c.propose("elm", second, "둘째 선택?", ["가", "나"], "", "이유")["decision"]["id"]
+            c = self.c.propose("elm", third, "셋째 선택?", ["가", "나"], "", "이유")["decision"]["id"]
+            self.age()
+            page = room()
+            page.locator(f"#ask-{a}").get_by_role("button", name="가", exact=True).click()
+            self.until("made", lambda: self.c.task(first)["decisions"][0]["status"])
+            self.assertEqual(self.c.task(second)["decisions"][0]["status"], "open")
+            self.assertEqual(self.c.task(third)["decisions"][0]["status"], "open")
+            page.locator(".tag.ends", has_text="외 1개").wait_for()
+            self.write(page, f"그보다 다른 이야기 {name}")
+            for task in (second, third):
+                decision = self.c.task(task)["decisions"][0]
+                self.assertEqual((decision["status"], decision.get("choice")), ("expired", None))
+                self.assertEqual(self.c.task(task)["state"], "open")
+            for task in (first, second, third):
+                self.c.act(task, 1, "stop")
+            page.close()
+
     def test_the_new_card_is_shown_and_has_the_keyboard(self):
         for name, room in self.pages():
             task = self.result(f"보고서 {name}", "요약")
