@@ -3726,7 +3726,14 @@ function versionSummaryRows(item) {
     push("공개 OCI", h("span", { class: "dim" }, "선언된 공개 OCI 릴리즈 없음"));
   }
   if (item.deployed?.started_at) push("배포 시작", stampBoth(item.deployed.started_at));
-  if (item.deployed?.succeeded_at) push("배포 완료", stampBoth(item.deployed.succeeded_at));
+  if (item.deployed?.outcome === "starting") {
+    push("배포 상태", h("span", { class: "dim" }, "시작 중 · 완료 시각 미확정"));
+  } else if (item.deployed?.outcome === "failed") {
+    push("배포 상태", "실패");
+    if (item.deployed.ended_at) push("실패 종료", stampBoth(item.deployed.ended_at));
+  } else if (item.deployed?.succeeded_at) {
+    push("배포 완료", stampBoth(item.deployed.succeeded_at));
+  }
   if (item.rollback?.is_rollback) {
     const bits = [item.rollback.from_build_id && `${item.rollback.from_build_id}에서 복구`, item.rollback.to_build_id && `대상 ${item.rollback.to_build_id}`, item.rollback.reason_code].filter(Boolean);
     push("롤백", bits.join(" · ") || "롤백 배포");
@@ -3734,7 +3741,7 @@ function versionSummaryRows(item) {
   return rows;
 }
 
-function versionEntryNode(entry, currentBuildId) {
+function versionEntryNode(entry, currentBuildId, currentActive = true) {
   const isFailed = entry.deployed?.outcome === "failed";
   const timeLine = entry.interval?.active_from
     ? h("p", { class: "dim" }, "운영: ", stampBoth(entry.interval.active_from), " ~ ", entry.interval.active_until ? stampBoth(entry.interval.active_until) : "현재까지")
@@ -3742,7 +3749,7 @@ function versionEntryNode(entry, currentBuildId) {
   return h("li", { class: "ver-entry" },
     h("div", { class: "ver-head" },
       h("code", { class: "ver-build" }, entry.build_id),
-      entry.build_id === currentBuildId && entry.interval?.is_latest_active && h("span", { class: "badge ok" }, "현재"),
+      currentActive && entry.build_id === currentBuildId && entry.interval?.is_latest_active && h("span", { class: "badge ok" }, "현재"),
       entry.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백"),
       isFailed && h("span", { class: "badge bad" }, "실패")),
     h("p", { class: "dim" }, [entry.personal && `${entry.personal.short_sha} · PR ${formatPrs(entry.personal.included_prs)}`, entry.oci?.version && `OCI ${entry.oci.version}`].filter(Boolean).join(" · ")),
@@ -3762,6 +3769,8 @@ async function versionDialog() {
         h("div", { class: "ver-head" },
           h("code", { class: "ver-build" }, info.build_id),
           h("span", { class: "badge on" }, VER_CHANNEL[info.channel] || info.channel),
+          info.deployed?.outcome === "starting" && h("span", { class: "badge mine" }, "배포 확인 중"),
+          info.deployed?.outcome === "failed" && h("span", { class: "badge bad" }, "배포 실패"),
           info.rollback?.is_rollback && h("span", { class: "badge mine" }, "롤백 배포")),
         h("dl", { class: "ver-dl" }, rows));
     }
@@ -3829,6 +3838,7 @@ async function versionDialog() {
   const historyList = h("ol", { class: "ver-list" });
   const moreWrap = h("div", { class: "ver-more" });
   let nextOffset = history.next_offset;
+  const currentActive = info.deployed?.outcome !== "starting" && info.deployed?.outcome !== "failed";
   const renderMore = () => {
     moreWrap.replaceChildren();
     if (nextOffset === null || nextOffset === undefined) return;
@@ -3837,7 +3847,7 @@ async function versionDialog() {
       moreBtn.disabled = true;
       try {
         const page = await api(`version/history?limit=${history.limit}&offset=${nextOffset}`);
-        for (const entry of page.entries) historyList.append(versionEntryNode(entry, info.build_id));
+        for (const entry of page.entries) historyList.append(versionEntryNode(entry, info.build_id, currentActive));
         nextOffset = page.next_offset;
         renderMore();
       } catch (err) {
@@ -3849,7 +3859,7 @@ async function versionDialog() {
   };
   let historyBody;
   if (history.status === "ok" && history.entries.length) {
-    for (const entry of history.entries) historyList.append(versionEntryNode(entry, info.build_id));
+    for (const entry of history.entries) historyList.append(versionEntryNode(entry, info.build_id, currentActive));
     renderMore();
     historyBody = h("div", { class: "ver-history-body" }, historyList, moreWrap);
   } else {
