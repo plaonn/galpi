@@ -2073,6 +2073,13 @@ function spotSelector(el) {
   if (el.matches("[data-tucked]")) return "[data-tucked]";
   return null;
 }
+/** The title of a fold in a conversation, found again after it was drawn anew: by its card or message, and its place in that. */
+function foldTitle(el) {
+  const at = el?.matches(".scroll summary") && el.closest("[id], [data-message]");
+  if (!at || at === main) return null;
+  const owner = at.id ? `#${CSS.escape(at.id)}` : `[data-message="${CSS.escape(at.dataset.message)}"]`, nth = [...at.querySelectorAll("summary")].indexOf(el);
+  return () => main.querySelector(owner)?.querySelectorAll("summary")[nth];
+}
 /** After the list was drawn again: the same thing on the same branch. */
 function sameIn(box, el) {
   const what = spotSelector(el);
@@ -4328,6 +4335,11 @@ function watchChatScroll(sc, pinned) {
         sc._pinned = false;
       }
     }, { passive: true });
+    // Opening or closing a fold changes what is below without a scroll: whether this is still the bottom is looked at again.
+    sc.addEventListener("toggle", () => {
+      sc._pinned = sc.scrollHeight - sc.clientHeight - sc.scrollTop <= BOTTOM_SLOP;
+      sc._pinnedTop = sc.scrollTop;
+    }, true);
   }
   chatScrollWatch = new ResizeObserver(() => syncPinnedBottom(sc));
   chatScrollWatch.observe(sc);
@@ -4962,6 +4974,7 @@ function draw(force = false) {
   }
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
   const held = (onScreen === r.key || wasEarly) && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
+  const onFold = same && r.screen === "chat" ? foldTitle(active) : null;
   const under = same && $("drop"), low = under && (under.querySelector(".by-step") || under).scrollTop, was = under && placeOf(under.querySelector(".by-step") || under), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const boxes = (onScreen === r.key || wasEarly) ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
   const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
@@ -4995,6 +5008,7 @@ function draw(force = false) {
     }
   }
   if (same && active && !key && active.closest(".chats, .page, .home-wrap")) sameIn(main, active)?.focus({ preventScroll: true });
+  onFold?.()?.focus({ preventScroll: true });
   if (low && $("drop")) scrolls($("drop")).scrollTop = low;
   if ($("drop")) placeSteps(scrolls($("drop")), was);
   if (active?.id === "strip") $("strip")?.focus({ preventScroll: true });
