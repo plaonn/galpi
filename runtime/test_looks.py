@@ -456,6 +456,29 @@ class Served(unittest.TestCase):
         self.write(body={"who": "beta", "reset": True})
         self.assertEqual(self.owner.get(f"/{self.task}").text, before)
 
+    def test_picture_only_look_keeps_brand_and_default_ring_on_record_pages(self):
+        (self.data / "brands.json").write_text(json.dumps({"beta": "chatgpt"}))
+        alpha_pic = self.put("alpha", picture=sent(png(rgb=(40, 120, 200))))["picture"]
+        beta_pic = self.put("beta", picture=sent(png(rgb=(30, 90, 200))))["picture"]
+        for path in ("/records", f"/{self.task}"):
+            text = self.owner.get(path).text
+            self.assertIn('class="who own other', text, path)
+            self.assertIn('class="who own chatgpt', text, path)
+            self.assertIn(f'<image href="{alpha_pic}"', text, path)
+            self.assertIn(f'<image href="{beta_pic}"', text, path)
+            self.assertIn('stroke="var(--who)"', text, path)
+            self.assertNotIn("style=", text, path)
+        custom = self.put("beta", color="#1b7f4b")
+        detail = self.owner.get(f"/{self.task}").text
+        self.assertIn('class="who own now"', detail)
+        self.assertNotIn('class="who own chatgpt', detail)
+        self.assertIn(f'stroke="{custom["line"]}"', detail)
+        self.put("beta", color=None)
+        detail = self.owner.get(f"/{self.task}").text
+        self.assertIn('class="who own chatgpt now"', detail)
+        self.assertIn('stroke="var(--who)"', detail)
+        self.assertNotIn("style=", detail)
+
     def test_assistants_only_read_and_propose(self):
         with self.client() as client:
             got = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},

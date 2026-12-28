@@ -243,17 +243,57 @@ const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
 // else by its place among the assistants.
+const BRAND_LOOK = {
+  lark: { hue: "#82827a", fill: "#ffffff", ink: "#1c1b18", ring: "#82827a" },
+  chatgpt: { hue: "#1f6fd6", fill: "#1f6fd6", ink: "#ffffff", ring: "#1f6fd6" },
+  claude: { hue: "#c4633f", fill: "#d97757", ink: "#1c1b18", ring: "#c4633f" },
+  spruce: { hue: "#00843b", fill: "#ffffff", ink: "#1c1b18", ring: "#00843b" },
+};
+const TURN_LOOK = [
+  { hue: "#3b6fd4", fill: "#dbe7fb", ink: "#1e3a8a" },
+  { hue: "#c2622d", fill: "#fbe3d0", ink: "#7c2d12" },
+  { hue: "#2f8a57", fill: "#d8efe0", ink: "#14532d" },
+  { hue: "#8a54c4", fill: "#ebdff7", ink: "#581c87" },
+];
 const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
-const lookOf = (name, plain) => (ownOf(name) ? `own ${plain}-${turnOf(name)}` : brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
+const baseLookOf = (name, plain) => (brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
+const lookOf = (name, plain) => (ownOf(name) ? `own ${baseLookOf(name, plain)}` : baseLookOf(name, plain));
+const defaultLookOf = (name) => {
+  const brand = brandOf(name)?.kind;
+  if (brand && Object.hasOwn(BRAND_LOOK, brand)) return { ...BRAND_LOOK[brand], kind: "brand" };
+  return { ...TURN_LOOK[turnOf(name)], kind: "turn" };
+};
+/** Same contrast calculation as looks.py:shades(color), so the editor preview matches what the server saves. */
+function shadeOf(color) {
+  const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  const lum = (c) => {
+    const [r, g, b] = c.map((v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const y = lum(rgb), ink = (y + 0.05) / 0.05 >= 1.05 / (y + 0.05) ? "#000000" : "#ffffff";
+  let line = rgb, low = 0, high = 1;
+  const towards = y > 0.23 ? 0 : 255;
+  for (let i = 0; i < 24; i += 1) {
+    const now = lum(line);
+    if (now >= 0.15 && now <= 0.23) break;
+    const mix = (low + high) / 2;
+    line = rgb.map((v) => Math.round(v + (towards - v) * mix));
+    if ((lum(line) > 0.23) === (towards === 0)) low = mix;
+    else high = mix;
+  }
+  return { ink, line: "#" + line.map((v) => v.toString(16).padStart(2, "0")).join("") };
+}
 /** The circle of one the owner set: the picture, or the initial on the colour. A picture that does not come leaves the initial. */
-function ownFace(look, initial, css) {
+function ownFace(look, initial, css, fallbackRing = null) {
   const el = h("span", { class: `avatar ${css}`, "aria-hidden": "true" }, initial);
   if (look.color) {
     for (const [name, value] of [["--fill", look.color], ["--ink", look.ink], ["--ring", look.line]]) el.style.setProperty(name, value);
     el.classList.add("tinted");
+  } else if (fallbackRing) {
+    el.style.setProperty("--ring", fallbackRing);
   }
   if (look.picture) {
     el.classList.add("pic");
@@ -261,9 +301,13 @@ function ownFace(look, initial, css) {
   }
   return el;
 }
+function faceOf(name, look) {
+  const initial = name.slice(0, 1).toUpperCase();
+  if (look) return ownFace(look, initial, `own ${baseLookOf(name, "tone")}`, !look.color ? defaultLookOf(name).hue : null);
+  return h("span", { class: `avatar ${baseLookOf(name, "tone")}`, "aria-hidden": "true" }, initial);
+}
 function avatar(name) {
-  if (ownOf(name)) return ownFace(ownOf(name), name.slice(0, 1).toUpperCase(), lookOf(name, "tone"));
-  return h("span", { class: `avatar ${lookOf(name, "tone")}`, "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+  return faceOf(name, ownOf(name));
 }
 /** From a task to where it is talked about: the words that asked for it, in the conversation it belongs to. Never a guess. */
 const talkHash = (t) => (t.chat ? chatHash(t.chat, t.origin?.chat === t.chat ? t.origin.message : null, t.id) : t.origin ? chatHash(t.origin.chat, t.origin.message, t.id) : null);
@@ -2766,8 +2810,7 @@ async function redrawn(file) {
 
 /** What an assistant proposed: each one as it looks now and as it would look. Only the button here applies it, all at once. */
 function proposalView(proposal) {
-  const face = (who, look) => (look ? ownFace(look, who.slice(0, 1).toUpperCase(), `own tone-${turnOf(who)}`)
-    : h("span", { class: `avatar ${brandOf(who) ? `brand-${brandOf(who).kind}` : `tone-${turnOf(who)}`}`, "aria-hidden": "true" }, who.slice(0, 1).toUpperCase()));
+  const face = (who, look) => faceOf(who, look);
   const act = (label, what, done, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick: (e) => send(e.currentTarget,
     () => api(`${what}/${proposal.proposal}`, {}).catch((err) => { if (err.told) looksDialog(); throw err; }), // refused: show what is there now
     () => { dialog.close(); toast(done); }) }, label);
@@ -2807,7 +2850,7 @@ async function looksDialog() {
   if (dialog.open) dialog.close();
   dialog.className = "";
   const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
-    row.look ? ownFace(row.look, row.who.slice(0, 1).toUpperCase(), `own tone-${turnOf(row.who)}`) : avatar(row.who),
+    faceOf(row.who, row.look),
     h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
@@ -2820,7 +2863,7 @@ async function looksDialog() {
 }
 
 function lookDialog(row) {
-  const initial = row.who.slice(0, 1).toUpperCase(), had = row.look;
+  const initial = row.who.slice(0, 1).toUpperCase(), had = row.look, fallback = defaultLookOf(row.who);
   let color = had?.color || "", chosen, picks = 0, reading = null; // chosen: a canvas, or null to take the picture away, or undefined to leave it
   const preview = h("canvas", { class: "look-preview", width: SIDE, height: SIDE, role: "img", "aria-label": `${row.who} 미리 보기` });
   const wrong = h("p", { class: "warn", role: "alert" });
@@ -2828,14 +2871,14 @@ function lookDialog(row) {
   if (saved) saved.src = had.picture;
   const paint = () => {
     const pen = preview.getContext("2d"), image = chosen === undefined ? (saved?.complete && saved.naturalWidth ? saved : null) : chosen;
-    preview.style.borderColor = color; // the ring; with a picture it is all that shows of the colour
-    preview.style.borderWidth = color ? "2px" : "";
-    pen.fillStyle = image ? "#fff" : color || "#e3dfd5";
+    const shaded = color ? (color === had?.color && had?.ink && had?.line ? { ink: had.ink, line: had.line } : shadeOf(color)) : null;
+    preview.style.borderColor = shaded ? shaded.line : fallback.hue; // the ring; with a picture it is all that shows of the colour
+    preview.style.borderWidth = "2px";
+    pen.fillStyle = image ? "#fff" : (color || fallback.fill);
     pen.fillRect(0, 0, SIDE, SIDE);
     if (image) pen.drawImage(image, 0, 0, SIDE, SIDE);
     else {
-      const n = [1, 3, 5].map((i) => parseInt((color || "#e3dfd5").slice(i, i + 2), 16));
-      pen.fillStyle = n[0] * 0.299 + n[1] * 0.587 + n[2] * 0.114 > 140 ? "#000" : "#fff"; // only the preview; the server says which for the screens
+      pen.fillStyle = shaded ? shaded.ink : fallback.ink;
       pen.font = "700 48px system-ui, sans-serif";
       pen.textAlign = "center";
       pen.textBaseline = "middle";
@@ -2855,15 +2898,23 @@ function lookDialog(row) {
     wrong.textContent = "";
     if (file.files[0]) reading = read(++picks);
   } });
-  const custom = h("input", { type: "color", value: color || "#1f6fd6", "aria-label": "직접 고른 색", oninput: () => { color = own.value = custom.value; own.checked = true; paint(); } });
-  const swatch = (label, value, checked) => {
+  const custom = h("input", { type: "color", value: color || fallback.hue, "aria-label": "직접 고른 색", oninput: () => {
+    color = own.value = custom.value;
+    ownSample.style.setProperty("--fill", custom.value);
+    own.checked = true;
+    paint();
+  } });
+  const swatch = (label, value, checked, sample = value) => {
     const input = h("input", { type: "radio", name: "color", value, checked, onchange: () => { color = input.value; paint(); } });
     const swatchSample = h("span", { class: "swatchSample" });
-    if (value) swatchSample.style.setProperty("--fill", value);
-    return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input];
+    if (sample) swatchSample.style.setProperty("--fill", sample);
+    return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input, swatchSample];
   };
   const preset = HUES.some(([, value]) => value === color);
-  const [ownLabel, own] = swatch("직접", custom.value, Boolean(color) && !preset);
+  const [ownLabel, own, ownSample] = swatch("직접", custom.value, Boolean(color) && !preset);
+  const defaultNote = fallback.kind === "brand"
+    ? "아바타와 갈래 줄기에 쓰여요. ‘기본’은 이 비서의 제품 기본색을 써요."
+    : "아바타와 갈래 줄기에 쓰여요. ‘기본’은 연결된 비서 순서에 따라 자동 배정된 색을 써요.";
   const drop = button("그림 빼기", () => { picks += 1; chosen = null; file.value = ""; wrong.textContent = ""; paint(); });
   const reset = (had || row.old) && button("기본 모양으로 되돌리기", (e) => send(e.currentTarget, () => api("looks", { who: row.who, reset: true }),
     () => { dialog.close(); toast(`${row.who}의 모양을 기본으로 되돌렸어요.`); }), "reset");
@@ -2879,7 +2930,8 @@ function lookDialog(row) {
     h("div", { class: "look-row" }, preview, had?.picture && drop),
     field("그림 (PNG·JPEG, 가운데를 정사각형으로 잘라요)", file),
     h("fieldset", { class: "field" }, h("legend", {}, "테마색"),
-      h("div", { class: "swatches" }, swatch("기본", "", !color)[0], HUES.map(([label, value]) => swatch(label, value, value === color)[0]), ownLabel, custom)),
+      h("div", { class: "swatches" }, swatch("기본", "", !color, fallback.hue)[0], HUES.map(([label, value]) => swatch(label, value, value === color)[0]), ownLabel, custom),
+      h("p", { class: "dim" }, defaultNote)),
     wrong, reset,
   ], async () => {
     await reading; // saved while the picture was still being read: it goes along

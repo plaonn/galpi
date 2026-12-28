@@ -52,7 +52,7 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .avatar:is(.brand-lark, .brand-chatgpt, .brand-claude, .brand-spruce) { border: 1px solid var(--hue); background: #fff; color: #1c1b18; } .avatar.brand-chatgpt { background: var(--hue); color: #fff; } .avatar.brand-claude { background: #d97757; }
 .history .avatar { margin-right: 6px; vertical-align: -6px; }
 /* what the owner set (looks.py): --fill, --ink and --ring come with it from the server */
-.avatar.own { overflow: hidden; border: 1px solid var(--ring, var(--line2)); } .avatar.own.tinted { background: var(--fill); color: var(--ink); }
+.avatar.own { overflow: hidden; border: 1px solid var(--ring, var(--hue, var(--line2))); } .avatar.own.tinted { background: var(--fill); color: var(--ink); }
 .avatar.own.pic { background: #fff; } .avatar.own img { width: 100%; height: 100%; object-fit: cover; }
 .looks-open { display: block; flex: none; min-height: 44px; border: 0; background: none; text-align: left; } .sidebar .records + .looks-open { padding-top: 0; }
 .menu > button.looked { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; } .looked b { overflow-wrap: anywhere; } .looked > span:last-child { display: grid; }
