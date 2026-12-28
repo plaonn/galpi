@@ -41,6 +41,8 @@ RE_REASON_CODE = re.compile(r"^[a-z0-9_.-]{1,64}$")
 
 CHANNELS = frozenset({"personal", "public", "mixed"})
 OUTCOMES = frozenset({"succeeded", "failed"})
+LAUNCH_OUTCOMES = OUTCOMES | frozenset({"starting"})
+LAUNCH_IDENTITY_FIELDS = ("schema_version", "build_id", "channel", "personal", "oci", "rollback")
 
 CURRENT_KEYS = frozenset({"schema_version", "build_id", "channel", "personal", "oci", "deployed", "rollback"})
 HISTORY_KEYS = CURRENT_KEYS | frozenset({"record_id"})
@@ -211,7 +213,12 @@ def _validate_oci(raw) -> dict | None:
     }
 
 
-def _validate_deployed(raw, *, required: bool) -> tuple[dict | None, datetime | None, datetime | None, datetime | None]:
+def _validate_deployed(
+    raw,
+    *,
+    required: bool,
+    allow_starting: bool = False,
+) -> tuple[dict | None, datetime | None, datetime | None, datetime | None]:
     if raw is None:
         if required:
             raise VersionMetadataError("missing_deployed", "deployed timing block is required")
@@ -221,11 +228,33 @@ def _validate_deployed(raw, *, required: bool) -> tuple[dict | None, datetime | 
     succeeded_raw = raw.get("succeeded_at")
     ended_raw = raw.get("ended_at")
     outcome = raw.get("outcome", "succeeded")
-    if outcome not in OUTCOMES:
-        raise VersionMetadataError("invalid_deploy_outcome", "outcome must be succeeded or failed")
+    allowed_outcomes = LAUNCH_OUTCOMES if allow_starting else OUTCOMES
+    if outcome not in allowed_outcomes:
+        raise VersionMetadataError(
+            "invalid_deploy_outcome",
+            "outcome must be succeeded, failed, or starting" if allow_starting else "outcome must be succeeded or failed",
+        )
     started_dt = _parse_iso_aware(started_raw, "deploy_started_at") if started_raw is not None else None
     succeeded_dt = _parse_iso_aware(succeeded_raw, "deploy_succeeded_at") if succeeded_raw is not None else None
     ended_dt = _parse_iso_aware(ended_raw, "deploy_ended_at") if ended_raw is not None else None
+    if outcome == "starting":
+        if started_dt is None:
+            raise VersionMetadataError("missing_deploy_started_at", "deployed.started_at is required for starting deployment")
+        if succeeded_dt is not None:
+            raise VersionMetadataError("starting_deploy_has_succeeded_at", "starting deployment must not set deployed.succeeded_at")
+        if ended_dt is not None:
+            raise VersionMetadataError("starting_deploy_has_ended_at", "starting deployment must not set deployed.ended_at")
+        return (
+            {
+                "outcome": "starting",
+                "started_at": format_timestamp(started_dt),
+                "succeeded_at": None,
+                "ended_at": None,
+            },
+            started_dt,
+            None,
+            None,
+        )
     if required and started_dt is None:
         raise VersionMetadataError("missing_deploy_started_at", "deployed.started_at is required")
     if outcome == "failed":
@@ -301,7 +330,11 @@ def validate_snapshot(raw, *, require_record_id: bool = False, require_deployed:
         raise VersionMetadataError("inconsistent_channel", "channel=public requires oci metadata")
     elif channel == "mixed" and (personal is None or oci is None):
         raise VersionMetadataError("inconsistent_channel", "channel=mixed requires both personal and oci metadata")
-    deployed, started_dt, succeeded_dt, ended_dt = _validate_deployed(raw.get("deployed"), required=require_deployed)
+    deployed, started_dt, succeeded_dt, ended_dt = _validate_deployed(
+        raw.get("deployed"),
+        required=require_deployed,
+        allow_starting=not require_record_id,
+    )
     rollback = _validate_rollback(raw.get("rollback"))
     out = {
         "schema_version": SCHEMA_VERSION,
@@ -504,6 +537,20 @@ def load_history_file(path: Path) -> list[dict]:
         entry["_active_until_dt"] = active_until
         enriched.append(entry)
     return enriched
+
+
+def _matches_launch_identity(launch_snap: dict, history_entry: dict) -> bool:
+    """Return True iff history_entry matches every immutable launch identity field of a starting launch snapshot."""
+    launch_deployed = launch_snap.get("deployed")
+    entry_deployed = history_entry.get("deployed")
+    if not launch_deployed or not entry_deployed:
+        return False
+    if launch_deployed.get("started_at") is None or entry_deployed.get("started_at") is None:
+        return False
+    for field in LAUNCH_IDENTITY_FIELDS:
+        if history_entry.get(field) != launch_snap.get(field):
+            return False
+    return entry_deployed["started_at"] == launch_deployed["started_at"]
 
 
 def _public_entry(entry: dict) -> dict:
@@ -709,9 +756,42 @@ class VersionRegistry:
             print(f"version history not used: {error.code}", file=sys.stderr)
             return "invalid", [], error.code
 
+    def _summarize_history_for_current(self) -> tuple[str, int, str | None, dict | None]:
+        """Stream-validate history for current_payload and project a unique terminal match for starting launches."""
+        if self._history_path is None:
+            return "unavailable", 0, "not_configured", None
+        is_starting = bool(
+            self.snapshot is not None
+            and self.snapshot.get("deployed") is not None
+            and self.snapshot["deployed"].get("outcome") == "starting"
+        )
+        seen_ids = set()
+        count = 0
+        match_count = 0
+        matched_deployed = None
+        try:
+            for _line_no, text in _iter_history_lines(self._history_path):
+                obj = _parse_json_strict(text, "history_file_json")
+                snap, _, _, _ = validate_snapshot(obj, require_record_id=True, require_deployed=True)
+                if snap["record_id"] in seen_ids:
+                    raise VersionMetadataError("duplicate_record_id", "history contains duplicate record_id")
+                seen_ids.add(snap["record_id"])
+                count += 1
+                if is_starting and snap["deployed"]["outcome"] in OUTCOMES and _matches_launch_identity(self.snapshot, snap):
+                    match_count += 1
+                    matched_deployed = snap["deployed"] if match_count == 1 else None
+            projected = dict(matched_deployed) if (match_count == 1 and matched_deployed is not None) else None
+            return "ok", count, None, projected
+        except VersionMetadataError as error:
+            if error.code == "history_file_not_found":
+                return "unavailable", 0, "history_file_not_found", None
+            print(f"version history not used: {error.code}", file=sys.stderr)
+            return "invalid", 0, error.code, None
+
     def current_payload(self) -> dict:
-        history_status, entries, history_reason = self._read_history()
+        history_status, history_count, history_reason, projected_deployed = self._summarize_history_for_current()
         snap = self.snapshot
+        effective_deployed = projected_deployed if projected_deployed is not None else (snap["deployed"] if snap else None)
         return {
             "schema_version": SCHEMA_VERSION,
             "status": self.status,
@@ -722,12 +802,12 @@ class VersionRegistry:
             "channel": snap["channel"] if snap else None,
             "personal": snap["personal"] if snap else None,
             "oci": snap["oci"] if snap else None,
-            "deployed": snap["deployed"] if snap else None,
+            "deployed": effective_deployed,
             "rollback": snap["rollback"] if snap else None,
             "process_started_at": format_timestamp(self.process_started_at),
             "history": {
                 "status": history_status,
-                "count": len(entries),
+                "count": history_count,
                 "reason": history_reason,
             },
             "disclosure": dict(DISCLOSURE),
@@ -836,7 +916,7 @@ def build_record(
             "created_at": oci_created_at,
             "source": oci_source,
         }
-    if deploy_started_at is not None or deploy_succeeded_at is not None or deploy_ended_at is not None:
+    if deploy_outcome != "succeeded" or deploy_started_at is not None or deploy_succeeded_at is not None or deploy_ended_at is not None:
         raw["deployed"] = {
             "started_at": deploy_started_at,
             "succeeded_at": deploy_succeeded_at,
@@ -939,12 +1019,19 @@ def _open_lock_file(lock_path: Path, mode: int = 0o600) -> int:
         raise
 
 
-def append_history_record(path: Path, record: dict, *, lock_path: Path | None = None, mode: int = 0o600) -> bytes:
+def _append_history_record(
+    path: Path,
+    record: dict,
+    *,
+    lock_path: Path | None = None,
+    mode: int = 0o600,
+    idempotent: bool = False,
+) -> tuple[bytes, bool]:
     """Validate and append one immutable record to append-only NDJSON history under an exclusive deploy lock.
 
-    Serialization guarantee: acquires an exclusive POSIX flock on the sibling lockfile (or explicit lock_path)
-    before validating existing records and appending. This guarantees single-host serialization among writers
-    sharing that trusted deploy lock; it does not claim lockless multi-host atomicity across network filesystems.
+    When idempotent=True, an intentional retry with the exact same record_id and identical normalized full content
+    succeeds without modifying the file; any conflicting payload with the same record_id fails closed.
+    Streams existing lines with O(1) memory per line.
     """
     snap, _, _, _ = validate_snapshot(record, require_record_id=True, require_deployed=True)
     line = (_canonical_json(record) + "\n").encode("utf-8")
@@ -959,7 +1046,7 @@ def append_history_record(path: Path, record: dict, *, lock_path: Path | None = 
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         if path.exists():
-            # Verify existing file is regular, ends with newline, has valid records, and has no duplicate record_id.
+            # Verify existing file is regular, ends with newline, has valid records, and check record_id uniqueness/idempotency.
             handle, st = _open_regular_readonly(path, "history_file")
             try:
                 if st.st_size > 0:
@@ -968,11 +1055,23 @@ def append_history_record(path: Path, record: dict, *, lock_path: Path | None = 
                         raise VersionMetadataError("history_missing_newline", "existing history file must end with newline")
             finally:
                 handle.close()
+            matched_line = None
             for _line_no, text in _iter_history_lines(path):
                 obj = _parse_json_strict(text, "history_file_json")
                 existing_snap, _, _, _ = validate_snapshot(obj, require_record_id=True, require_deployed=True)
                 if existing_snap["record_id"] == snap["record_id"]:
-                    raise VersionMetadataError("duplicate_record_id", f"record_id {snap['record_id']} already exists")
+                    if not idempotent:
+                        raise VersionMetadataError("duplicate_record_id", f"record_id {snap['record_id']} already exists")
+                    if existing_snap != snap:
+                        raise VersionMetadataError(
+                            "conflicting_duplicate_record_id",
+                            f"record_id {snap['record_id']} already exists with different content",
+                        )
+                    if matched_line is not None:
+                        raise VersionMetadataError("duplicate_record_id", f"history contains duplicate record_id {snap['record_id']}")
+                    matched_line = (text + "\n").encode("utf-8")
+            if matched_line is not None:
+                return matched_line, True
 
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
         try:
@@ -998,12 +1097,30 @@ def append_history_record(path: Path, record: dict, *, lock_path: Path | None = 
             os.fsync(fd)
         finally:
             os.close(fd)
-        return line
+        return line, False
     finally:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
         finally:
             os.close(lock_fd)
+
+
+def append_history_record(
+    path: Path,
+    record: dict,
+    *,
+    lock_path: Path | None = None,
+    mode: int = 0o600,
+    idempotent: bool = False,
+) -> bytes:
+    """Validate and append one immutable record to append-only NDJSON history under an exclusive deploy lock.
+
+    Serialization guarantee: acquires an exclusive POSIX flock on the sibling lockfile (or explicit lock_path)
+    before validating existing records and appending. This guarantees single-host serialization among writers
+    sharing that trusted deploy lock; it does not claim lockless multi-host atomicity across network filesystems.
+    """
+    line, _already_present = _append_history_record(path, record, lock_path=lock_path, mode=mode, idempotent=idempotent)
+    return line
 
 
 def verify_handoff(
@@ -1017,9 +1134,47 @@ def verify_handoff(
     checks = []
     current = load_current_file(version_file)
     checks.append("current_metadata_valid")
+    is_starting = bool(current.get("deployed") and current["deployed"].get("outcome") == "starting")
 
     history_entries = []
-    if history_file is not None:
+    expected_deployed = current["deployed"]
+    if is_starting:
+        if history_file is None:
+            raise VersionMetadataError("starting_handoff_requires_history", "starting launch metadata requires terminal history verification")
+        if prior_history_bytes is not None:
+            handle, _st = _open_regular_readonly(history_file, "history_file")
+            try:
+                prefix = handle.read(len(prior_history_bytes))
+            finally:
+                handle.close()
+            if prefix != prior_history_bytes:
+                raise VersionMetadataError("history_prefix_mutated", "append-only history prefix was modified")
+            checks.append("history_append_only_prefix_preserved")
+        history_entries = load_history_file(history_file)
+        checks.append("history_file_valid")
+        succeeded = [e for e in history_entries if e["deployed"]["outcome"] == "succeeded"]
+        if not succeeded:
+            raise VersionMetadataError("history_missing_succeeded", "history has no succeeded deployment record")
+        latest = sorted(succeeded, key=lambda e: (e["_succeeded_dt"], e["sequence"]))[-1]
+        for field in ("build_id", "channel", "personal", "oci", "rollback"):
+            if latest[field] != current[field]:
+                raise VersionMetadataError(f"handoff_mismatch_{field}", f"latest history {field} does not match current metadata")
+        if latest["deployed"]["started_at"] != current["deployed"]["started_at"]:
+            raise VersionMetadataError("handoff_mismatch_deployed", "latest history deployed.started_at does not match current starting metadata")
+        matching = [e for e in history_entries if _matches_launch_identity(current, e)]
+        if len(matching) != 1:
+            raise VersionMetadataError("handoff_ambiguous_history", "starting launch identity must match exactly one terminal history record")
+        if (
+            latest["_started_dt"] is None
+            or latest["_succeeded_dt"] is None
+            or latest["_succeeded_dt"] < latest["_started_dt"]
+            or latest["_ended_dt"] != latest["_succeeded_dt"]
+        ):
+            raise VersionMetadataError("invalid_deploy_interval", "terminal history timing ordering is invalid")
+        expected_deployed = latest["deployed"]
+        checks.append("history_matches_current")
+        checks.append("starting_launch_terminal_history_verified")
+    elif history_file is not None:
         if prior_history_bytes is not None:
             handle, _st = _open_regular_readonly(history_file, "history_file")
             try:
@@ -1047,10 +1202,27 @@ def verify_handoff(
             raise VersionMetadataError("receipt_not_ok", "running server did not report status=ok declared=true")
         if receipt_payload.get("disclosure") != DISCLOSURE:
             raise VersionMetadataError("receipt_disclosure_mismatch", "unexpected disclosure boundary")
-        for field in ("build_id", "channel", "personal", "oci", "deployed", "rollback"):
-            if receipt_payload.get(field) != current[field]:
-                raise VersionMetadataError(f"receipt_mismatch_{field}", f"running server {field} does not match declared launch metadata")
-        checks.append("receipt_matches_declared_launch")
+        if is_starting:
+            receipt_history = receipt_payload.get("history")
+            if not isinstance(receipt_history, dict) or receipt_history.get("status") != "ok":
+                raise VersionMetadataError("receipt_history_not_ok", "running server receipt did not report healthy history")
+            for field in ("build_id", "channel", "personal", "oci", "rollback"):
+                if receipt_payload.get(field) != current[field]:
+                    raise VersionMetadataError(f"receipt_mismatch_{field}", f"running server {field} does not match declared launch metadata")
+            receipt_deployed = receipt_payload.get("deployed")
+            if not isinstance(receipt_deployed, dict):
+                raise VersionMetadataError("receipt_mismatch_deployed", "running server deployed block is missing")
+            if receipt_deployed.get("outcome") != "succeeded":
+                raise VersionMetadataError("receipt_not_terminal_success", "running server receipt must report terminal succeeded outcome for starting launch")
+            if receipt_deployed != expected_deployed:
+                raise VersionMetadataError("receipt_mismatch_deployed", "running server deployed timing does not match terminal history")
+            checks.append("receipt_matches_declared_launch")
+            checks.append("receipt_matches_terminal_success")
+        else:
+            for field in ("build_id", "channel", "personal", "oci", "deployed", "rollback"):
+                if receipt_payload.get(field) != current[field]:
+                    raise VersionMetadataError(f"receipt_mismatch_{field}", f"running server {field} does not match declared launch metadata")
+            checks.append("receipt_matches_declared_launch")
 
     return {
         "ok": True,
@@ -1096,7 +1268,7 @@ def main(argv=None) -> int:
         p.add_argument("--deploy-started-at", required=with_record_id)
         p.add_argument("--deploy-succeeded-at")
         p.add_argument("--deploy-ended-at", help="terminal time for a failed deployment attempt (aware ISO-8601)")
-        p.add_argument("--deploy-outcome", choices=sorted(OUTCOMES), default="succeeded")
+        p.add_argument("--deploy-outcome", choices=sorted(OUTCOMES if with_record_id else LAUNCH_OUTCOMES), default="succeeded")
         p.add_argument("--rollback", action="store_true")
         p.add_argument("--rollback-from-build-id")
         p.add_argument("--rollback-to-build-id")
@@ -1109,6 +1281,7 @@ def main(argv=None) -> int:
     app = sub.add_parser("append-history", help="Append one validated record to append-only history JSONL under exclusive deploy lock")
     app.add_argument("--history", type=Path, required=True)
     app.add_argument("--lock-file", type=Path, help="explicit exclusive lockfile path (default: sibling .<history>.lock)")
+    app.add_argument("--idempotent", action="store_true", help="succeed without appending if record_id already exists with identical normalized full content")
     add_record_args(app, with_record_id=True)
 
     ver = sub.add_parser("verify-handoff", help="Validate launch metadata, history consistency, and optional /api/version receipt JSON")
@@ -1166,8 +1339,16 @@ def main(argv=None) -> int:
                 rollback_to_build_id=args.rollback_to_build_id,
                 rollback_reason_code=args.rollback_reason_code,
             )
-            append_history_record(args.history, record, lock_path=args.lock_file)
-            print(json.dumps({"ok": True, "record_id": record["record_id"], "build_id": record["build_id"]}, ensure_ascii=False))
+            _line, already_present = _append_history_record(
+                args.history,
+                record,
+                lock_path=args.lock_file,
+                idempotent=args.idempotent,
+            )
+            out = {"ok": True, "record_id": record["record_id"], "build_id": record["build_id"]}
+            if args.idempotent:
+                out["already_present"] = already_present
+            print(json.dumps(out, ensure_ascii=False))
             return 0
         receipt = None
         if args.receipt_file is not None:

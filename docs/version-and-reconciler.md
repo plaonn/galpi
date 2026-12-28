@@ -13,7 +13,7 @@ All examples in this document are synthetic. No private hostnames, secrets, cred
 
 ### Core invariants
 
-1. **Fixed at launch:** The server reads and validates launch metadata once inside `VersionRegistry.from_launch(...)` during process startup and freezes it in memory for the lifetime of the process. Editing `--version-file` on disk after startup does not alter what the running process claims to be.
+1. **Fixed at launch:** The server reads and validates launch metadata once inside `VersionRegistry.from_launch(...)` during process startup and freezes it in memory for the lifetime of the process. Editing `--version-file` on disk after startup does not alter what the running process claims to be. Launch metadata may declare `deployed.outcome: "starting"` (with exact `started_at` and `succeeded_at: null`, `ended_at: null`) before post-launch health succeeds; once a unique validated terminal history record matching the full immutable launch identity (`schema_version`, `build_id`, `channel`, `personal`, `oci`, `rollback`, `deployed.started_at`) is appended to `history.jsonl`, `/api/version` projects that terminal outcome/time without mutating the frozen identity or requiring a second restart, failing closed on any mismatch, ambiguity, or invalid history. Legacy `succeeded`/`failed` launch files remain unchanged.
 2. **No runtime `git` / `main` lookup:** `runtime/version_info.py` never runs `git`, never reads `.git/`, and never queries remote branches or APIs.
 3. **Independent public OCI metadata:** Public OCI fields (`version`, `revision`, `digest`, `created_at`, `source`) are completely independent of personal build fields (`short_sha`, `full_sha`, `previous_sha`, `included_prs`). If no public OCI release was declared, `oci` is `null` — the runtime never invents a release tag.
 4. **Fail-safe old/undeclared launch:** If neither `--version-file` / `GALPI_VERSION_FILE` nor `GALPI_BUILD_*` / `GALPI_OCI_*` variables are supplied, the server starts normally and reports `status: "unknown"`, `declared: false`, and its honest `process_started_at` timestamp. If a declared file or env value is malformed or oversized, the server still starts safely and reports `status: "invalid"` with a redacted machine-readable reason code (never leaking paths or raw contents).
@@ -22,7 +22,7 @@ All examples in this document are synthetic. No private hostnames, secrets, cred
 7. **Safe file handling, owner-only defaults & serialized deploy appends:**
    - Metadata reads open files with `O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC` and verify `S_ISREG` before reading, preventing FIFO blocking hangs and final-component symlink escapes.
    - `write_current_file` and `append_history_record` default to owner-only permissions (`0600`), matching Galpi's service-owner boundary.
-   - `append_history_record` serializes validate-then-append under an exclusive POSIX `fcntl.flock` lock (`<dir>/.<history>.lock` or explicit `--lock-file`) owned by the trusted single-host deploy process; it does not falsely claim lockless multi-host atomicity across network filesystems.
+   - `append_history_record` serializes validate-then-append under an exclusive POSIX `fcntl.flock` lock (`<dir>/.<history>.lock` or explicit `--lock-file`) owned by the trusted single-host deploy process; it does not falsely claim lockless multi-host atomicity across network filesystems. Optional `--idempotent` (`idempotent=True`) allows intentional crash-safe retries only when the same `record_id` already exists with identical normalized full content, rejecting conflicting duplicates without overwrite and streaming with bounded per-line memory.
 8. **Owner-only read-only disclosure:** `/api/version` and `/api/version/history` require an authenticated owner browser session (`__Host-handoff`), return `Cache-Control: no-store`, accept `GET` only, never echo local file paths, and are excluded from `/login`, static assets, `/mcp`, and `/new/...`.
 
 ### Schema v1: Launch metadata (`version.json`)
@@ -70,7 +70,7 @@ When a public OCI release image is built/declared, `oci` is populated independen
 
 ### Schema v1: Append-only deployment history (`history.jsonl`)
 
-Streamed line-by-line (per-line bound `4 KiB`, no fixed total-record or total-file cap, mode `0600` by default). Each line is one compact JSON object matching Schema v1 plus a unique `record_id` and required `deployed` timing block.
+Streamed line-by-line (per-line bound `4 KiB`, no fixed total-record or total-file cap, mode `0600` by default). Each line is one compact JSON object matching Schema v1 plus a unique `record_id` and required terminal `deployed` timing block (`outcome: "succeeded"` or `"failed"`; launch-only `"starting"` is never allowed in history).
 
 - **Succeeded deployments (`outcome: "succeeded"`):**
   - Sorted chronologically by `(deployed.succeeded_at, append_order)`, succeeded entry `i` owns the exact half-open verified serving interval `[succeeded_at[i], succeeded_at[i+1])`, and the latest succeeded entry owns `[succeeded_at[last], null)`.
