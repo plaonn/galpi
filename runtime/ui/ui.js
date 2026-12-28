@@ -4512,11 +4512,12 @@ function earlyComposerForm(c, key) {
   return form;
 }
 
-/** Unseen, in what was read before: the room of what the line under a message holds once the server has answered (bubbles), so that nothing moves then. */
-function rowRoom(m, previous, c, open, end) {
+/** In what was read before: what the line under a message holds once the server has answered (bubbles), so that nothing moves then. Only what is
+ * always to be seen there is seen; the rest keeps its room. None of it can be pressed. */
+function rowRoom(m, adjacent, c, open, end) {
   const mine = m.from === "user", room = (css, text) => h("span", { class: `room ${css}`, "aria-hidden": "true" }, text);
   return [mine && (m.waiting ? !m.late && room("", m.read ? "읽음" : "아직 안 읽음") : m.how === "noted" && room("", m.asks_about ? "답을 기다리지 않기로 함" : "확인함")),
-    !mine && m.previews?.length === 1 && m.previews[0].id === previous?.id && room("link short-ref", "↩ 원문"),
+    adjacent && room("link short-ref", "↩ 원문"),
     open && !m.auto && (mine || m.from === c.who) && room("link act", "답장"),
     open && room(`link act ${m.id === end ? "stays" : ""}`, "갈래로 이어가기"),
     open && mine && m.how !== "taken" && !m.asks_about && !m.contact && room("link act", "작업으로 맡기기")];
@@ -4533,16 +4534,19 @@ function earlyScreen(r, data) {
     const label = day(new Date(m.at));
     if (label !== last) items.push(h("li", { class: "day" }, label));
     last = label;
+    const adjacent = m.from !== "user" && m.previews?.length === 1 && m.previews[0].id === data.messages[i - 1]?.id;
     if (m.from === "system") {
       items.push(h("li", { class: "moved off", "data-early": m.id, "data-message": m.id }, h("p", {}, h("span", { class: "name" }, m.began?.text || m.text)), h("time", {}, clock(new Date(m.at)))));
       continue;
     }
-    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
-      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), rowRoom(m, data.messages[i - 1], c, open, end))));
+    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(c.id, p)),
+      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), rowRoom(m, adjacent, c, open, end)), branches(m, data.tasks || {}, c.id)));
   }
   for (const li of items) { // a link or a button to copy, which the words themselves can hold
     for (const b of li.querySelectorAll("button")) b.remove();
-    for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+    for (const a of li.querySelectorAll("a")) { // a quoted message and a way into a branch keep their look and room, and lead nowhere yet
+      a.replaceWith(...(a.matches(".quote, .branch") ? [h("div", { class: a.className }, ...a.childNodes)] : a.childNodes));
+    }
   }
   const startStub = word && (() => {
     const from = chat(word.chat), now = c.parent !== word.chat && chat(c.parent), text = word.text.length > 300 ? `${word.text.slice(0, 300)}…` : word.text;
