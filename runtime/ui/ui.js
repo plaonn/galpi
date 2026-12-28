@@ -2895,7 +2895,7 @@ async function looksDialog() {
   try { [{ looks: rows, proposals }, current] = await Promise.all([api("looks"), api("state")]); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
   const byName = new Map(rows.map((row) => [row.who, row]));
   const names = [...current.assistant_order.names, ...rows.map((r) => r.who).filter((n) => !current.assistant_order.names.includes(n))];
-  rows = names.map((who) => byName.get(who) || { who, registration: null, look: null, old: false });
+  rows = names.map((who) => byName.get(who) || { who, registration: null, look: null, old: false, managementOnly: true, connected: current.assistants.includes(who) });
   if (dialog.open) dialog.close();
   dialog.className = "";
   const change = async (e, row, action) => {
@@ -2908,9 +2908,9 @@ async function looksDialog() {
     }
     catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); await refresh(true); await looksDialog(); }
   };
-  const line = (row, i) => h("div", { class: "assistant-manage" }, h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
+  const line = (row, i) => h("div", { class: "assistant-manage" }, h(row.managementOnly ? "div" : "button", row.managementOnly ? { class: "assistant-identity", "data-who": row.who } : { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
     faceOf(row.who, row.look),
-    h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양"), h("span", { class: "assistant-edit" }, "그림·색 설정 ›"))),
+    h("span", {}, h("b", {}, row.who), h("small", {}, row.managementOnly ? (row.connected ? "모양 정보를 다시 확인해 주세요" : "연결 끊김 · 대화 기록이 있어요") : row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양"), !row.managementOnly && h("span", { class: "assistant-edit" }, "그림·색 설정 ›"))),
     h("div", { class: "assistant-controls" }, ...[[current.hidden.includes(row.who) ? "다시 보이기" : "숨기기", current.hidden.includes(row.who) ? "show" : "hide"], ["위로", "up"], ["아래로", "down"]].map(([label, action]) => h("button", { type: "button", "data-manage-who": row.who, "data-action": action, "aria-label": `${row.who} ${label}`, disabled: !current.assistant_order.names.includes(row.who) || (action === "up" && i === 0) || (action === "down" && i === current.assistant_order.names.length - 1), onclick: (e) => change(e, row, action) }, label))));
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 관리"),

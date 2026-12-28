@@ -450,6 +450,29 @@ class Settings(unittest.TestCase):
         self.assertEqual(page.locator("dialog .looked b").all_inner_texts(), ["beta"])
         self.assertEqual(self.broken, [])
 
+    def test_disconnected_history_without_look_is_management_only(self):
+        names = self.tokens.load()
+        names.pop("alpha")
+        write_private(self.tokens.path, "".join(f"{n}:{d}\n" for n, d in names.items()))
+        context, page = self.open("wide")
+        self.settings(page, "wide")
+        row = page.locator('dialog .assistant-manage', has=page.locator('[data-who="alpha"]'))
+        self.assertIn("연결 끊김 · 대화 기록이 있어요", row.inner_text())
+        self.assertNotIn("저장해 둔 모양", row.inner_text())
+        self.assertEqual(row.locator('button[data-who="alpha"], .assistant-edit').count(), 0)
+        self.assertEqual(page.locator("dialog .looked b").all_inner_texts(), ["beta"])
+        row.locator('[aria-label="alpha 위로"]').click()
+        page.wait_for_function("() => document.querySelector('dialog .assistant-manage [data-who]')?.dataset.who === 'alpha'")
+        page.locator('dialog [aria-label="alpha 숨기기"]').click()
+        page.locator('dialog [aria-label="alpha 다시 보이기"]').wait_for()
+        page.reload()
+        self.settings(page, "wide")
+        self.assertEqual(page.locator('dialog .assistant-manage [data-who]').first.get_attribute('data-who'), 'alpha')
+        page.locator('dialog [aria-label="alpha 다시 보이기"]').click()
+        page.locator('dialog [aria-label="alpha 숨기기"]').wait_for()
+        self.assertEqual(page.locator('dialog button[data-who="alpha"]').count(), 0)
+        self.assertEqual(self.broken, [])
+
     def test_a_token_and_a_sign_in_together_say_why_the_look_is_the_default(self):
         grants = Grants(self.data / "oauth.sqlite3")
         for app in ("made-up app a", "made-up app b"):

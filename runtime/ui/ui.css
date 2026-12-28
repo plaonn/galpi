@@ -58,7 +58,8 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .looks-open { display: block; flex: none; min-height: 44px; border: 0; background: none; text-align: left; } .sidebar .records + .looks-open { padding-top: 0; }
 .menu > button.looked { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; } .looked b { overflow-wrap: anywhere; } .looked > span:last-child { display: grid; }
 .assistant-manage { display: grid; gap: 4px; border: 1px solid var(--line2); border-radius: 12px; padding: 8px; }
-.assistant-manage .looked { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; min-height: 56px; border: 0; background: transparent; text-align: left; }
+.assistant-manage :is(.looked, .assistant-identity) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; min-height: 56px; border: 0; background: transparent; text-align: left; }
+.assistant-identity > span:last-child { display: grid; overflow-wrap: anywhere; }
 .assistant-edit { color: var(--dim); font-size: 13px; }
 .assistant-controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .assistant-controls button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); color: var(--text); }
