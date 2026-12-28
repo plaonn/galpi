@@ -659,6 +659,220 @@ class EarlyLayoutAndScroll(test_ui.Page):
         self.assertNotIn("초안가", stored)
         self.assertNotIn("첫째 줄 초안", stored)
 
+    def test_revisit_bottom_pinned_with_unread_shows_new_line_while_mid_read_keeps_anchor(self):
+        br_a = self.seed_walk_branch("새글가", count=20)
+        br_b = self.seed_walk_branch("새글나", count=4)
+        self.c.seen(br_a, 1 << 40)
+        self.c.seen(br_b, 1 << 40)
+        mid_a = self.c.show(br_a)["messages"][12]["id"]
+
+        page = self.open_page(1280)
+        held, holding = [], [False]
+        page.route("**/api/chats/*", lambda r: held.append(r) if holding[0] and r.request.method == "GET" else r.continue_())
+
+        # 1. Visit br_a bottom-pinned, switch to br_b, receive 8 unread replies in br_a, return
+        page.goto(self.url + f"#chat/{br_a}")
+        self.live(page)
+        self.assertLessEqual(self.layout_snapshot(page)["distFromBottom"], 2)
+
+        page.evaluate(f"() => {{ location.hash = '#chat/{br_b}'; }}")
+        page.locator(".head h1", has_text="새글나").wait_for()
+        self.live(page)
+
+        for i in range(8):
+            self.c.say(br_a, f"부재중 물음 {i}", cards=[])
+            m = self.c.read(br_a)["waiting"][-1]["id"]
+            self.c.reply("elm", br_a, [m], f"부재중 답장 {i}: " + "길게 쌓인 읽지 않은 답장 내용입니다. " * 4, "answered")
+
+        held.clear()
+        holding[0] = True
+        page.go_back()
+        page.locator("#main .scroll.early").wait_for()
+        holding[0] = False
+        for r in held:
+            r.continue_()
+        self.live(page)
+
+        marker = page.evaluate(
+            """() => {
+              const sc = document.querySelector('#main .scroll');
+              const nl = sc.querySelector('.new-line');
+              if (!nl) return null;
+              const sr = sc.getBoundingClientRect(), nr = nl.getBoundingClientRect();
+              return { relTop: nr.top - sr.top, relBottom: nr.bottom - sr.top, viewH: sr.height, distFromBottom: sc.scrollHeight - sc.clientHeight - sc.scrollTop };
+            }"""
+        )
+        self.assertIsNotNone(marker)
+        self.assertGreaterEqual(marker["relTop"], 0)
+        self.assertLessEqual(marker["relBottom"], marker["viewH"])
+        self.assertGreater(marker["distFromBottom"], 100)  # stopped at unread divider, not jumped past 8 replies
+
+        # 2. Mid-read anchor MUST stay preserved even when 8 unread replies arrive while away
+        self.c.seen(br_a, 1 << 40)
+        page.evaluate(f"() => {{ const sc = document.querySelector('#main .scroll'), el = sc.querySelector('[data-message=\"{mid_a}\"]'); sc.scrollTop += (el.getBoundingClientRect().top - sc.getBoundingClientRect().top) - 90; }}")
+        self.assertAlmostEqual(self.layout_snapshot(page, mid_a)["msgRelTop"], 90, delta=2)
+
+        page.evaluate(f"() => {{ location.hash = '#chat/{br_b}'; }}")
+        page.locator(".head h1", has_text="새글나").wait_for()
+        self.live(page)
+        for i in range(8):
+            self.c.say(br_a, f"중간읽기 부재중 물음 {i}", cards=[])
+            m = self.c.read(br_a)["waiting"][-1]["id"]
+            self.c.reply("elm", br_a, [m], f"중간읽기 부재중 답장 {i}: " + "답장이 쌓여도 읽던 자리가 유지돼야 합니다. " * 3, "answered")
+
+        held.clear()
+        holding[0] = True
+        page.go_back()
+        page.locator("#main .scroll.early").wait_for()
+        self.assertAlmostEqual(self.layout_snapshot(page, mid_a)["msgRelTop"], 90, delta=3)
+        holding[0] = False
+        for r in held:
+            r.continue_()
+        self.live(page)
+        self.assertAlmostEqual(self.layout_snapshot(page, mid_a)["msgRelTop"], 90, delta=2)
+
+    def test_composer_growth_and_viewport_shrink_preserve_bottom_pin_without_overriding_user_scroll(self):
+        br = self.seed_walk_branch("높이유지", count=24)
+        self.c.seen(br, 1 << 40)
+        page = self.open_page(1280, height=844)
+        page.goto(self.url + f"#chat/{br}")
+        self.live(page)
+        self.assertLessEqual(self.layout_snapshot(page)["distFromBottom"], 2)
+
+        # 1. Grow composer by two lines (and add another line on top) while pinned at bottom -> new reply must stay pinned at 0px from bottom
+        before_foot_h = self.layout_snapshot(page)["foot"][3]
+        page.locator(".composer textarea").fill("첫째 줄\n둘째 줄\n셋째 줄")
+        page.locator(".composer textarea").type("\n넷째 줄")
+        after_foot_h = self.layout_snapshot(page)["foot"][3]
+        self.assertGreaterEqual(after_foot_h - before_foot_h, 24)
+        self.c.say(br, "작성창 확장 뒤 질문", cards=[])
+        m1 = self.c.read(br)["waiting"][-1]["id"]
+        self.c.reply("elm", br, [m1], "작성창 확장 뒤 답장: " + "충분히 긴 새 답장입니다. " * 6, "answered")
+        page.evaluate("() => refresh()")
+        page.locator(".messages .bubble", has_text="작성창 확장 뒤 답장").wait_for()
+        self.assertLessEqual(self.layout_snapshot(page)["distFromBottom"], 2)
+
+        # 2. Shrink viewport height while pinned at bottom -> new reply must still stay pinned at bottom
+        page.set_viewport_size({"width": 1280, "height": 720})
+        self.c.say(br, "뷰포트 축소 뒤 질문", cards=[])
+        m2 = self.c.read(br)["waiting"][-1]["id"]
+        self.c.reply("elm", br, [m2], "뷰포트 축소 뒤 답장: " + "또 다른 긴 답장입니다. " * 5, "answered")
+        page.evaluate("() => refresh()")
+        page.locator(".messages .bubble", has_text="뷰포트 축소 뒤 답장").wait_for()
+        self.assertLessEqual(self.layout_snapshot(page)["distFromBottom"], 2)
+
+        # 3. Intentional upward scroll of 30px (even 1px per tick like smooth trackpad scrolling) unpins -> growing composer & new reply must NOT snap to bottom
+        page.evaluate(
+            """() => new Promise((done) => {
+              const sc = document.querySelector('#main .scroll');
+              let left = 30;
+              const step = () => {
+                sc.scrollTop -= 1;
+                if (--left > 0) requestAnimationFrame(step);
+                else setTimeout(done, 40);
+              };
+              requestAnimationFrame(step);
+            })"""
+        )
+        anchor = page.evaluate(
+            """() => {
+              const sc = document.querySelector('#main .scroll'), top = sc.getBoundingClientRect().top;
+              const el = [...sc.querySelectorAll('[data-message]')].find((x) => x.getBoundingClientRect().bottom > top + 1);
+              return [el.dataset.message, el.getBoundingClientRect().top - top];
+            }"""
+        )
+        page.locator(".composer textarea").fill("첫째 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄\n여섯째 줄")
+        self.c.say(br, "의도적 스크롤 뒤 질문", cards=[])
+        m3 = self.c.read(br)["waiting"][-1]["id"]
+        self.c.reply("elm", br, [m3], "의도적 스크롤 뒤 답장: " + "이 답장은 하단으로 끌어가면 안 됩니다. " * 5, "answered")
+        page.evaluate("() => refresh()")
+        page.locator(".messages .bubble", has_text="의도적 스크롤 뒤 답장").wait_for(state="attached")
+        snap = self.layout_snapshot(page, anchor[0])
+        self.assertGreater(snap["distFromBottom"], 30)
+        self.assertAlmostEqual(snap["msgRelTop"], anchor[1], delta=2)
+
+    def test_cross_tab_panel_storage_respects_selection_and_pointer_guards(self):
+        br = self.seed_walk_branch("선택보호", count=8)
+        self.c.seen(br, 1 << 40)
+        page = self.open_page(1280)
+        page.goto(self.url + f"#chat/{br}")
+        self.live(page)
+        self.assertTrue(page.locator("#panel").is_visible())
+
+        # Select ~70 chars inside a message bubble
+        selected_len = page.evaluate(
+            """() => {
+              const b = document.querySelector('.messages .bubble');
+              const range = document.createRange();
+              range.selectNodeContents(b);
+              const sel = getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              return String(sel).length;
+            }"""
+        )
+        self.assertGreaterEqual(selected_len, 50)
+
+        # Simulate cross-tab panel fold via storage event: selection MUST stay intact and redraw must defer!
+        page.evaluate(
+            """() => {
+              localStorage.setItem('panel', 'folded');
+              dispatchEvent(new StorageEvent('storage', { key: 'panel', newValue: 'folded', storageArea: localStorage }));
+            }"""
+        )
+        page.wait_for_timeout(150)
+        self.assertEqual(page.evaluate("() => String(getSelection()).length"), selected_len)
+        self.assertTrue(page.locator("#panel").is_visible())
+
+        # Clearing selection allows deferred redraw to apply cleanly
+        page.evaluate("() => getSelection().removeAllRanges()")
+        page.locator("#panel").wait_for(state="hidden")
+
+        # Pointer-down guard: cross-tab open defers while pointer is pressed, applies after pointerup
+        page.evaluate(
+            """() => {
+              dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+              localStorage.setItem('panel', 'open');
+              dispatchEvent(new StorageEvent('storage', { key: 'panel', newValue: 'open', storageArea: localStorage }));
+            }"""
+        )
+        page.wait_for_timeout(120)
+        self.assertFalse(page.locator("#panel").is_visible())
+        page.evaluate("() => dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))")
+        page.locator("#panel").wait_for(state="visible")
+
+    def test_late_response_after_cache_clear_cannot_repopulate_answers(self):
+        br = self.seed_walk_branch("캐시세대", count=4)
+        page = self.open_page(1280)
+        page.goto(self.url + f"#chat/{br}")
+        self.live(page)
+        stale_body = page.evaluate(f"() => answers.get('chats/{br}').text")
+        page.evaluate(
+            """(args) => {
+              const [cid, body] = args;
+              const real = window.fetch.bind(window);
+              let held = false;
+              window.__resolveLate = null;
+              window.fetch = (u, opts) => {
+                if (!held && typeof u === 'string' && u.startsWith(`/api/chats/${cid}`)) {
+                  held = true;
+                  return new Promise((res) => {
+                    window.__resolveLate = () => res(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json', 'ETag': 'W/"late-after-clear"', 'X-Mark': 'z.99' } }));
+                  });
+                }
+                return real(u, opts);
+              };
+            }""",
+            [br, stale_body],
+        )
+        page.evaluate("() => { refresh(); }")
+        page.wait_for_function("() => typeof window.__resolveLate === 'function'")
+        page.evaluate("() => clearAnswers()")
+        self.assertFalse(page.evaluate(f"() => answers.has('chats/{br}')"))
+        page.evaluate("() => window.__resolveLate()")
+        page.wait_for_timeout(150)
+        self.assertFalse(page.evaluate(f"() => answers.has('chats/{br}')"))
+
 
 RESULT = "합성 결과 요약"
 

@@ -29,7 +29,7 @@ addEventListener("storage", (e) => {
   const next = readPanelFolded();
   if (next === folded) return;
   folded = next;
-  if (state) draw(true);
+  if (state) draw();
 });
 let tree = { folds: {}, kept: false }; // kept: are the branches put away shown too; tucked: are the hidden assistants unfolded; folds: from before they were kept in FOLDS, until they are moved there
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
@@ -130,8 +130,12 @@ function boxIcon(filled = false) {
 const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
+function clearAnswers() {
+  cacheGen += 1;
+  answers.clear();
+}
 function toLogin() {
-  answers.clear(); // what was read in that session goes with it
+  clearAnswers(); // what was read in that session goes with it
   chatScroll.clear();
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
@@ -160,9 +164,9 @@ function noteWrite(path) {
 const writtenAt = (id) => `${writes.get("") ?? 0}.${writes.get(id) ?? 0}`;
 const chatPath = (r) => `chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`;
 const READ_AT = Symbol("mark"); // on an answer: the version of the records it was read at (X-Mark)
-let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0; // writes under way, when the last one began, and how many the user's doing has had answered
+let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; // writes under way, when the last one began, and how many the user's doing has had answered
 async function api(path, body, signal) {
-  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, seq = write ? 0 : ++fetchSeq;
+  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, seq = write ? 0 : ++fetchSeq, gen = cacheGen;
   if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
   const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
@@ -182,7 +186,7 @@ async function api(path, body, signal) {
   }
   if (r.status === 304 && had) { // nothing but the time has changed
     const prev = answers.get(path);
-    const stale = (prev && prev.seq > seq) || (by && writtenAt(by) !== before);
+    const stale = gen !== cacheGen || (prev && prev.seq > seq) || (by && writtenAt(by) !== before);
     if (!stale) keepAnswer(path, { ...had, had: before, seq: Math.max(had.seq || 0, seq), mark: read || had.mark || "" });
     const same = JSON.parse(had.text), now = r.headers.get("X-Now");
     return marked(now ? { ...same, now } : same);
@@ -194,7 +198,7 @@ async function api(path, body, signal) {
   if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
   if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
   const tag = body === undefined && r.headers.get("ETag");
-  if (tag) {
+  if (tag && gen === cacheGen) {
     const prev = answers.get(path);
     const staleSeq = prev && prev.seq > seq;
     const staleMark = prev?.mark && read && startOf(prev.mark) === startOf(read) && countOf(read) < countOf(prev.mark);
@@ -332,7 +336,16 @@ const by = (name, ...more) => h("p", { class: "by" }, avatar(name), h("span", {}
 function textBox(key, placeholder, rows = 1, to = null) { // to: where the words can still go when the box is gone
   const box = h("textarea", { rows, placeholder, "aria-label": placeholder, "data-key": key, "data-to": to });
   box.value = drafts.get(key) || "";
-  const fit = () => { box.style.height = "auto"; if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`; };
+  const fit = () => {
+    const sc = box.closest(".foot") && main.querySelector(".scroll");
+    const keepBottom = Boolean(sc?._pinned && Math.abs(sc.scrollTop - sc._pinnedTop) <= 1);
+    box.style.height = "auto";
+    if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`;
+    if (keepBottom) {
+      sc.scrollTop = sc.scrollHeight;
+      sc._pinnedTop = sc.scrollTop;
+    }
+  };
   box.addEventListener("input", () => {
     drafts.set(key, box.value);
     fit();
@@ -701,7 +714,7 @@ async function showPicture(f) {
 }
 addEventListener("pageshow", (e) => { // brought back whole by "back": what was held is not taken for what may be seen now
   if (!e.persisted) return;
-  answers.clear();
+  clearAnswers();
   chatScroll.clear();
   for (const id of [...smalls.keys(), ...larges.keys()]) forget(id);
   drawn = "";
@@ -3471,8 +3484,51 @@ const chatScroll = new Map(); // in-memory chat scroll anchor: chatId -> { kind:
 const BOTTOM_SLOP = 4; // subpixel tolerance only; scrolled up even slightly is not bottom-pinned
 let earlyData = null; // { key, id, data, restoredTop, savedPlace, beside } while .scroll.early is mounted
 let pinBottomFor = null; // chatId that must pin to bottom after a direct send
+let chatScrollWatch = null;
 const isList = (r) => r.screen === "chats" || r.screen === "now";
 const hasDetail = (r) => (r.screen === "chat" && current?.chat?.id === r.id) || (r.screen === "task" && current?.id === r.id);
+
+function stopChatScrollWatch() {
+  chatScrollWatch?.disconnect();
+  chatScrollWatch = null;
+}
+
+/** Keeps an explicit bottom-pin stuck to the bottom across non-user height changes (composer growth / viewport shrink) without overriding user upward scroll. */
+function syncPinnedBottom(sc) {
+  if (!sc || !sc._pinned) return;
+  const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+  if (maxScroll - sc.scrollTop <= BOTTOM_SLOP) {
+    sc._pinnedTop = sc.scrollTop;
+    return;
+  }
+  if (Math.abs(sc.scrollTop - sc._pinnedTop) <= 1) {
+    sc.scrollTop = sc.scrollHeight;
+    sc._pinnedTop = sc.scrollTop;
+  } else {
+    sc._pinned = false;
+  }
+}
+
+function watchChatScroll(sc, pinned) {
+  stopChatScrollWatch();
+  if (!sc) return;
+  sc._pinned = Boolean(pinned);
+  sc._pinnedTop = sc.scrollTop;
+  if (!sc._pinBound) {
+    sc._pinBound = true;
+    sc.addEventListener("scroll", () => {
+      const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      if (maxScroll - sc.scrollTop <= BOTTOM_SLOP) {
+        sc._pinned = true;
+        sc._pinnedTop = sc.scrollTop;
+      } else if (sc._pinned && Math.abs(sc.scrollTop - sc._pinnedTop) > 1) {
+        sc._pinned = false;
+      }
+    }, { passive: true });
+  }
+  chatScrollWatch = new ResizeObserver(() => syncPinnedBottom(sc));
+  chatScrollWatch.observe(sc);
+}
 
 function fitBoxes(root = main) {
   for (const box of root.querySelectorAll("textarea[data-key]")) box.dispatchEvent(new Event("fit"));
@@ -3483,6 +3539,7 @@ function captureChatPlace(box) {
   if (!box) return null;
   const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
   if (maxScroll - box.scrollTop <= BOTTOM_SLOP) return { kind: "bottom" };
+  if (box._pinned && Math.abs(box.scrollTop - box._pinnedTop) <= 1) return { kind: "bottom" };
   if (box.scrollTop <= 1) return { kind: "top" };
   const boxRect = box.getBoundingClientRect();
   for (const el of box.querySelectorAll("[data-message], [data-early]")) {
@@ -3684,6 +3741,7 @@ function syncEarlyPanel(r) {
   if (sc && (wasBeside !== beside || earlyData.wide !== wide.matches)) {
     fitBoxes(main);
     restoreChatPlace(sc, place);
+    watchChatScroll(sc, place?.kind === "bottom");
     earlyData.restoredTop = sc.scrollTop;
     earlyData.savedPlace = place;
     earlyData.wide = wide.matches;
@@ -3839,7 +3897,10 @@ let pressed = false, pressedAt = 0; // a pointer is down: what is under it must 
 const composingIn = (box) => Boolean(box) && composing?.box === box && box.isConnected && document.activeElement === box && Date.now() - composing.at < STUCK;
 const calm = (box) => new Promise((go) => { const look = () => (composingIn(box) ? setTimeout(look, 100) : go()); look(); });
 /** What waited is drawn at once, after the last input of the syllable. */
-const resume = () => setTimeout(() => { if (later && !pressed && state && onScreen === route().key) draw(); }, 50);
+const resume = () => setTimeout(() => { if (later && !pressed && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
+document.addEventListener("selectionchange", () => {
+  if (later && !pressed && !composingIn(composing?.box) && !String(getSelection()) && state && (onScreen === route().key || earlyShown(route()))) draw();
+});
 const ended = (e) => { if (composing?.box === e.target) { composing = null; resume(); } };
 addEventListener("compositionstart", (e) => { composing = { box: e.target, at: Date.now() }; }, true);
 for (const type of ["compositionupdate", "keydown"]) addEventListener(type, (e) => { if (composing?.box === e.target) composing.at = Date.now(); }, true);
@@ -3920,12 +3981,15 @@ function draw(force = false) {
   if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
     dropped = null;
     if (earlyShown(r) && earlyData?.key === r.key) {
+      const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart;
+      if (!force && ((pressed && Date.now() - pressedAt < PRESS) || (!inBox && String(getSelection())))) { later = true; return; }
       syncEarlyPanel(r);
       later = false;
       drawn = "";
       shown = onScreen = null;
       return;
     }
+    stopChatScrollWatch();
     const before = r.screen === "chat" ? remembered(r) : null;
     const meta = r.screen === "chat" ? chat(r.id) : null;
     const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
@@ -3949,6 +4013,7 @@ function draw(force = false) {
       } else if (sc) {
         if (!restoreChatPlace(sc, savedPlace)) sc.scrollTop = sc.scrollHeight;
       }
+      if (sc) watchChatScroll(sc, !r.message && savedPlace.kind === "bottom");
       earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches };
     } else {
       earlyData = null;
@@ -3962,12 +4027,12 @@ function draw(force = false) {
   const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
-  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent]);
   const beside = r.screen === "chat" && panelShown(current);
+  const look = phoneChats ? JSON.stringify([r.key, side, unsent]) : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, beside]);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
   const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart; // what is selected in a box stays with the box
-  if (same && !force && sought !== r.message && !inBox && String(getSelection())) return; // do not pull text away while it is selected
+  if (same && !force && sought !== r.message && !inBox && String(getSelection())) { later = true; return; } // do not pull text away while it is selected
 
   // Capture current scroll & focus BEFORE toggling #panel / body.beside so width changes cannot shift the anchor first.
   const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0;
@@ -4028,11 +4093,11 @@ function draw(force = false) {
   const kept = unsentBox();
   if (kept) (main.querySelector(".scroll") || main.lastChild).before(kept);
   const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message;
-  const explicitTarget = (!same || led) && r.message && ((/^[DCR]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
-  const newLine = !same && !placeToRestore && !r.message && main.querySelector(".new-line");
-  const target = explicitTarget || newLine;
   const forceBottom = r.screen === "chat" && pinBottomFor === r.id;
   if (forceBottom) pinBottomFor = null;
+  const explicitTarget = (!same || led) && r.message && ((/^[DCR]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
+  const newLine = !same && (!placeToRestore || placeToRestore.kind === "bottom") && !r.message && !forceBottom && main.querySelector(".new-line");
+  const target = explicitTarget || newLine;
   if (led && target?.matches(".target")) { // read out where it leads, and go on from there by keyboard
     sought = null;
     if (!stayed) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
@@ -4062,7 +4127,13 @@ function draw(force = false) {
     const sel = listFocus.get(r.key);
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
-  if (r.screen === "chat" && body) chatScroll.set(r.id, captureChatPlace(body));
+  if (r.screen === "chat" && body) {
+    const placed = captureChatPlace(body);
+    chatScroll.set(r.id, placed);
+    watchChatScroll(body, placed?.kind === "bottom");
+  } else {
+    stopChatScrollWatch();
+  }
   shown = onScreen = r.key;
   keepRowMenu();
 }
@@ -4104,7 +4175,7 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
-  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && onScreen === route().key) draw();
+  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
   listen();
 }, 500);
 $("looks-open").addEventListener("click", looksDialog);
