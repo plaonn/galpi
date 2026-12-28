@@ -1,0 +1,147 @@
+"""Synthetic browser checks of the steps of a branch: the header that counts them and the list it opens."""
+from datetime import datetime, timedelta, timezone
+
+from test_ui import Page
+
+# Contrast of the text of an element against the first painted background under it.
+CONTRAST = """(e) => {
+  const rgb = (c) => c.match(/[\\d.]+/g).map(Number);
+  const light = (c) => c.slice(0, 3).map((v) => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [.2126, .7152, .0722][i], 0);
+  let under = e, back;
+  while ((back = rgb(getComputedStyle(under).backgroundColor))[3] === 0) under = under.parentElement;
+  const [a, b] = [light(rgb(getComputedStyle(e).color)), light(back)].sort((x, y) => y - x);
+  return (a + .05) / (b + .05);
+}"""
+SHOWN = """(row) => { const list = row.closest('.by-step').getBoundingClientRect(), r = row.getBoundingClientRect(); return r.top >= list.top - 1 && r.bottom <= list.bottom + 1; }"""
+
+
+class Walk(Page):
+    PURPOSE = "합성 여행을 무리 없이 다녀오기 " * 8
+
+    def branch(self, many=30, doing=20):
+        self.c.state()
+        branch = self.grow("여행")["여행"]
+        out = self.c.steps("elm", branch)
+        add = [{"do": "add", "text": f"걸음 {n} " + "긴설명" * 20, **({"status": "done", "evidence": "합성"} if n < doing else {})} for n in range(1, many + 1)]
+        self.c.change_steps("elm", branch, out["version"], "계획", add)
+        self.status(branch, doing, "doing")
+        self.c.set_purpose(branch, self.PURPOSE.strip(), 0)
+        return branch
+
+    def step(self, branch, n):
+        return next(x for x in self.c.steps("elm", branch)["steps"] if x["text"].startswith(f"걸음 {n} "))["step"]
+
+    def status(self, branch, n, status):
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "status", "step": self.step(branch, n), "status": status, "evidence": "합성"}])
+
+    def open(self, branch, width, scheme="light"):
+        page = self.browser.new_context(viewport={"width": width, "height": 800}, has_touch=width < 500, is_mobile=width < 500, color_scheme=scheme).new_page()
+        page.set_default_timeout(8000)
+        page.goto(self.url + f"#chat/{branch}")
+        page.locator("#strip").wait_for()
+        if width < 1180:
+            page.locator("#strip").click()
+        page.locator(".progress-steps").wait_for()
+        return page
+
+    def poke(self, page):
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    def test_header_counts_and_one_line_each_with_purpose_below(self):
+        branch = self.branch()
+        for width in (320, 390, 1280):
+            for scheme in ("light", "dark"):
+                with self.subTest(width=width, scheme=scheme):
+                    page = self.open(branch, width, scheme)
+                    self.assertEqual(page.locator("#strip").inner_text().strip(), "19/30")
+                    self.assertEqual((page.locator(".strip").count(), page.locator("#steps").count()), (0, 0))
+                    self.assertNotIn("작업 0", page.locator("body").inner_text())
+                    heights = page.locator(".progress-steps summary").evaluate_all("(all) => all.map((e) => e.getBoundingClientRect().height)")
+                    self.assertLess(max(heights), 50)
+                    self.assertEqual(page.locator(".walk-more:visible").count(), 0)
+                    foot = page.locator(".walk-purpose")
+                    self.assertLess(foot.bounding_box()["height"], 45)
+                    self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.scrollWidth > e.clientWidth"))
+                    self.assertGreater(page.locator(".by-step").evaluate("(e) => e.scrollHeight - e.clientHeight"), 0)
+                    self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                    for part in (".progress-steps li.on .step-text", ".progress-steps li.on .badge", ".progress-steps li.ok .badge", ".walk-purpose"):
+                        self.assertGreaterEqual(page.locator(part).first.evaluate(CONTRAST), 4.5, part)
+                    page.context.close()
+
+    def test_opens_on_what_is_being_done_and_moves_only_when_that_changes(self):
+        branch = self.branch()
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                page = self.open(branch, width)
+                list_, now = page.locator(".by-step"), page.locator(f'[data-step="{self.step(branch, 20)}"]')
+                self.assertTrue(now.evaluate(SHOWN))
+                list_.evaluate("(e) => { e.scrollTop = 0; }")
+                out = self.c.steps("elm", branch)
+                self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "add", "text": f"더한 걸음 {width}"}])
+                self.poke(page)
+                page.get_by_text(f"더한 걸음 {width}").first.wait_for(state="attached")
+                self.assertEqual(list_.evaluate("(e) => e.scrollTop"), 0)
+                for n in range(20, 27):
+                    self.status(branch, n, "done")
+                self.status(branch, 27, "doing")
+                self.poke(page)
+                later = page.locator(f'li.on[data-step="{self.step(branch, 27)}"]')
+                later.wait_for()
+                self.assertTrue(later.evaluate(SHOWN))
+                self.status(branch, 27, "todo")
+                for n in range(26, 19, -1):
+                    self.status(branch, n, "todo")
+                self.status(branch, 20, "doing")
+                page.context.close()
+
+    def test_keyboard_opens_the_list_and_one_step_and_keeps_its_place(self):
+        branch = self.branch(many=4, doing=2)
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                page = self.browser.new_context(viewport={"width": width, "height": 800}).new_page()
+                page.set_default_timeout(8000)
+                page.goto(self.url + f"#chat/{branch}")
+                button = page.locator("#strip")
+                button.focus()
+                if width == 390:
+                    page.keyboard.press("Enter")
+                    self.assertEqual(button.get_attribute("aria-expanded"), "true")
+                    page.keyboard.press("Escape")
+                    self.assertEqual((page.locator("#drop").count(), page.evaluate("document.activeElement.id")), (0, "strip"))
+                    page.keyboard.press("Enter")
+                else:
+                    page.keyboard.press("Enter")  # it stands open already: folds it
+                    page.locator("#panel").wait_for(state="hidden")
+                    self.assertEqual(page.evaluate("document.activeElement.id"), "strip")
+                    page.keyboard.press("Enter")
+                summary = page.locator(".progress-steps li.on summary")
+                summary.focus()
+                page.keyboard.press("Enter")
+                page.locator(".walk-more:visible .step-full").wait_for()
+                out = self.c.steps("elm", branch)
+                self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "add", "text": f"뒤의 걸음 {width}"}])
+                self.poke(page)
+                page.get_by_text(f"뒤의 걸음 {width}").first.wait_for(state="attached")
+                self.assertEqual(page.locator(".walk-more:visible").count(), 1)
+                self.assertTrue(page.evaluate("Boolean(document.activeElement.closest('li.on'))"))
+                page.context.close()
+
+    def test_parallel_steps_are_dots_under_one_number_and_a_branch_without_steps_keeps_its_line(self):
+        branch = self.branch(many=1, doing=1)
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "add", "text": "함께 가", "sequence": 2}, {"do": "add", "text": "함께 나", "sequence": 2}])
+        page = self.open(branch, 1280)
+        self.assertEqual(page.locator(".walk-no").all_inner_texts(), ["1", "2", ""])
+        self.assertEqual((page.locator(".walk-dot").count(), page.locator(".walk-mark .foot-mark").count()), (2, 1))
+        self.c.say("H-1", "할 일")
+        word = self.c.read("H-1")["waiting"][-1]["id"]
+        self.c.reply("elm", "H-1", [word], "네", "taking", "합성 작업", "끝", datetime.now(timezone.utc) + timedelta(hours=3))
+        page.goto(self.url + "#chat/H-1")
+        page.locator("#panel .task", has_text="합성 작업").wait_for()
+        self.assertIn("이 대화의 작업 1", page.locator("#panel h2").inner_text())
+        self.assertEqual(page.locator(".walk-btn").count(), 0)
+        page.set_viewport_size({"width": 390, "height": 800})
+        page.locator(".strip", has_text="작업 1").click()
+        page.locator("#drop .task", has_text="합성 작업").wait_for()
