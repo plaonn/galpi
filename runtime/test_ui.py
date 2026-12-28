@@ -2942,6 +2942,7 @@ class Talking(Page):
         for width in (390, 1440):
             with self.subTest(width=width):
                 page = self.room(width)
+                page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
                 self.write(page, f"ㅇㅋ {width}")
                 page.wait_for_timeout(300)
                 self.assertEqual(page.locator(".rests").count(), 0)
@@ -3137,11 +3138,13 @@ class Talking(Page):
             self.c.done("elm", t, 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(1440)
+        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
         self.write(page, "이건 왜?")
         page.wait_for_timeout(300)
         self.assertEqual(page.locator(".rests").count(), 0)
         page.locator(f"#own-{b} summary").click()
         page.locator(f"#own-{b}").get_by_role("button", name="이 작업에 대해 말하기").click()
+        page.locator(".tag.ends").get_by_role("button", name="끝내기").click()
         self.write(page, "둘은 왜?")
         page.locator(f"#ask-R-{b}").get_by_text(OVER).wait_for()
         self.assertEqual(page.locator(".rests").count(), 1)
@@ -3160,6 +3163,7 @@ class Talking(Page):
             self.s.done("elm", self.take(f"일 {n}"), 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(390)
+        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
         self.write(page, "ㅇㅋ")
         page.locator("a.fate", has_text="검수할 결과 2개").click()
         page.locator(".g-mine .row").first.wait_for()
@@ -3971,8 +3975,8 @@ LOOKS = """(e) => {
            hue: s.getPropertyValue("--hue").trim() };
 }"""
 MARKED = {"alpha": "lark", "beta": "chatgpt", "gamma": "claude", "delta": "spruce"}
-# no product has a mark: the initial on the product's colour
-FILL = {"lark": "rgb(255, 255, 255)", "chatgpt": "rgb(31, 111, 214)", "claude": "rgb(217, 119, 87)", "spruce": "rgb(255, 255, 255)"}
+# Product identity remains metadata; the unset colour follows the theme.
+FILL = {kind: "rgb(255, 255, 255)" for kind in MARKED.values()}
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")

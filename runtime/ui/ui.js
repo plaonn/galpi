@@ -241,19 +241,51 @@ const chatHash = (id, message, from) => `#chat/${id}${message || from ? `/${mess
 const taskHash = (id) => `#task/${id}`;
 const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick }, label);
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
-// How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
-// else by its place among the assistants.
+// Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
 const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
-const lookOf = (name, plain) => (ownOf(name) ? `own ${plain}-${turnOf(name)}` : brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
+const baseLookOf = (name, plain) => (brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
+const lookOf = (name, plain) => `${ownOf(name) ? "own " : ""}${baseLookOf(name, plain)}${ownOf(name)?.color ? "" : " look-default"}`;
+const defaultLookOf = () => {
+  const theme = getComputedStyle(document.documentElement);
+  const hue = theme.getPropertyValue("--look-default-hue").trim();
+  const fill = theme.getPropertyValue("--surface").trim();
+  return { hue, fill, ink: hue };
+};
+/** Same contrast calculation (including ties-to-even rounding) as looks.py:shades(color), so the editor preview matches what the server saves. */
+function shadeOf(color) {
+  const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  const roundEven = (x) => {
+    const floor = Math.floor(x), diff = x - floor;
+    return diff > 0.5 ? floor + 1 : diff < 0.5 ? floor : floor % 2 === 0 ? floor : floor + 1;
+  };
+  const lum = (c) => {
+    const [r, g, b] = c.map((v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const y = lum(rgb), ink = (y + 0.05) / 0.05 >= 1.05 / (y + 0.05) ? "#000000" : "#ffffff";
+  let line = rgb, low = 0, high = 1;
+  const towards = y > 0.23 ? 0 : 255;
+  for (let i = 0; i < 24; i += 1) {
+    const now = lum(line);
+    if (now >= 0.15 && now <= 0.23) break;
+    const mix = (low + high) / 2;
+    line = rgb.map((v) => roundEven(v + (towards - v) * mix));
+    if ((lum(line) > 0.23) === (towards === 0)) low = mix;
+    else high = mix;
+  }
+  return { ink, line: "#" + line.map((v) => v.toString(16).padStart(2, "0")).join("") };
+}
 /** The circle of one the owner set: the picture, or the initial on the colour. A picture that does not come leaves the initial. */
-function ownFace(look, initial, css) {
+function ownFace(look, initial, css, fallbackRing = null) {
   const el = h("span", { class: `avatar ${css}`, "aria-hidden": "true" }, initial);
   if (look.color) {
     for (const [name, value] of [["--fill", look.color], ["--ink", look.ink], ["--ring", look.line]]) el.style.setProperty(name, value);
     el.classList.add("tinted");
+  } else if (fallbackRing) {
+    el.style.setProperty("--ring", fallbackRing);
   }
   if (look.picture) {
     el.classList.add("pic");
@@ -261,9 +293,13 @@ function ownFace(look, initial, css) {
   }
   return el;
 }
+function faceOf(name, look) {
+  const initial = name.slice(0, 1).toUpperCase();
+  if (look) return ownFace(look, initial, `own ${baseLookOf(name, "tone")}${look.color ? "" : " look-default"}`, !look.color ? "var(--look-default-hue)" : null);
+  return h("span", { class: `avatar ${baseLookOf(name, "tone")} look-default`, "aria-hidden": "true" }, initial);
+}
 function avatar(name) {
-  if (ownOf(name)) return ownFace(ownOf(name), name.slice(0, 1).toUpperCase(), lookOf(name, "tone"));
-  return h("span", { class: `avatar ${lookOf(name, "tone")}`, "aria-hidden": "true" }, name.slice(0, 1).toUpperCase());
+  return faceOf(name, ownOf(name));
 }
 /** From a task to where it is talked about: the words that asked for it, in the conversation it belongs to. Never a guess. */
 const talkHash = (t) => (t.chat ? chatHash(t.chat, t.origin?.chat === t.chat ? t.origin.message : null, t.id) : t.origin ? chatHash(t.origin.chat, t.origin.message, t.id) : null);
@@ -2489,9 +2525,9 @@ function startCard(c, word, small) {
     h("small", {}, `처음 갈라진 말 · ${from?.base ? "기본 대화에서 " : from ? `‘${nameOf(from)}’에서 ` : ""}${word.from === "user" ? "나" : word.from} · 원문 보기 ›`), h("span", {}, text),
     now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
 }
-/* New words take the place of the cards they are about: those are over without an answer. Before that the box says which, and the user can keep them.
-   Here as on the server: the task or question the words are plainly about, else all that waits when it is a single card or belongs to one task.
-   Where several things wait it is not plain, and nothing ends. The server ends only cards named here, and only those still waiting. */
+/* Ordinary words in this conversation end the shown unanswered cards without a choice or approval. The composer names them explicitly and allows keeping them.
+   A task- or question-directed reply still names only its own cards. Answering a card uses its own endpoint, not this composer.
+   The server ends only cards named here, and only those still waiting; older clients and newly arrived cards keep their existing protections. */
 const keptCards = new Set(), firstShown = new Map(); // cards the user keeps; card -> when this page first showed it
 const FRESH_CARD = 1500; // ms: one that came up under the hands is not what the words are about
 let settling; // draws once more when such a card is no longer new: what the box says ends is just what is sent
@@ -2505,9 +2541,7 @@ function aimedCards(data, about, selected) {
   if (about) return cards.filter((c) => c.task === about.id);
   if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
   if (selected?.task) return cards.filter((c) => c.task === selected.task);
-  const talked = data.own.map((id) => data.tasks[id]).filter((t) => cardOver(t) || t.state === "open" && t.unresolved?.some((x) => x.status === "expired")).map((t) => t.id)
-    .concat(data.talked || []); // as the server counts them, until it says so itself
-  return new Set([...cards.map((c) => c.task || c.id), ...talked]).size === 1 ? cards : [];
+  return cards;
 }
 const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
 function endsTag(aimed) {
@@ -2822,8 +2856,7 @@ async function redrawn(file) {
 
 /** What an assistant proposed: each one as it looks now and as it would look. Only the button here applies it, all at once. */
 function proposalView(proposal) {
-  const face = (who, look) => (look ? ownFace(look, who.slice(0, 1).toUpperCase(), `own tone-${turnOf(who)}`)
-    : h("span", { class: `avatar ${brandOf(who) ? `brand-${brandOf(who).kind}` : `tone-${turnOf(who)}`}`, "aria-hidden": "true" }, who.slice(0, 1).toUpperCase()));
+  const face = (who, look) => faceOf(who, look);
   const act = (label, what, done, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick: (e) => send(e.currentTarget,
     () => api(`${what}/${proposal.proposal}`, {}).catch((err) => { if (err.told) looksDialog(); throw err; }), // refused: show what is there now
     () => { dialog.close(); toast(done); }) }, label);
@@ -2863,7 +2896,7 @@ async function looksDialog() {
   if (dialog.open) dialog.close();
   dialog.className = "";
   const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
-    row.look ? ownFace(row.look, row.who.slice(0, 1).toUpperCase(), `own tone-${turnOf(row.who)}`) : avatar(row.who),
+    faceOf(row.who, row.look),
     h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
@@ -2876,22 +2909,27 @@ async function looksDialog() {
 }
 
 function lookDialog(row) {
-  const initial = row.who.slice(0, 1).toUpperCase(), had = row.look;
+  const initial = row.who.slice(0, 1).toUpperCase(), had = row.look, fallback = defaultLookOf(row.who);
   let color = had?.color || "", chosen, picks = 0, reading = null; // chosen: a canvas, or null to take the picture away, or undefined to leave it
   const preview = h("canvas", { class: "look-preview", width: SIDE, height: SIDE, role: "img", "aria-label": `${row.who} 미리 보기` });
+  const previewStem = h("span", { class: "look-stem", "aria-hidden": "true" });
+  const previewColor = h("span", { class: "look-color-value" });
   const wrong = h("p", { class: "warn", role: "alert" });
   const saved = had?.picture ? h("img", { onload: () => paint() }) : null;
   if (saved) saved.src = had.picture;
   const paint = () => {
     const pen = preview.getContext("2d"), image = chosen === undefined ? (saved?.complete && saved.naturalWidth ? saved : null) : chosen;
-    preview.style.borderColor = color; // the ring; with a picture it is all that shows of the colour
-    preview.style.borderWidth = color ? "2px" : "";
-    pen.fillStyle = image ? "#fff" : color || "#e3dfd5";
+    const shaded = color ? (color === had?.color && had?.ink && had?.line ? { ink: had.ink, line: had.line } : shadeOf(color)) : null;
+    const line = shaded ? shaded.line : fallback.hue;
+    preview.style.borderColor = line;
+    preview.style.borderWidth = "4px";
+    previewStem.style.backgroundColor = line;
+    previewColor.textContent = color ? `줄기 색 ${line.toUpperCase()}` : `기본 · 줄기 색 ${line.toUpperCase()}`;
+    pen.fillStyle = image ? "#fff" : (color || fallback.fill);
     pen.fillRect(0, 0, SIDE, SIDE);
     if (image) pen.drawImage(image, 0, 0, SIDE, SIDE);
     else {
-      const n = [1, 3, 5].map((i) => parseInt((color || "#e3dfd5").slice(i, i + 2), 16));
-      pen.fillStyle = n[0] * 0.299 + n[1] * 0.587 + n[2] * 0.114 > 140 ? "#000" : "#fff"; // only the preview; the server says which for the screens
+      pen.fillStyle = shaded ? shaded.ink : fallback.ink;
       pen.font = "700 48px system-ui, sans-serif";
       pen.textAlign = "center";
       pen.textBaseline = "middle";
@@ -2911,15 +2949,49 @@ function lookDialog(row) {
     wrong.textContent = "";
     if (file.files[0]) reading = read(++picks);
   } });
-  const custom = h("input", { type: "color", value: color || "#1f6fd6", "aria-label": "직접 고른 색", oninput: () => { color = own.value = custom.value; own.checked = true; paint(); } });
-  const swatch = (label, value, checked) => {
+  const customId = "look-custom-color";
+  const selectCustom = () => {
+    color = own.value = custom.value;
+    own.checked = true;
+    paint();
+  };
+  const openPicker = () => {
+    if (typeof custom.showPicker === "function") {
+      try { custom.showPicker(); return; } catch { /* fall back to native click below */ }
+    }
+    custom.click();
+  };
+  const custom = h("input", {
+    id: customId, type: "color", value: color || fallback.hue, "aria-label": "직접 고른 색",
+    onclick: selectCustom, oninput: selectCustom, onchange: selectCustom,
+    onkeydown: (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      selectCustom();
+      openPicker();
+    },
+  });
+  const swatch = (label, value, checked, sample = value) => {
     const input = h("input", { type: "radio", name: "color", value, checked, onchange: () => { color = input.value; paint(); } });
     const swatchSample = h("span", { class: "swatchSample" });
-    if (value) swatchSample.style.setProperty("--fill", value);
-    return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input];
+    if (sample) swatchSample.style.setProperty("--fill", sample);
+    return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input, swatchSample];
   };
   const preset = HUES.some(([, value]) => value === color);
-  const [ownLabel, own] = swatch("직접", custom.value, Boolean(color) && !preset);
+  const own = h("input", {
+    type: "radio", name: "color", value: custom.value, checked: Boolean(color) && !preset, "aria-label": "직접",
+    onchange: () => { color = own.value; paint(); },
+    onkeydown: (e) => {
+      if (e.key !== " " || !own.checked) return;
+      e.preventDefault();
+      selectCustom();
+      openPicker();
+    },
+  });
+  const customSwatch = h("span", { class: "swatch custom-swatch" }, own, custom, h("label", { class: "custom-label", for: customId }, "직접"));
+  const [defaultLabel] = swatch("기본 (테마)", "", !color, fallback.hue);
+  defaultLabel.classList.add("theme-swatch");
+  const defaultNote = "‘기본’은 화면 테마를 따라 밝고 어두운 무채색으로 표시돼요. 직접 고른 색의 아바타와 갈래 줄기는 대비에 맞춰 자동 조정돼요.";
   const drop = button("그림 빼기", () => { picks += 1; chosen = null; file.value = ""; wrong.textContent = ""; paint(); });
   const reset = (had || row.old) && button("기본 모양으로 되돌리기", (e) => send(e.currentTarget, () => api("looks", { who: row.who, reset: true }),
     () => { dialog.close(); toast(`${row.who}의 모양을 기본으로 되돌렸어요.`); }), "reset");
@@ -2932,10 +3004,11 @@ function lookDialog(row) {
   }
   openDialog(`${row.who}의 모양`, "저장", [
     row.old && h("p", { class: "dim" }, "이전 등록에서 정한 모양은 쓰지 않아요. 저장하면 새 모양으로 바뀌어요."),
-    h("div", { class: "look-row" }, preview, had?.picture && drop),
+    h("div", { class: "look-row" }, preview, h("div", { class: "look-stem-preview" }, h("span", { class: "dim" }, "갈래 줄기 미리 보기"), previewStem, previewColor), had?.picture && drop),
     field("그림 (PNG·JPEG, 가운데를 정사각형으로 잘라요)", file),
     h("fieldset", { class: "field" }, h("legend", {}, "테마색"),
-      h("div", { class: "swatches" }, swatch("기본", "", !color)[0], HUES.map(([label, value]) => swatch(label, value, value === color)[0]), ownLabel, custom)),
+      h("div", { class: "swatches" }, defaultLabel, HUES.map(([label, value]) => swatch(label, value, value === color)[0]), customSwatch),
+      h("p", { class: "dim" }, defaultNote)),
     wrong, reset,
   ], async () => {
     await reading; // saved while the picture was still being read: it goes along
