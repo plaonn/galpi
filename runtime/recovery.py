@@ -294,6 +294,17 @@ def prepare_restore(
                 ):
                     actors.add(who)
 
+            if {"chats", "tasks", "events", "steps", "step_log"} <= tables:
+                # Leftover steps of branches (branches.Branch.orphans) are told of under the time of one of these records:
+                # none of the times there now is told of again.
+                db.execute(
+                    "INSERT OR IGNORE INTO recovery_old(who,ref,turn,reason)"
+                    " SELECT c.who,c.id,l.at,'orphan' FROM step_log l JOIN chats c ON c.id=l.chat"
+                    " UNION SELECT c.who,c.id,e.at,'orphan' FROM chats c"
+                    " JOIN (SELECT chat,id task FROM tasks UNION SELECT chat,task FROM steps WHERE task IS NOT NULL) t ON t.chat=c.id"
+                    " JOIN events e ON e.ref='T-'||t.task AND e.action='끝냄'"
+                )
+
             if "runs" in tables:
                 # 5. Live watch runs: held from settling while quarantined, and any downtime task spawned on post-confirm settle
                 #    is folded into recovery_old so it never bursts individual notifications.

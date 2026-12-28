@@ -94,6 +94,37 @@ class RecoveryConfirmationGate(unittest.TestCase):
             now=self.now[0],
         )
 
+    def test_leftover_steps_from_before_the_restore_are_not_told_again(self):
+        store, chats, hooks = self._open_stack(self.data)
+        self._subscribe(hooks, "elm")
+        branch = chats.open("elm", "남은 걸음")["id"]
+        first = chats.change_steps("elm", branch, 0, "합성", [{"do": "add", "text": "초안"}])["steps"][0]["step"]
+        chats.say(branch, "초안 써 줘")
+        asked = chats.read(branch)["waiting"][-1]["id"]
+        task = chats.reply("elm", branch, [asked], "맡을게요.", "taking", "초안", "끝냄", self._at(48 * 3600))["task"]["id"]
+        chats.change_steps("elm", branch, chats.steps("elm", branch)["version"], "합성", [{"do": "own", "step": first, "task": task}])
+        store.done("elm", task, 1, "completed", "끝", ["근거"])
+        chats.act(task, 2, "accept")
+        self.assertEqual([o["chat"] for o in chats.state()["orphans"]], [])  # not an hour or two old yet
+        hooks.deliver()
+        for wait in (3600, 3600):  # the end is noticed, then the reminder goes
+            self.now[0] += wait
+            hooks.deliver()
+
+        def receipts(data):
+            with closing(sqlite3.connect(data / "handoff.sqlite3")) as db:
+                return [db.execute(f"SELECT reason,tries,received_at FROM {t} ORDER BY id").fetchall() for t in ("outbox", "reminders")]
+
+        before = receipts(self.data)
+        self.assertTrue(any(r[0] == "orphan" and r[2] for r in before[0]) and all(r[2] for r in before[1]))
+        self._backup_and_restore()
+        confirm(self.restored, now=self.now[0])
+        self.sent.clear()
+        _, _, restored = self._open_stack(self.restored)
+        restored.deliver()
+        self.assertEqual([m["data"] for _, m, _ in self.sent if m["data"]["reason"] == "due"], [])
+        self.assertEqual(receipts(self.restored), before)  # what was received before the backup is still what is recorded
+
     def test_quarantine_blocks_webhooks_counted_and_watch_settle_across_restart_and_clock_jump(self):
         store, chats, hooks = self._open_stack(self.data)
         sub_elm = self._subscribe(hooks, "elm", "https://elm.invalid/hook", 1)

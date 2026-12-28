@@ -28,6 +28,7 @@ import chat
 import latency
 import recovery
 from store import REPLY_STALL
+from branches import Branch
 
 EVENT = "inbox.changed"
 DAY = 86400
@@ -62,12 +63,13 @@ CREATE TABLE IF NOT EXISTS seen(who TEXT PRIMARY KEY, event INTEGER NOT NULL);
 
 LIST = {"events": [{
     "name": EVENT,
-    "description": "나에게 새 차례나 사용자의 메시지가 왔거나, 내가 맡긴 일이 끝났거나, 맡은 일의 확인 시각이 됐습니다. 이벤트에는 내용이 없으니 inbox를 읽으세요.",
+    "description": "나에게 새 차례나 사용자의 메시지가 왔거나, 내가 맡긴 일이 끝났거나, 맡은 일의 확인 시각이 됐거나, 갈래에 아무도 이어받지 않은 걸음이 남았습니다. 이벤트에는 내용이 없으니 inbox를 읽으세요.",
     "delivery": ["webhook"],
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "payloadSchema": {
         "type": "object",
-        "properties": {"reason": {"type": "string", "enum": ["assigned", "finished", "message", "due"]}, "ref": {"type": "string", "description": "T-번호, 사용자의 메시지면 대화 H-번호"}},
+        "properties": {"reason": {"type": "string", "enum": ["assigned", "finished", "message", "due"]},
+                       "ref": {"type": "string", "description": "T-번호, 사용자의 메시지면 대화 H-번호. due에 H-번호면 그 갈래의 남은 걸음을 맡은 작업이 없음"}},
         "required": ["reason", "ref"], "additionalProperties": False},
 }]}
 
@@ -299,10 +301,13 @@ class Hooks:
             db.executescript(SCHEMA)
             recovery.ensure_schema(db)
             db.execute("BEGIN IMMEDIATE")
-            columns = {r["name"] for r in db.execute("PRAGMA table_info(outbox)")}
-            for name, kind in (("ended", "INTEGER"), ("reminder", "TEXT")):
-                if name not in columns:
-                    db.execute(f"ALTER TABLE outbox ADD COLUMN {name} {kind}")
+            # `received_at`: when the receiver answered 2xx. NULL is "not known", also on every row from before the column.
+            for table, added in (("outbox", (("ended", "INTEGER"), ("reminder", "TEXT"), ("received_at", "INTEGER"))),
+                                 ("reminders", (("received_at", "INTEGER"),))):
+                columns = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                for name, kind in added:
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
             db.commit()
 
     def _do(self, sql, *args):
@@ -394,13 +399,17 @@ class Hooks:
         if ref is not None:
             sql = f"SELECT * FROM ({sql}) WHERE id=?5"
             args += (ref,)
-        if db is not None:
-            return db.execute(sql, args).fetchall()
-        return self._do(sql, *args)
+        with closing(self.store._connect()) if db is None else nullcontext(db) as db:
+            # Written steps left to nobody. Kept apart from a task's `due`: here `id` is a conversation.
+            return db.execute(sql, args).fetchall() + [
+                {"id": o["chat"], "turn": o["event"], "reason": "orphan", "at": o["at"]}
+                for o in Branch(self.store).orphans(db, who) if since <= o["at"] <= args[3] and ref in (None, o["chat"])]
 
     def _ref(self, db, e):
         if e["reason"] == "message":
             return f"H-{db.execute('SELECT chat FROM messages WHERE id=?', (e['ref'],)).fetchone()[0]}"
+        if e["reason"] == "orphan":
+            return f"H-{e['ref']}"
         return f"T-{e['ref']}"
 
     # the link
@@ -676,15 +685,17 @@ class Hooks:
 
     def _send(self, s, ident, reason, ref, at):
         message = {"eventId": ident, "name": EVENT, "timestamp": iso(at),
-                   "data": {"reason": reason, "ref": ref}, "cursor": None}
+                   "data": {"reason": "due" if reason == "orphan" else reason, "ref": ref}, "cursor": None}
         now = self._now()
         return self.post(s["url"], *signed(ident, message, self._keys(s, now), s["id"], now))[0]
 
-    def _finish(self, table, e, due):
+    def _finish(self, table, e, due, received=False):
+        """A row that will not be tried again. Only a 2xx answer leaves its time in `received_at`; a refusal or a last failed try leaves none."""
         with self._write() as db:
             if not recovery.is_quarantined(db):
-                db.execute(f"UPDATE {table} SET due=NULL,ended=? WHERE id=? AND tries=? AND due IS ?",
-                           (self._now(), e["id"], e["tries"] + 1, due))
+                now = self._now()
+                db.execute(f"UPDATE {table} SET due=NULL,ended=?,received_at=? WHERE id=? AND tries=? AND due IS ?",
+                           (now, now if received else None, e["id"], e["tries"] + 1, due))
 
     def _deliver_one(self, sub):
         jobs = self._plan(sub)
@@ -714,7 +725,7 @@ class Hooks:
                 down = status in (0, 429) or 500 <= status < 600
                 (self.down.add if down else self.down.discard)(sub)
                 if 200 <= status < 300 or status in (410, 413) or due is None:
-                    self._finish(table, e, due)
+                    self._finish(table, e, due, received=200 <= status < 300)
                 if down:
                     break
 

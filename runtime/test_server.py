@@ -21,6 +21,8 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from admin import Tokens, hash_password, write_private
+from chat import Chats
+from store import Store
 from web import rich
 
 HERE = Path(__file__).parent
@@ -102,6 +104,26 @@ class Live(unittest.TestCase):
         self.assertTrue(refused.isError)
         self.assertIn("lark의 차례", refused.content[0].text)
         self.assertEqual(self.ok("lark", "done", task=made["id"], turn=2, outcome="accepted", summary="확인")["task"]["state"], "closed")
+
+    def test_results_of_a_branch_call_carry_what_is_left(self):
+        chats = Chats(Store(self.data / "handoff.sqlite3", lambda: set(TEST_TOKENS)))  # the user's side of the same file
+        branch = chats.open("elm", "남은 걸음 시험")["id"]
+        chats.say(branch, "초안 써 줘")
+        asked = chats.read(branch)["waiting"][-1]["id"]
+        chats.s.close()
+        steps = self.ok("elm", "change_steps", chat=branch, version=0, reason="합성", changes=[{"do": "add", "text": "초안"}, {"do": "add", "text": "보내기"}])
+        first = steps["steps"][0]["step"]
+        self.assertEqual((steps["left"]["version"], steps["left"]["now"], steps["left"]["mine"], steps["left"]["later"]), (1, [first], [], 1))
+        replied = self.ok("elm", "reply", chat=branch, messages=[asked], text="맡을게요.", result="taking", title="초안", done_when="끝냄",
+                          next_check="2099-01-01T09:00:00+09:00")
+        task = replied["task"]["id"]
+        self.assertEqual((replied["left"]["mine"], replied["left"]["one_step"]), ([task], [task]))
+        noted = self.ok("elm", "add_note", task=task, text="자료를 열어 봄")
+        self.assertEqual(sorted(noted["left"]), ["later", "mine", "note", "now", "one_step", "user", "version"])
+        finished = self.ok("elm", "done", task=task, turn=1, outcome="completed", summary="초안 완성")
+        self.assertEqual(finished["left"]["user"], [task])
+        alone = self.ok("elm", "create_task", title="갈래 없는 일", goal="g", done_when="d", worker="elm")["task"]["id"]
+        self.assertNotIn("left", self.ok("elm", "add_note", task=alone, text="기록"))
 
     def test_time_without_zone_is_refused(self):
         made = self.ok("lark", "create_task", title="시간대", goal="g", done_when="d", worker="elm")["task"]
