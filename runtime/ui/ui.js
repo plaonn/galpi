@@ -266,9 +266,13 @@ const defaultLookOf = (name) => {
   if (brand && Object.hasOwn(BRAND_LOOK, brand)) return { ...BRAND_LOOK[brand], kind: "brand" };
   return { ...TURN_LOOK[turnOf(name)], kind: "turn" };
 };
-/** Same contrast calculation as looks.py:shades(color), so the editor preview matches what the server saves. */
+/** Same contrast calculation (including ties-to-even rounding) as looks.py:shades(color), so the editor preview matches what the server saves. */
 function shadeOf(color) {
   const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  const roundEven = (x) => {
+    const floor = Math.floor(x), diff = x - floor;
+    return diff > 0.5 ? floor + 1 : diff < 0.5 ? floor : floor % 2 === 0 ? floor : floor + 1;
+  };
   const lum = (c) => {
     const [r, g, b] = c.map((v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4));
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -280,7 +284,7 @@ function shadeOf(color) {
     const now = lum(line);
     if (now >= 0.15 && now <= 0.23) break;
     const mix = (low + high) / 2;
-    line = rgb.map((v) => Math.round(v + (towards - v) * mix));
+    line = rgb.map((v) => roundEven(v + (towards - v) * mix));
     if ((lum(line) > 0.23) === (towards === 0)) low = mix;
     else high = mix;
   }
@@ -2913,8 +2917,8 @@ function lookDialog(row) {
   const preset = HUES.some(([, value]) => value === color);
   const [ownLabel, own, ownSample] = swatch("직접", custom.value, Boolean(color) && !preset);
   const defaultNote = fallback.kind === "brand"
-    ? "아바타와 갈래 줄기에 쓰여요. ‘기본’은 이 비서의 제품 기본색을 써요."
-    : "아바타와 갈래 줄기에 쓰여요. ‘기본’은 연결된 비서 순서에 따라 자동 배정된 색을 써요.";
+    ? "아바타와 갈래 줄기에 쓰여요(줄기·테두리는 대비에 맞춰 자동 조정). ‘기본’은 이 비서의 제품 기본색을 써요."
+    : "아바타와 갈래 줄기에 쓰여요(줄기·테두리는 대비에 맞춰 자동 조정). ‘기본’은 연결된 비서 순서에 따라 자동 배정된 색을 써요.";
   const drop = button("그림 빼기", () => { picks += 1; chosen = null; file.value = ""; wrong.textContent = ""; paint(); });
   const reset = (had || row.old) && button("기본 모양으로 되돌리기", (e) => send(e.currentTarget, () => api("looks", { who: row.who, reset: true }),
     () => { dialog.close(); toast(`${row.who}의 모양을 기본으로 되돌렸어요.`); }), "reset");

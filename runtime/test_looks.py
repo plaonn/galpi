@@ -104,6 +104,18 @@ class Pictures(unittest.TestCase):
                     for ground in ("#ffffff", "#faf8f4", "#f5f3ee", "#222220", "#171716"):
                         self.assertGreaterEqual(contrast(line, ground), 3, (color, line, ground))
 
+    def test_shades_uses_ties_to_even_rounding_on_halfway_channels(self):
+        expected = {
+            "#e8960b": ("#000000", "#ae7008"),
+            "#81aa4e": ("#000000", "#61803a"),
+            "#b187f6": ("#000000", "#8565b8"),
+            "#000000": ("#ffffff", "#808080"),
+            "#ffffff": ("#000000", "#808080"),
+        }
+        for color, want in expected.items():
+            with self.subTest(color=color):
+                self.assertEqual(looks.shades(color), want)
+
 
 class Registrations(unittest.TestCase):
     """With the very files that say who is registered."""

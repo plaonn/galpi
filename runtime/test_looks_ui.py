@@ -8,6 +8,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ import uvicorn
 from admin import Tokens, hash_password, write_private
 from chat import Chats
 from grants import Grants
+import looks
 import recovery
 from server import make_app
 from store import Store
@@ -482,14 +484,14 @@ class Settings(unittest.TestCase):
                     def rows():
                         return {r["who"]: r for r in context.request.get(self.url + "/api/looks").json()["looks"]}
 
-                    def read_sidebar():
+                    def read_sidebar(expect_own=False):
                         if width == "narrow":
                             page.goto(self.url + "/#chats")
                             scope = "#main"
                         else:
                             page.goto(f"{self.url}/#chat/{branch}")
                             scope = "#chats"
-                        page.locator(f"{scope} section.who[aria-label=beta]").wait_for()
+                        page.locator(f"{scope} section.who[aria-label=beta]{'.own' if expect_own else ''}").wait_for()
                         return page.evaluate(f"""() => {{
                           const sec = document.querySelector("{scope} section.who[aria-label=beta]");
                           const av = sec.querySelector(".root .avatar");
@@ -566,7 +568,7 @@ class Settings(unittest.TestCase):
                     self.assertEqual(after_ring, "rgb(31, 111, 214)")
                     press(waits.locator("button", has_text="1명 모양 적용"))
                     page.wait_for_selector("dialog", state="hidden")
-                    side = read_sidebar()
+                    side = read_sidebar(expect_own=True)
                     self.assertEqual((side["hue"], side["ring"]), ("#1f6fd6", "rgb(31, 111, 214)"))
 
                     # 3) Unbranded assistant (beta = index 1 -> hue-1 orange #c2622d / tone-1 #fbe3d0):
@@ -598,7 +600,7 @@ class Settings(unittest.TestCase):
                     # Explicitly choosing 파랑 changes stem to blue while "기본" sample still shows orange
                     press(page.locator("dialog .swatch", has_text="파랑"))
                     self.save(page)
-                    side = read_sidebar()
+                    side = read_sidebar(expect_own=True)
                     self.assertEqual(side["hue"], "#1f6fd6")
                     if width == "wide":
                         self.assertEqual(side["stem"], "rgb(31, 111, 214)")
@@ -610,6 +612,62 @@ class Settings(unittest.TestCase):
                     self.assertEqual(self.broken, [])
                     context.close()
         brands.unlink(missing_ok=True)
+
+    def test_custom_color_shade_parity_with_server_and_saved_ring(self):
+        store = Store(self.data / "handoff.sqlite3", lambda: {"alpha", "beta"})
+        chats = Chats(store)
+        last = chats.show(self.home["beta"])["messages"][-1]["id"]
+        branch = chats.start("beta", message=last, title="지어낸 대비 갈래")["id"]
+        rng = random.Random(187)
+        colors = ["#e8960b", "#81aa4e", "#b187f6", "#000000", "#ffffff", "#777777", "#767676", "#1f6fd6", "#c2622d"]
+        colors += [f"#{rng.randrange(256):02x}{rng.randrange(256):02x}{rng.randrange(256):02x}" for _ in range(4096)]
+        colors = list(dict.fromkeys(colors))
+        expected = {c: list(looks.shades(c)) for c in colors}
+
+        context, page = self.open("wide")
+        actual = page.evaluate("(list) => Object.fromEntries(list.map((c) => { const s = shadeOf(c); return [c, [s.ink, s.line]]; }))", colors)
+        mismatches = [(c, expected[c], actual[c]) for c in colors if expected[c] != actual[c]]
+        self.assertEqual(mismatches, [], f"{len(mismatches)} mismatches, first: {mismatches[:5]}")
+
+        # Real UI flow on a ties-to-even custom colour (#e8960b -> line #ae7008):
+        # swatch sample keeps raw colour, preview ring matches server-adjusted line, and saved sidebar stem/ring match preview.
+        want_line = looks.shades("#e8960b")[1]
+        want_rgb = "rgb(%d, %d, %d)" % tuple(bytes.fromhex(want_line[1:]))
+        page.goto(f"{self.url}/#chat/{branch}")
+        self.settings(page, "wide", "beta")
+        page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#e8960b'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+        preview = page.evaluate("""() => {
+          const ownSw = [...document.querySelectorAll("dialog .swatch")].at(-1);
+          const cv = document.querySelector("dialog canvas.look-preview");
+          return {
+            ownSample: getComputedStyle(ownSw.querySelector(".swatchSample")).backgroundColor,
+            previewFill: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
+            previewRing: getComputedStyle(cv).borderTopColor,
+            note: document.querySelector("dialog fieldset .dim")?.textContent || "",
+          };
+        }""")
+        self.assertEqual(preview["ownSample"], "rgb(232, 150, 11)")
+        self.assertEqual(preview["previewFill"], [232, 150, 11])
+        self.assertEqual(preview["previewRing"], want_rgb)
+        self.assertIn("대비", preview["note"])
+        self.save(page)
+
+        page.goto(f"{self.url}/#chat/{branch}")
+        page.locator("section.who[aria-label=beta].own").wait_for()
+        saved = page.evaluate("""() => {
+          const sec = document.querySelector("section.who[aria-label=beta]");
+          const av = sec.querySelector(".root .avatar");
+          const line = sec.querySelector(".branches .branches > li.on > .branch-row");
+          return {
+            hue: getComputedStyle(sec).getPropertyValue("--hue").trim(),
+            stem: getComputedStyle(line, "::before").borderLeftColor,
+            ring: getComputedStyle(av).borderTopColor,
+            bg: getComputedStyle(av).backgroundColor,
+          };
+        }""")
+        self.assertEqual(saved, {"hue": want_line, "stem": want_rgb, "ring": want_rgb, "bg": "rgb(232, 150, 11)"})
+        self.assertEqual(self.broken, [])
+        context.close()
 
 
 class _nothing:
