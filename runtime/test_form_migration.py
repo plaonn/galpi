@@ -1,6 +1,7 @@
 """The one-time change of form of old review records, on synthetic records only."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import chat
 import review
+import review_cutover as tool
 import review_migration as migration
 import test_contracts as ct
 import test_review_v2 as v2
@@ -480,6 +482,56 @@ class Forms(CardCase):
         got = subprocess.run([sys.executable, TOOL, "--data", data, "form-list", "--manifest", data / "list.json"], capture_output=True, text=True)
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertEqual([x["effect"] for x in json.loads((data / "list.json").read_text())], ["해제되어 지금은 막지 않음"])
+
+    def test_a_backup_that_is_the_database_itself_is_refused_before_anything(self):
+        self.spoken("표")
+        self.cut()
+        manifest = self.movable()
+        approval = self.card(manifest)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name)
+        (out / "list.json").write_text(json.dumps(manifest))
+        for name in ("same path", "symlink", "hard link", "-journal", "-wal", "-shm", "other case"):
+            with self.subTest(name):
+                data = out / name
+                data.mkdir()
+                db = data / "handoff.sqlite3"
+                with closing(sqlite3.connect(self.s.path)) as one, closing(sqlite3.connect(db)) as two:
+                    one.backup(two)
+                backup = data / "link"
+                if name == "same path":
+                    backup = db
+                elif name == "symlink":
+                    backup.symlink_to(db)
+                elif name == "hard link":
+                    os.link(db, backup)
+                elif name == "other case":
+                    backup = data / "HANDOFF.sqlite3-journal"
+                else:
+                    backup = data / (db.name + name)
+                apply = ["form-apply", "--manifest", out / "list.json", "--decision", approval]
+
+                def refused(*command):
+                    before = db.read_bytes(), sorted(os.listdir(data))
+                    got = subprocess.run([sys.executable, TOOL, "--data", data, *command, "--backup", backup, "--writes-stopped"],
+                                         capture_output=True, text=True)
+                    self.assertEqual((got.returncode, got.stdout), (1, ""), got.stderr)
+                    self.assertIn("보조 파일", got.stderr)
+                    self.assertEqual(before, (db.read_bytes(), sorted(os.listdir(data))))
+
+                with self.assertRaisesRegex(Refused, "보조 파일"):
+                    tool._apart(db, backup)
+                refused(*apply)
+                refused("form-restore")
+                # Also once the list is applied, when no copy is made any more.
+                got = subprocess.run([sys.executable, TOOL, "--data", data, *apply, "--backup", out / (name + ".bak"), "--writes-stopped"],
+                                     capture_output=True, text=True)
+                self.assertEqual(got.returncode, 0, got.stderr)
+                if name == "hard link":
+                    self.assertTrue(os.path.samefile(db, backup))
+                refused(*apply)
+                refused("form-restore")
 
     def test_the_commands_move_once_and_put_the_file_back_only_while_nothing_else_was_written(self):
         t = self.spoken("표", "CANARY 검수 필요")

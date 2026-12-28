@@ -115,6 +115,16 @@ def form_approval(path, args):
     return {"items": sum(x["kind"] != "stays" for x in rows), "card": migration.form_card(rows)}
 
 
+def _apart(path, backup):
+    """A backup is a file of its own. The database under another name, or a name SQLite uses beside it, is refused:
+    either would leave no copy of the records as they were while the command went on as if there were one."""
+    db = path.resolve()
+    for own in [db] + [db.with_name(db.name + end) for end in ("-journal", "-wal", "-shm")]:
+        if (str(backup.resolve()).casefold() == str(own).casefold()  # one file on a disk that ignores case
+                or backup.exists() and own.exists() and os.path.samefile(backup, own)):
+            raise Refused(f"백업 경로가 지금 데이터베이스나 그 보조 파일입니다. 따로 둘 파일 경로를 쓰세요: {backup}")
+
+
 def _copy(source, target):
     with closing(sqlite3.connect(source)) as one, closing(sqlite3.connect(target)) as other:
         one.backup(other)
@@ -148,6 +158,7 @@ def _restorable(path, backup):
 
 
 def form_apply(path, args):
+    _apart(path, args.backup)
     rows = _read(args.manifest)
     with _look(path) as db:
         migration.cut_over(db)
@@ -167,6 +178,7 @@ def form_apply(path, args):
 def form_restore(path, args):
     """Puts back the copy `form-apply` made, only while the file is that copy and the one committed move. What was written
     since is never written over. Nothing but the two files is needed, so it works however the apply ended."""
+    _apart(path, args.backup)
     if not args.backup.is_file():
         raise Refused("백업 파일이 없습니다.")
     with _look(path) as now, _look(args.backup) as before:

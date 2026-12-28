@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 import chat
 import review
+import review_cutover as cutover
 import review_migration as migration
 
 BOUNDARY = "test_review_v2.Boundary."
@@ -50,6 +51,8 @@ PROBES = [
      "test_form_migration.Forms.test_half_of_a_piece_of_work_cannot_be_listed"),
     ("move undone with more", migration, "only_that_move", "elif lost[name] or", "elif False and",
      "test_form_migration.Forms.test_only_the_copy_and_the_one_move_can_be_undone"),
+    ("backup is the database", cutover, "_apart", "or backup.exists() and", "or False and backup.exists() and",
+     "test_form_migration.Forms.test_a_backup_that_is_the_database_itself_is_refused_before_anything"),
     ("chosen again", migration, "authorized", '(USER, e["id"], len(prefix), prefix)', '(USER, 10**12, len(prefix), prefix)', TAKEN_BACK),
     ("words on a listed task", migration, "authorized", "(task, through, *ABOUT)", "(-1, through, *ABOUT)", CHANGED),
     ("changed target", migration, "target", "if e[\"action\"] not in ROUTINE and", "if False and",
