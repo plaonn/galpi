@@ -520,7 +520,8 @@ dialog h2 { font-size: 18px; }
 /* what can be done with a branch: icons where there is a mouse, a menu that always shows where there is a finger.
    With a mouse they come up at the end of the line of the time, in room kept for them after the envelope, so that nothing is covered or moved */
 .branch-row:not(.root):hover > .chat-row:not([aria-current]) { background: #f0ece3; }
-.row-acts { position: absolute; z-index: 2; right: 2px; bottom: calc(var(--foot) - 2px); display: flex; gap: 2px; border-radius: 8px; }
+/* low enough to start under the line of the name, and under the middle of the row: a deep row is so narrow that they reach across it */
+.row-acts { position: absolute; z-index: 2; right: 2px; bottom: calc(var(--foot) - 4px); display: flex; gap: 2px; border-radius: 8px; }
 .row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
 /* under the pointer, the keyboard or its own menu. A row that is only the open one shows none */
 .branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }

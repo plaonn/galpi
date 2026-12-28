@@ -1611,11 +1611,15 @@ class Points(Page):
                 self.assertEqual(self.offered(page), ["보관하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "보관하기", "Pin 하기"])
                 self.assertLessEqual(page.locator(".row-menu").evaluate("(e) => { const b = e.getBoundingClientRect(); return Math.max(b.right - innerWidth, b.bottom - innerHeight, -b.left, -b.top); }"), 0)
                 page.keyboard.press("Escape")
-                # This deep, the buttons under a pointer take the middle of the row: they may, but nothing that is read (2px of the title's line, under its letters, at most).
-                row(names[-1]).locator("strong").hover()
-                self.assertEqual(row(names[-1]).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), acts = box(e.querySelector('.row-acts'));
-                    return ['strong', 'time', '.marks'].filter((s) => { const b = box(e.querySelector(s)); return b.left < acts.right && acts.left < b.right && b.top < acts.bottom - 2 && acts.top < b.bottom - 2; }); }"""), [])
-                row(names[-1]).locator("strong").click()
+                # At every depth the middle of a row opens it, each button is under its own middle, and no button covers what is read.
+                for name in names:
+                    row(name).scroll_into_view_if_needed()
+                    self.assertEqual(row(name).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), at = (x) => { const b = box(x); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
+                        const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.offsetParent);
+                        return { middle: !!at(link)?.closest('.chat-row'), buttons: buttons.length > 0 && buttons.every((b) => b.contains(at(b))),
+                            covered: ['strong', 'time', '.marks'].filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
+                        {"middle": True, "buttons": True, "covered": []}, name)
+                row(names[-1]).locator(".chat-row").click()
                 page.locator(".head h1", has_text=names[-1]).wait_for()
                 page.get_by_role("button", name="갈래 메뉴").click()
                 page.locator("dialog .lead").focus()  # by key: on a phone the long way above a conversation this deep widens the page
