@@ -127,6 +127,8 @@ class VersionScreen(test_looks_ui.Settings):
     test_a_token_and_a_sign_in_together_say_why_the_look_is_the_default = None
     test_the_owner_sees_what_is_proposed_and_applies_it_once = None
     test_after_a_restore_the_owner_says_who_stays_hidden = None
+    test_default_color_sample_preview_and_stem_agree = None
+    test_custom_color_shade_parity_with_server_and_saved_ring = None
 
     def open_version_dialog(self, page, width):
         if width == "narrow":
