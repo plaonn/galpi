@@ -1,6 +1,7 @@
 """Offline v1 snapshot. Never imported by the server or used for live decisions."""
 import json
 import re
+from collections import Counter
 from contextlib import closing
 
 import contracts as ct
@@ -334,6 +335,11 @@ CHANGED = "원문이나 판정 근거가 지금 기록과 다름"
 INDIRECT = "대화에 직접 남긴 말이 아님(질문의 답·되물음·버튼 문장)"
 UNQUOTABLE = "새 형식의 인용 한도를 넘거나 비밀 값으로 보이는 글이 있음"
 CONSENT = "이번 차례의 보고 동의 기록이 있어, 사건을 더하면 그 동의의 효력이 달라짐"
+PLAN_FIRST = "검수하기로 맡은 업무 범위와 같은 원문이라, 옮기면 화면의 출처와 이유가 업무 범위에서 옛 보류로 바뀜"
+TOGETHER = "같은 작업에 옮길 수 없는 보류가 있어 함께 남김(일부만 옮기면 남은 것을 일괄 정리할 수 없게 됨)"
+# What a held or ended piece of work stands as now, in the words of the card.
+EFFECT = {("open", "held"): "검수 유지 중", ("open", "released"): "해제되어 지금은 막지 않음",
+          ("closed", "held"): "끝난 작업(다시 열면 검수 유지)", ("closed", "released"): "끝난 작업(해제됨)"}
 
 
 def remaining(db):
@@ -355,9 +361,16 @@ def _first_form(db):
     return sorted(old - now)
 
 
-def _bound(db, t, row, kind, approval):
-    """What an approval of one record stands on: its owner and turn, the work's record, its latest result, what the user
-    said to it, and what is still unsettled. Nothing of it is changed."""
+def _source(row):
+    """Which record a frozen hold came from, by its number only."""
+    e = json.loads(row["evidence"])
+    return {"message": f"메시지 {e['id']}", "event": f"사건 {e['id']}", "decision": f"결정 D-{e['id']}",
+            "task": f"작업 칸 {e.get('field')}"}[e["kind"]]
+
+
+def _bound(snap, db, t, row, kind, approval):
+    """What an approval of one record stands on: its source and whether it holds now, its owner and turn, the work's record,
+    its latest result, what the user said to it, and what is still unsettled. Nothing of it is changed."""
     ref = f"T-{t['id']}"
     result = db.execute("""SELECT MAX(id) FROM events WHERE ref=? AND (action='끝냄' AND actor<>?
                            OR action='기록' AND json_extract(data,'$.evidence') IS NOT NULL)""", (ref, USER)).fetchone()[0]
@@ -366,8 +379,9 @@ def _bound(db, t, row, kind, approval):
     unsettled = ([f"D-{r[0]}" for r in db.execute("SELECT id FROM decisions WHERE task=? AND choice IS NULL AND gone_at IS NULL ORDER BY id", (t["id"],))]
                  + [f"C-{r[0]}" for r in db.execute("SELECT id FROM contacts WHERE ref=? AND status='open' AND gone_at IS NULL ORDER BY id", (ref,))]
                  + [f"T-{r[0]}" for r in db.execute("SELECT id FROM tasks WHERE parent=? AND state='open' ORDER BY id", (t["id"],))])
-    return dict(form=FORM, kind=kind, task=ref, turn=t["turn"], state=t["state"], basis=row["basis"], owner=t["worker"],
-                target=target(db, t["id"], approval), result=result, inputs=[r[0] for r in said], unsettled=unsettled)
+    effect = EFFECT[t["state"], snap._review_terms_eval(db, t)["state"]] if kind == "hold" else None
+    return dict(form=FORM, kind=kind, task=ref, source=_source(row), effect=effect, turn=t["turn"], state=t["state"], basis=row["basis"],
+                owner=t["worker"], target=target(db, t["id"], approval), result=result, inputs=[r[0] for r in said], unsettled=unsettled)
 
 
 def _unportable(snap, db, t, row):
@@ -382,6 +396,10 @@ def _unportable(snap, db, t, row):
         return CHANGED
     if m["contact"] is not None or m["about"] is not None or snap._written(db, m):
         return INDIRECT
+    plan = ct.plan_for(db, row["task"])
+    if plan and plan["plan"]["review"] == "required" and max(plan["sources"]) == m["id"]:
+        # The two stand at one place in the talk, and the one listed first is shown: the plan now, a written term afterwards.
+        return PLAN_FIRST
     if len(m["text"]) > QUOTE:
         return UNQUOTABLE
     try:
@@ -394,50 +412,74 @@ def _unportable(snap, db, t, row):
 
 
 def forms(store, db, approval=None):
-    """Every record still read by a reader of its own, as (what an approval stands on, why it stays or None). Reads only."""
+    """Every record still read by a reader of its own: what an approval stands on, or, of one that stays, why. Reads only.
+    The holds of one piece of work move together or not at all."""
     cut_over(db)
     snap, gone = Snapshot(store), rv.retired(db)
 
     def task(ident):
         return db.execute("SELECT * FROM tasks WHERE id=?", (ident,)).fetchone()
 
-    for row in db.execute("SELECT * FROM review_snapshot ORDER BY id").fetchall():
-        if row["basis"] not in gone:
-            t = task(row["task"])
-            yield _bound(db, t, row, "hold", approval), _unportable(snap, db, t, row)
+    held = [(task(row["task"]), row) for row in db.execute("SELECT * FROM review_snapshot ORDER BY id").fetchall() if row["basis"] not in gone]
+    why = {row["basis"]: _unportable(snap, db, t, row) for t, row in held}
+    blocked = {t["id"] for t, row in held if why[row["basis"]]}
+    for t, row in held:
+        if t["id"] in blocked:
+            yield dict(form=FORM, kind="stays", task=f"T-{t['id']}", source=_source(row), basis=row["basis"], owner=t["worker"],
+                       why=why[row["basis"]] or TOGETHER)
+        else:
+            yield _bound(snap, db, t, row, "hold", approval)
     for basis in _first_form(db):
         row = db.execute("SELECT * FROM review_snapshot WHERE basis=?", (basis,)).fetchone()
         if row:  # a receipt of something never frozen here sets nothing aside
-            yield _bound(db, task(row["task"]), row, "receipt", approval), None
+            yield _bound(snap, db, task(row["task"]), row, "receipt", approval)
 
 
 def form_card(manifest):
-    """The card of one list, worded from the list alone like `approval_card`."""
+    """The card of one list, worded from the list alone like `approval_card`: which records it moves, from which source,
+    whether each holds now, and which of this assistant's stay."""
     ct.require(len({x["owner"] for x in manifest}) == 1, "담당 비서가 한 명인 목록만 카드 하나로 승인합니다. form-list --owner로 나눠 주세요.")
+    moved, stays = [x for x in manifest if x["kind"] != "stays"], [x for x in manifest if x["kind"] == "stays"]
+    ct.require(moved, "이 목록에는 옮길 수 있는 기록이 없습니다.")
     digest = rv.digest(canonical(manifest))
-    held, kept = [x for x in manifest if x["kind"] == "hold"], [x for x in manifest if x["kind"] == "receipt"]
-    tasks = ", ".join(sorted({x["task"] for x in manifest}, key=lambda ref: int(ref[2:])))
-    reason = (f"예전 형식의 검수 기록을 지금 형식으로 옮길지 정해 주세요. 유지 중인 보류 {len(held)}건, 이미 승인해 정리한 기록 {len(kept)}건입니다.\n"
-              f"대상: {tasks}\n"
-              "옮겨도 보류는 그대로 보류이고 정리한 것은 그대로 정리입니다. 결과 수락이나 외부 실행 허가가 아니며 작업을 끝내지 않습니다.\n"
-              "옮긴 보류는 일괄 정리 대상에서 빠집니다. 풀려면 그 작업의 검수 조건에서 직접 해제하세요(끝난 작업은 다시 연 뒤).\n"
-              f"검수 기록 형식 이관 v1 · 목록 식별값 {digest}")
-    ct.require(len(reason) <= 2000, "한 카드에 담기에는 목록이 깁니다. 나눠 주세요.")
+
+    def lines(rows, label):
+        groups = {}
+        for x in rows:
+            groups.setdefault(label(x), {}).setdefault(x["task"], []).append(x["source"])
+        return "".join(f"\n- {name} {sum(map(len, tasks.values()))}건: "
+                       + ", ".join(f"{t}({chr(183).join(tasks[t])})" for t in sorted(tasks, key=lambda ref: int(ref[2:])))
+                       for name, tasks in sorted(groups.items()))
+
+    reason = ("예전 형식의 검수 기록을 지금 형식으로 옮길지 정해 주세요.\n"
+              f"옮길 기록 {len(moved)}건:" + lines(moved, lambda x: x["effect"] or "이미 승인해 정리함")
+              + (f"\n사유가 있어 남기는 기록 {len(stays)}건:" + lines(stays, lambda x: "남김") if stays else "")
+              + "\n목록에 없거나 남기는 기록은 바뀌지 않습니다. 옮겨도 지금 상태는 그대로이고, 결과 수락이나 외부 실행 허가가 아닙니다.\n"
+              "옮긴 보류는 일괄 정리 대상에서 빠지며, 풀려면 그 작업의 검수 조건에서 해제하세요(끝난 작업은 다시 연 뒤).\n"
+              f"검수 기록 형식 이관 v2 · 목록 식별값 {digest}")
+    ct.require(len(reason) <= 2000, "한 카드에 담기에는 목록이 깁니다. form-list --task로 작업을 나눠 주세요.")
     return dict(title=f"검수 기록 형식 이관 승인 (목록 {digest[:12]})", options=list(FORM_OPTIONS), advice="", reason=clean("이유", reason, limit=2000),
                 kind="permission", effects=list(CARD_EFFECTS))
 
 
 def check_forms(store, db, manifest, approval=None):
-    rows = {canonical(x) for x, why in forms(store, db, approval) if not why}
-    ct.require(type(manifest) is list and manifest and len({canonical(x) for x in manifest}) == len(manifest)
-               and all(canonical(x) in rows for x in manifest), "지금 옮길 수 있는 기록과 정확히 일치하는 목록이 필요합니다. 새 목록을 만들어 새 승인 카드로 물어야 합니다.")
+    """Exactly as the records stand, with every record of each piece of work that is in the list: none of it moved by halves."""
+    now = [x for x in forms(store, db, approval)]
+    rows = {canonical(x) for x in now}
+    listed = {canonical(x) for x in manifest} if type(manifest) is list else set()
+    ct.require(listed and len(listed) == len(manifest) and listed <= rows
+               and all(canonical(x) in listed for x in now if x["task"] in {y["task"] for y in manifest}),
+               "지금의 기록과 정확히 일치하고 작업마다 빠짐없는 목록이 필요합니다. 새 목록을 만들어 새 승인 카드로 물어야 합니다.")
 
 
 def _standing(snap, db, ident):
-    """What must be the same after the change: whether it is held, from which point of the talk, and what waits to be read."""
+    """What must be the same after the change: whether it is held, from which point of the talk, what is shown as the
+    ground of that and why, and what waits to be read. Only the number of the record that says so may differ."""
     t = db.execute("SELECT * FROM tasks WHERE id=?", (ident,)).fetchone()
     terms = snap._review_terms_eval(db, t)
-    return terms["state"], terms.get("_pos"), rv.pending(db, t, terms, ct.plan_for(db, ident))
+    source = terms["source"] or {}
+    shown = [terms.get(k) for k in ("state", "_pos", "scope", "origin", "by", "reason", "alarm", "result_event")]
+    return shown, source.get("message"), source.get("source_hash"), rv.pending(db, t, terms, ct.plan_for(db, ident))
 
 
 def apply_forms(store, manifest, decision):
@@ -450,7 +492,7 @@ def apply_forms(store, manifest, decision):
         db.executescript(rv.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         ct.require(type(manifest) is list and manifest and all(type(x) is dict and x.get("form") == FORM and type(x.get("basis")) is str
-                   and x.get("kind") in ("hold", "receipt") and type(x.get("task")) is str and x.get("owner") is not None for x in manifest),
+                   and x.get("kind") in ("hold", "receipt", "stays") and type(x.get("task")) is str and x.get("owner") is not None for x in manifest),
                    "목록을 확인해 주세요.")
         manifest_hash = rv.digest(canonical(manifest))
         done = db.execute("SELECT receipt FROM review_batches WHERE manifest_hash=?", (manifest_hash,)).fetchone()
@@ -477,7 +519,43 @@ def apply_forms(store, manifest, decision):
                        choice=d["choice"], messages_through=json.loads(e["data"])["messages_through"], hash=rv.digest(canonical(card)), at=d["decided_at"])
         batch = db.execute("INSERT INTO review_batches(actor,at,decided,manifest_hash,receipt) VALUES('system',?,?,?,?)",
                            (now, e["id"], manifest_hash, canonical(receipt))).lastrowid
-        db.executemany("INSERT INTO review_retired VALUES(?,?)", [(x["basis"], batch) for x in manifest])
+        db.executemany("INSERT INTO review_retired VALUES(?,?)", [(x["basis"], batch) for x in manifest if x["kind"] != "stays"])
         ct.require([_standing(snap, db, i) for i in tasks] == before, "옮기면 검수 상태가 달라지는 작업이 있어 아무것도 바꾸지 않았습니다.")
         db.commit()
         return receipt
+
+
+def rows(db):
+    """Every row of every table, to tell two files apart whatever order or pages they have."""
+    return {name: Counter(tuple(r) for r in db.execute(f'SELECT * FROM "{name}"'))
+            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+
+def only_that_move(now, before):
+    """Is `now` the file `before` with one committed move and nothing else? Read off the batch that move committed with
+    its own rows, so it holds however the command that made it ended."""
+    new, old = rows(now), rows(before)
+    added = {name: new.get(name, Counter()) - old.get(name, Counter()) for name in new | old}
+    lost = {name: old.get(name, Counter()) - new.get(name, Counter()) for name in new | old}
+    if len(list(added.get("review_batches", Counter()).elements())) != 1:
+        return False
+    batch = now.execute("SELECT id,receipt FROM review_batches WHERE id NOT IN (SELECT value FROM json_each(?))",
+                        (json.dumps([r[0] for r in old.get("review_batches", Counter())]),)).fetchone()
+    receipt = json.loads(batch["receipt"])
+    if receipt.get("form") != FORM:
+        return False
+    written = set(receipt["written"].values())
+    moved = Counter((x["basis"], batch["id"]) for x in receipt["manifest"] if x["kind"] != "stays")
+    events = added.get("events", Counter())
+    if added.get("review_retired", Counter()) != moved or {r[0] for r in events} != written or len(list(events.elements())) != len(written):
+        return False
+    # The count of event numbers moves with the events written, and nothing else moves.
+    for name in new | old:
+        if name == "sqlite_sequence":
+            if written and ({k for k, _ in added[name]}, {k for k, _ in lost[name]} - {"events"}) != ({"events"}, set()):
+                return False
+            if written and dict(added[name].elements())["events"] != max(written) or not written and (added[name] or lost[name]):
+                return False
+        elif lost[name] or added[name] and name not in ("events", "review_batches", "review_retired"):
+            return False
+    return True

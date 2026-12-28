@@ -5,21 +5,21 @@ the first. The order of the steps is in docs/review-boundary.md. No original wor
 import argparse
 from collections import Counter
 from contextlib import closing, contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
 import sys
+import tempfile
 
 import review_migration as migration
 from store import Refused, Store
 
 
-class _Reading:
-    """What the list needs of a store while nothing may be written: the lookups of one task, and no schema of its own."""
-    def _task(self, db, ident):
-        return db.execute("SELECT * FROM tasks WHERE id=?", (ident,)).fetchone()
+class _Reading(Store):
+    """What the list needs of a store while nothing may be written: its lookups, with no connection and no schema of its own."""
+    def __init__(self):
+        pass
 
 
 def _write(files):
@@ -96,29 +96,23 @@ def status(path, args):
 
 
 def form_list(path, args):
-    """Reads only. The list has what can be moved as it is; what cannot stays, counted with the reason."""
-    store = _Reading()
+    """Reads only. The list has what can be moved as it is and, of the rest, why it stays."""
     with _look(path) as db:
-        found = [(x, why) for x, why in migration.forms(store, db) if args.owner in (None, x["owner"])]
-        rows = [x for x, why in found if not why]
-        words = [x | {"text": json.loads(db.execute("SELECT evidence FROM review_snapshot WHERE basis=?", (x["basis"],)).fetchone()[0])["text"],
-                      "stays": why} for x, why in found] if args.review else None
+        found = [x for x in migration.forms(_Reading(), db)
+                 if args.owner in (None, x["owner"]) and (not args.task or x["task"] in args.task)]
+        words = [x | {"text": json.loads(db.execute("SELECT evidence FROM review_snapshot WHERE basis=?", (x["basis"],)).fetchone()[0])["text"]}
+                 for x in found] if args.review else None
         left = migration.remaining(db)
-    _write([(args.manifest, rows)] + ([(args.review, words)] if args.review else []))
-    stays = Counter(why for _, why in found if why)
-    return {"items": len(rows), "owners": sorted({x["owner"] for x in rows}), "stays": dict(stays), "remaining": left}
+    _write([(args.manifest, found)] + ([(args.review, words)] if args.review else []))
+    stays = Counter(x["why"] for x in found if x["kind"] == "stays")
+    return {"items": len(found) - sum(stays.values()), "owners": sorted({x["owner"] for x in found}), "stays": dict(stays), "remaining": left}
 
 
 def form_approval(path, args):
     rows = _read(args.manifest)
     with _look(path) as db:
         migration.check_forms(_Reading(), db, rows)
-    return {"items": len(rows), "card": migration.form_card(rows)}
-
-
-def _digest(path):
-    with _look(path) as db:
-        return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
+    return {"items": sum(x["kind"] != "stays" for x in rows), "card": migration.form_card(rows)}
 
 
 def _copy(source, target):
@@ -126,8 +120,31 @@ def _copy(source, target):
         one.backup(other)
 
 
-def _mark(backup):
-    return backup.with_name(backup.name + ".applied")
+def _keep(path, backup):
+    """The file as it is now, at `backup`: whole or not there, so a command that died leaves nothing half made. One that
+    is there already is taken only if it holds exactly these records, as an earlier try that changed nothing left it."""
+    if backup.exists():
+        with _look(path) as now, _look(backup) as kept:
+            if migration.rows(now) != migration.rows(kept):
+                raise Refused(f"지금 파일과 다른 백업이 이미 있습니다. 덮어쓰지 않으니 다른 경로를 쓰세요: {backup}")
+        return False
+    fd, temp = tempfile.mkstemp(prefix=".keep-", dir=backup.parent)  # 0600
+    os.close(fd)
+    try:
+        _copy(path, temp)
+        with open(temp, "rb+") as done:
+            os.fsync(done.fileno())
+        os.link(temp, backup)  # never over a file that is there
+    finally:
+        os.unlink(temp)
+    return True
+
+
+def _restorable(path, backup):
+    if not backup.is_file():
+        return False
+    with _look(path) as now, _look(backup) as before:
+        return migration.only_that_move(now, before)
 
 
 def form_apply(path, args):
@@ -136,31 +153,28 @@ def form_apply(path, args):
         migration.cut_over(db)
         done = (db.execute("SELECT 1 FROM sqlite_master WHERE name='review_batches'").fetchone()
                 and db.execute("SELECT 1 FROM review_batches WHERE manifest_hash=?", (migration.rv.digest(migration.canonical(rows)),)).fetchone())
-    if not done:  # the file as it is now, before anything of this command touches it
-        if _mark(args.backup).exists():  # found only after the change, it would make a change that was made look failed
-            raise Refused(f"지난 이행의 표시가 남아 있습니다. 다른 백업 경로를 쓰세요: {_mark(args.backup)}")
-        os.close(os.open(args.backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        _copy(path, args.backup)
+    made = not done and _keep(path, args.backup)  # the file as it is now, before anything of this command touches it
     try:
         receipt = migration.apply_forms(Store(path, set), rows, args.decision)
-    except BaseException:
-        if not done:
+    except Refused:  # said before anything was committed, so this copy is of no use; after any other end it stays
+        if made:
             os.unlink(args.backup)
         raise
-    if not done:
-        _write([(_mark(args.backup), _digest(path))])
-    return {"applied": len(receipt["manifest"]), "decision": receipt["decision"], "already": bool(done)}
+    return {"applied": sum(x["kind"] != "stays" for x in receipt["manifest"]), "decision": receipt["decision"], "already": bool(done),
+            "restorable": _restorable(path, args.backup)}
 
 
 def form_restore(path, args):
-    """Puts back the copy `form-apply` made, only while the file is still exactly what that left. Later records are never written over."""
-    mark = _mark(args.backup)
-    if not args.backup.is_file() or not mark.is_file():
-        raise Refused("이 백업으로 마친 이행 기록이 없습니다.")
-    if _digest(path) != _read(mark):
-        raise Refused("이행 뒤에 바뀐 기록이 있어 되돌리지 않았습니다. 지금 파일을 보존하고 별도 복구 계획을 검토하세요.")
+    """Puts back the copy `form-apply` made, only while the file is that copy and the one committed move. What was written
+    since is never written over. Nothing but the two files is needed, so it works however the apply ended."""
+    if not args.backup.is_file():
+        raise Refused("백업 파일이 없습니다.")
+    with _look(path) as now, _look(args.backup) as before:
+        if migration.rows(now) == migration.rows(before):
+            return {"restored": False, "already": True}
+        if not migration.only_that_move(now, before):
+            raise Refused("이 백업 뒤에 이행 말고도 바뀐 기록이 있거나 이 백업의 이행이 아니어서 되돌리지 않았습니다. 지금 파일을 보존하고 별도 복구 계획을 검토하세요.")
     _copy(args.backup, path)
-    mark.unlink()
     return {"restored": True}
 
 
@@ -189,6 +203,7 @@ def main(argv=None):
     one.add_argument("--manifest", type=Path, required=True, help="new file for the list")
     one.add_argument("--review", type=Path, help="new file with the original words and why the others stay")
     one.add_argument("--owner", help="the list of one assistant: a card approves only its own")
+    one.add_argument("--task", action="append", help="only this piece of work, whole; may be given again")
     one.set_defaults(run=form_list)
     one = sub.add_parser("form-approval", help="the decision card for such a list")
     one.add_argument("--manifest", type=Path, required=True)
