@@ -1,4 +1,5 @@
-"""The rows of the list of conversations: as high as the name needs and no higher, and every kind of state in a place of its own that is there also when empty.
+"""The rows of the list of conversations: as high as the name needs and no higher, a name over the whole width, the walk as a ring around the node,
+and the turn, the envelope and the buttons in places that are there also when empty.
 Needs playwright, Chrome and playwright's WebKit; skipped without them."""
 
 from datetime import datetime, timedelta, timezone
@@ -18,7 +19,7 @@ WRONG = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r)
   const out = [], name = r.querySelector("strong").textContent, at = (e) => e.getBoundingClientRect(), places = at(r.querySelector(".marks"));
   const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
   for (const b of r.querySelectorAll(".marks .badge")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
-  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (!b.closest(".row-acts") && meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
+  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
   if (at(r).right > innerWidth || r.scrollWidth > r.clientWidth + 1) out.push([name, "over the edge"]);
   return out; })"""
 
@@ -70,25 +71,61 @@ class Sidebar(SidebarBase):
                 before = page.evaluate(BOXES)
                 one = 46 if width < 500 else 45  # one line of a name, and one of the time
                 self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
-                self.assertEqual({len(r["places"]) for r in before}, {3})
+                self.assertEqual({len(r["places"]) for r in before}, {2})
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
                 self.assertEqual(len(columns([r for r in before if not r["root"]], 0)), 1, before)  # each state in its column
-                self.assertEqual(len(columns(before, 1)), 1, before)  # what is new and what goes on also on the first row, which has its buttons beside the name
+                self.assertEqual(len(columns(before, 0)), 1, before)  # also on the first row, which has its buttons beside the name
                 self.assertEqual(len({r["height"] - r["when"][1] for r in before}), 1, before)  # one line or two of a name: the time is as far from the foot
                 self.assertEqual(page.evaluate(WRONG), [])
                 chat = ids["여행"] if width == 320 else ids["숙소"] if width == 390 else ids[LONG]
                 name = next(n for n, i in ids.items() if i == chat)
                 task = self.work(chat, f"일 {width}")
                 self.again(page)
-                row(name).get_by_role("img", name="진행 중인 작업 1개").wait_for()
+                row(name).locator(".walk-ring[data-walk=doing]").wait_for()  # its default step, taken up
                 self.assertEqual(page.evaluate(BOXES), before)
                 self.s.done("elm", task, 1, "completed", "요약")
                 self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
-                row(name).get_by_role("img", name="남은 걸음 2").wait_for()
-                self.assertEqual(row(name).locator(".marks .badge").count(), 3)  # the user's turn, something to read and steps at once
-                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent.replace(/\\d+/, 'n'))"), ["내 차례 n", "새 글 n", "남음 n"])
+                row(name).locator(".mail.is-new").wait_for()
+                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent)"), ["내 차례", ""])  # the user's turn in words, the envelope beside it
+                self.assertIn("걸음 남음", row(name).locator(".chat-row").text_content())
+                self.assertEqual(row(name).locator(".walk-ring").count(), 1)
                 self.assertEqual((page.evaluate(BOXES), page.evaluate(WRONG), errors), (before, [], []))
+                page.context.close()
+
+    def test_the_walk_is_one_ring_and_what_is_folded_a_number_under_the_node(self):
+        ids = self.grow("여행", ("숙소", "여행"), "걸음 없음")
+        steps = lambda *changes: self.c.change_steps("elm", ids["여행"], self.c.steps("elm", ids["여행"])["version"] if self.c.steps("elm", ids["여행"])["version"] else 0, "걸음", list(changes))
+        out = steps({"do": "add", "text": "하나"}, {"do": "add", "text": "둘"})
+        first, second = (x["step"] for x in out["steps"])
+        for width in (320, 390, 1280):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width, color_scheme="dark" if width == 390 else "light")
+                walked = lambda: row("여행").locator(".walk-ring").get_attribute("data-walk")
+                for changes, walk, said in (
+                        ([{"do": "status", "step": first, "status": "todo"}], "todo", "걸음 남음"),
+                        ([{"do": "status", "step": first, "status": "doing", "evidence": "시작"}], "doing", "걸음 진행 중"),
+                        ([{"do": "status", "step": first, "status": "done", "evidence": "확인"}, {"do": "status", "step": second, "status": "dropped", "evidence": "그만둠"}], "done", "남은 걸음 없음")):
+                    if self.c.steps("elm", ids["여행"])["steps"][0]["status"] != changes[0]["status"]:
+                        steps(*changes)
+                    self.again(page)
+                    self.until(walk, walked)
+                    self.assertIn(said, row("여행").locator(".chat-row").text_content())
+                    self.assertEqual(row("여행").locator(".arrow").get_attribute("title"), said)
+                    self.assertEqual(row("걸음 없음").locator(".walk-ring").count(), 0)
+                    self.assertEqual(page.evaluate(WRONG), [])
+                self.assertEqual(row("여행").locator(".num.kids").count(), 0)  # open: no number
+                wide = row("여행").locator("strong").bounding_box()["width"]
+                row("여행").locator(".arrow").focus()
+                page.keyboard.press("Enter")
+                kids, arrow = row("여행").locator(".num.kids"), row("여행").locator(".arrow").bounding_box()
+                at = kids.bounding_box()
+                self.assertEqual((kids.inner_text(), row("여행").locator("strong").bounding_box()["width"]), ("1", wide))
+                self.assertAlmostEqual(at["x"] + at["width"] / 2, arrow["x"] + arrow["width"] / 2, delta=1)
+                self.assertLessEqual(at["y"] + at["height"], row("여행").bounding_box()["y"] + row("여행").bounding_box()["height"])
+                page.keyboard.press("Enter")
+                steps({"do": "status", "step": first, "status": "todo"}, {"do": "status", "step": second, "status": "todo"})
+                self.assertEqual(errors, [])
                 page.context.close()
 
     def test_folded_and_drafts_and_hidden_keep_the_same_places(self):
@@ -173,6 +210,7 @@ class Sidebar(SidebarBase):
                     before = page.evaluate(BOXES)
                     row.hover()
                     self.assertEqual(page.evaluate(BOXES), before)  # nothing moves to make room
+                    self.assertEqual((page.evaluate(WRONG), row.locator(".mail").is_visible()), ([], True))  # nor is anything covered
                     self.assertEqual(row.evaluate("""(r) => { const link = r.querySelector(".chat-row"), at = (e) => e.getBoundingClientRect(), words = document.createRange();
                       words.selectNodeContents(r.querySelector("strong"));
                       const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;

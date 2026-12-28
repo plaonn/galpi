@@ -138,7 +138,10 @@ class Steps:
         return counts
 
     def _stepped(self, db, row):
-        """Default homes already have task badges. Do not announce them a second time."""
+        """steps: default homes already have task badges, so they are not counted a second time.
+        walk: the one state of the whole list, over every live step; a step that only stopped still remains. No live step, no walk.
+        Each step's state is _progress's, as in the list of steps. So for a step still following its task, an acknowledged task
+        reads as doing, which does not show that the work has started. A later change to that rule belongs in _progress."""
         chat = number(row["id"], "H")
         if not self._list_version(db, chat):
             return {}
@@ -146,7 +149,9 @@ class Steps:
         for s in db.execute("SELECT * FROM steps WHERE chat=? AND removed_at IS NULL AND mode<>'auto'", (chat,)):
             progress, awaits = self._progress(db, s)
             rows.append({"progress": progress, "awaits": awaits})
-        return {"steps": self._steps_sum(rows)}
+        found = {s["progress"] for s in self._progress_list(db, chat)}
+        walk = "doing" if "doing" in found else "todo" if found - {"done", "dropped"} else "done" if found else None
+        return {"steps": self._steps_sum(rows)} | ({"walk": walk} if walk else {})
 
     def _current_sequence(self, rows):
         return next((s["position"] + 1 for s in rows if s["progress"] in ("todo", "doing")), None)

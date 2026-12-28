@@ -485,7 +485,7 @@ class Rows(Page):
                 one = 46 if width < 500 else 45
                 self.assertEqual((row("짧은 이름").locator(".marks .badge").count(), [row(n).bounding_box()["height"] for n in ("짧은 이름", "숙소", self.LONG)]), (0, [one, one, one + 20]))  # as high with nothing as with something
                 self.assertAlmostEqual(row(self.LONG).locator("strong").bounding_box()["height"], 40, delta=1)
-                self.assertEqual(row("숙소").locator(".num.work").get_attribute("aria-label"), "진행 중인 작업 1개")
+                self.assertEqual(row("숙소").locator(".walk-ring").get_attribute("data-walk"), "doing")  # its task has a step of its own, taken up
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
@@ -494,9 +494,10 @@ class Rows(Page):
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
         page, names, row = self.list_at(344)
-        self.assertEqual(row("숙소").locator(".marks").inner_text().split(), "내 차례 1 새 글 2".split())
+        marked = lambda r: (r.locator(".marks").inner_text().split(), [e.get_attribute("aria-label") for e in r.locator(".marks [role=img]").all()])
+        self.assertEqual(marked(row("숙소")), (["내", "차례"], ["내 차례 1", "새 메시지 2"]))
         row(self.LONG).locator(".arrow").click()
-        self.assertEqual(row(self.LONG).locator(".marks").inner_text().split(), "내 차례 +1 새 글 +2".split())
+        self.assertEqual(marked(row(self.LONG)), (["내", "차례"], ["하위 내 차례 1", "하위 새 메시지 2"]))
         self.assertEqual(page.evaluate(self.CUT), [])
         page.goto(self.url + f"#chat/{deep}")
         page.locator(".path").wait_for()
@@ -513,7 +514,7 @@ class Rows(Page):
                 self.assertNotIn("기본 대화", page.locator("body").inner_text())
                 root = row("elm")
                 self.assertEqual((root.locator(".avatar").count(), root.locator(".put, .row-more, .graft").count(), row("lark").locator(".arrow").count()), (1, 0, 0))
-                self.assertEqual(root.locator(".marks").inner_text().split(), "내 차례 1 새 글 1".split())
+                self.assertEqual([e.get_attribute("aria-label") for e in root.locator(".marks [role=img]").all()], ["내 차례 1", "새 메시지 1"])
                 self.assertEqual(row("lark").locator(".marks .badge").count(), 0)  # nothing of the one is on the other
                 root.locator(".arrow").focus()
                 page.keyboard.press("Enter")

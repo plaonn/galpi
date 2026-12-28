@@ -132,7 +132,7 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .swatches input[type=color] { width: 44px; height: 44px; padding: 2px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); cursor: pointer; }
 .btn.reset { justify-self: start; }
 /* a row is as high as its name, one line or two, and the line of the time below it; the places for what state it is in are at the right of those lines */
-.chat-row { display: flex; align-items: flex-start; flex: 1; min-width: 0; padding: calc(var(--mid) - 10px) calc(2px + var(--acts)) var(--foot) 6px; border-radius: 10px; position: relative; }
+.chat-row { display: flex; align-items: flex-start; flex: 1; min-width: 0; padding: calc(var(--mid) - 10px) 2px var(--foot) 6px; border-radius: 10px; position: relative; }
 .chat-row::after { content: ""; position: absolute; right: 4px; bottom: 0; left: 6px; border-bottom: 1px solid var(--line); } .root > .chat-row::after { left: var(--gut); } .chat-row[aria-current]::after { content: none; }
 .root > .chat-row { padding-left: 0; } .root > .chat-row > .node { align-self: flex-start; height: 20px; } .root h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; } .root h2 strong { display: block; font-weight: 700; } .root .row-body { padding-left: 6px; } .root small { color: var(--bad); font-weight: 500; }
 .root .acts > .link { flex: none; width: 52px; height: var(--btn); padding-block: 0; } .root .acts > .arrow { height: var(--btn); }
@@ -155,23 +155,28 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .here > :is(.node, .arrow)::before { background: var(--hue); } .on > .here > .arrow { color: #fff; }
 .root > .chat-row > .node::before { content: none; } .root .acts > .arrow { width: 34px; } .root .acts > .arrow::before { content: none; } .root .acts > .arrow:hover { background: #f0ece3; }
 .on > .root .avatar { box-shadow: 0 0 0 2px var(--soft), 0 0 0 3.5px var(--hue); }
-/* the name takes as many lines as it needs, two at most; the time keeps the line below it; what only goes on is a small number beside the time */
-.row-body { flex: 1; min-width: 0; } .chat-row .row-top { align-items: flex-start; max-height: 40px; margin-right: calc(var(--mine) + 2px); overflow: hidden; } .chat-row .row-top > strong { display: -webkit-box; line-height: 20px; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.row-sub { display: flex; align-items: center; gap: 6px; height: 16px; margin-right: calc(var(--slots) + 2px); overflow: hidden; color: var(--dim); font-size: 12px; line-height: 16px; white-space: nowrap; } .root .row-sub { padding: 0; } .row-sub > * { flex: none; } .draft .row-sub { display: block; margin-right: 0; text-overflow: ellipsis; }
+/* the name takes as many lines as it needs, two at most; the time keeps the line below it; talk and work without a walk are said beside the time */
+.row-body { flex: 1; min-width: 0; } .chat-row .row-top { align-items: flex-start; max-height: 40px; overflow: hidden; } .chat-row .row-top > strong { display: -webkit-box; line-height: 20px; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.row-sub { display: flex; align-items: center; gap: 6px; height: 16px; margin-right: calc(var(--mine) + var(--controls) + 22px); overflow: hidden; color: var(--dim); font-size: 12px; line-height: 16px; white-space: nowrap; } .root .row-sub { padding: 0; } .row-sub > * { flex: none; } .draft .row-sub { display: block; margin-right: 0; text-overflow: ellipsis; }
 .away-mark { font-weight: 650; } .away-mark svg { width: 10px; height: 10px; margin-right: 3px; vertical-align: -1px; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
-/* the places, always there: the user's turn beside the first line of the name, what is new and what goes on beside the time. --mine, --slots: their widths;
-   Wide enough for one digit, or +one, also in Noto Sans CJK, which runs wider than the Apple fonts.
-   --acts: the column kept for the menu of a row where there is a finger. A first row, which has its buttons beside the name, has all three in one line beside the time */
-.chats { --mine: 58px; --slots: 92px; --acts: 0px; --foot: 5px; }
-.marks { position: absolute; top: calc(var(--mid) - 8px); right: calc(2px + var(--acts)); bottom: var(--foot); display: grid; grid-template-columns: 48px 42px; grid-template-rows: 16px 16px; align-content: space-between; column-gap: 2px; }
-.slot[data-slot=mine] { grid-column: 1 / -1; justify-self: end; width: var(--mine); }
-.root .marks, .tucked-head .marks { top: auto; grid-template-columns: var(--mine) 48px 42px; grid-template-rows: 16px; } :is(.root, .tucked-head) .slot[data-slot=mine] { grid-column: auto; }
-.slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; min-width: 0; }
+/* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, the envelope, and what can be
+   done with the row. --mine: the width of the first; --controls: of the last, three buttons under a mouse, the menu alone for a finger */
+.chats { --mine: 46px; --controls: 76px; --foot: 5px; }
+.marks { position: absolute; right: calc(var(--controls) + 4px); bottom: var(--foot); display: flex; gap: 2px; }
+.slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; }
+.slot[data-slot=mine] { width: var(--mine); } .slot[data-slot=new] { justify-content: center; width: 16px; }
 .draft .marks { display: none; }
-.marks .badge { padding: 0 3px; font-size: 10.5px; line-height: 16px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; } .marks .badge.below { border: 1px dashed; line-height: 14px; }
-.num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; } .num.kids::before { content: "⑂"; font-size: 13px; }
-@media (forced-colors: active) { .marks .badge { border: 1px solid; line-height: 14px; } .marks .badge.below { border-style: dashed; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
+.marks .badge { padding: 0 3px; font-size: 10.5px; line-height: 16px; letter-spacing: -.02em; white-space: nowrap; } .marks .badge.below { border: 1px dashed; line-height: 14px; }
+.mail { display: flex; } .mail svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; } .mail.is-read { color: var(--line2); }
+.mail.is-new { color: var(--accent); } .mail.is-new rect { fill: currentColor; } .mail.is-new .flap { stroke: var(--surface); } .mail.is-below rect { fill: none; stroke-dasharray: 3 1.6; } .mail.is-below .flap { stroke: currentColor; }
+.num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
+/* how many branches are folded away: under the node, taking nothing from the name */
+.num.kids { position: absolute; z-index: 1; top: calc(var(--mid) + 12px); left: 0; justify-content: center; width: var(--gut); height: 10px; font-size: 10px; font-weight: 650; line-height: 10px; }
+/* the walk, around the node and not in it: the node keeps the colour of its assistant and lineage. Told apart by shape too: broken, open, closed */
+.walk-ring { grid-area: 1 / 1; place-self: center; width: 17px; height: 17px; border: 1.5px solid; border-radius: 50%; pointer-events: none; } .arrow .walk-ring { width: 23px; height: 23px; }
+.walk-ring[data-walk=todo] { border-style: dashed; color: #77736a; } .walk-ring[data-walk=doing] { border-width: 2px; border-top-color: transparent; color: #0e7490; transform: rotate(45deg); } .walk-ring[data-walk=done] { color: #15803d; }
+@media (forced-colors: active) { .walk-ring[data-walk=doing] { border-style: dotted; } .marks .badge { border: 1px solid; line-height: 14px; } .marks .badge.below { border-style: dashed; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .row-top { display: flex; align-items: center; gap: 8px; }
 .row-top strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .row-top time { flex: none; color: var(--dim); font-size: 12px; }
@@ -479,12 +484,11 @@ dialog h2 { font-size: 18px; }
 .offline::before { content: "연결이 끊겼어요. 보이는 내용은 최신이 아닐 수 있어요."; position: fixed; inset: 0 0 auto; z-index: 30; padding: 6px; background: var(--bad); color: #fff; font-size: 13px; text-align: center; }
 
 /* what can be done with a branch: icons where there is a mouse, a menu that always shows where there is a finger.
-   With a mouse they come up at the right edge on the line of the time, over the places there, so that a press on the name or on the middle of a row still opens it */
+   With a mouse they come up at the end of the line of the time, in room kept for them after the envelope, so that nothing is covered or moved */
 .branch-row:not(.root):hover > .chat-row:not([aria-current]) { background: #f0ece3; }
-.row-acts { position: absolute; z-index: 2; right: 2px; bottom: 1px; display: flex; gap: 2px; border-radius: 8px; }
+.row-acts { position: absolute; z-index: 2; right: 2px; bottom: calc(var(--foot) - 2px); display: flex; gap: 2px; border-radius: 8px; }
 .row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
 /* under the pointer, the keyboard or its own menu. A row that is only the open one shows none */
-.branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts { background: #f0ece3; box-shadow: -16px 0 0 #f0ece3; } .branch-row.here:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts { background: var(--surface); box-shadow: -16px 0 0 var(--surface); }
 .branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
 .put svg { display: block; } .row-acts > .row-more { padding-bottom: 7px; font-size: 18px; font-weight: 700; line-height: 1; } .row-acts > .sprout:hover { color: var(--accent); }
 .row-menu { position: fixed; inset: auto; min-width: 168px; max-width: calc(100vw - 16px); margin: 0; padding: 4px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgb(28 27 24 / .18); }
@@ -493,16 +497,16 @@ dialog h2 { font-size: 18px; }
 /* the first row has its buttons in sight, on the line of the name of the assistant; the places are on the line below, where they are on every row.
    --btn: the height of those buttons; --buttons: the width they take from the name */
 .branch-row.root { --mid: 14px; --btn: 30px; --buttons: 118px; } .branch-row.root:has(.acts > .arrow) { --buttons: 152px; } .branch-row.root.gone { --buttons: 30px; }
-.root .row-top { height: 20px; margin-right: calc(var(--buttons) - var(--acts)); } .root h2 strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .root .row-sub { margin-top: calc(var(--btn) - var(--mid) - 10px); margin-right: calc(var(--mine) + var(--slots) + 4px); }
+.root .row-top { height: 20px; margin-right: var(--buttons); } .root h2 strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .root .row-sub { margin-top: calc(var(--btn) - var(--mid) - 10px); }
 .acts { position: absolute; top: 0; right: 0; display: flex; align-items: flex-start; }
 .sprout.stays { display: grid; flex: none; place-items: center; padding: 0; border: 0; border-radius: 8px; width: 36px; height: var(--btn); background: none; color: var(--accent); opacity: 1; } .sprout.stays:hover { background: #f0ece3; } .btn.icon svg { display: block; margin: auto; }
 .who-more { flex: none; width: 30px; height: var(--btn); padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; font-weight: 700; } .who-more:hover { background: #f0ece3; }
 .tucked { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 4px; }
-.tucked-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; padding: 0 calc(2px + var(--acts)) 0 12px; border: 0; border-radius: 10px; background: none; color: var(--dim); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; } .tucked-head:hover { background: #f0ece3; }
-.tucked-head .marks { position: static; flex: none; } .tucked-name { flex: 1; min-width: 0; } .tucked-name::before { content: "▸ "; } .tucked-head[aria-expanded="true"] .tucked-name::before { content: "▾ "; }
+.tucked-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 44px; padding: 0 2px 0 12px; border: 0; border-radius: 10px; background: none; color: var(--dim); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; } .tucked-head:hover { background: #f0ece3; }
+.tucked-head .marks { position: static; flex: none; margin-right: var(--controls); } .tucked-name { flex: 1; min-width: 0; } .tucked-name::before { content: "▸ "; } .tucked-head[aria-expanded="true"] .tucked-name::before { content: "▾ "; }
 .draft strong { color: var(--dim); font-style: italic; font-weight: 500; } .draft > .node::before { background: var(--surface); border-style: dashed; }
 .project { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; } .project > .fold { grid-column: 1 / -1; } .project b { overflow-wrap: anywhere; } .menu .project > .edit { display: grid; place-items: center; padding: 0 14px; color: var(--dim); }
-@media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: 0; bottom: 0; background: none; box-shadow: none; } .branch-row > .row-acts > .row-more { width: 44px; height: 100%; min-height: 44px; background: none; opacity: 1; } .chats { --acts: 44px; --foot: 2px; }
+@media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { bottom: 0; } .branch-row > .row-acts > .row-more { align-items: end; width: 44px; height: 44px; padding-bottom: 4px; background: none; opacity: 1; } .chats { --controls: 44px; --foot: 2px; }
   .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root:has(.acts > .arrow) { --buttons: 184px; } .branch-row.root.gone { --buttons: 44px; } }
 #away { position: fixed; bottom: 52px; left: 10px; z-index: 15; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 300px; }
 .went { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding: 0 4px 0 14px; border-radius: 12px; background: var(--text); color: #fff; font-size: 14px; box-shadow: 0 6px 18px rgb(28 27 24 / .25); } .went > * { flex: none; }
