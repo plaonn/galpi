@@ -115,6 +115,18 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
+## The work view of the inbox
+
+`inbox` without `view` (or `view="full"`) is the inbox as before, in the same order. `view="work"` is one list of what the assistant has in front of it, made by `work_view.py`.
+
+- **Rows:** `lane`, `act`, `ref`, `turn`, `chat` (only one of the caller's own), `since`; for a task `title` (60 characters) and `next` (80); `asks`, `on`, `by`, `wake`, `late`, `new` where they apply. No message text and no conversation title.
+- **Order:** `do`, `wait`, `info`. In `do`, replies come first, in branch order only: branches below before the branch they hang under, siblings as on the user's screen, the base conversation last. The rest follows with late work first, then branch order; nothing comes before work it waits for.
+- **Acts in `do`:** `reply`, `receive`, `review`, `check` (own work past its next check), `continue`, `step` (steps nobody is coming back to), `ask_again` (a talked-over review), `unstick` (a request that has stopped), `look` (tracking or a watch that is due, failing or past its end). Rows of `wait` and `info` say `look`.
+- **Dependencies:** an open subtask, or a step somebody added or moved ahead. Where a branch hangs is none, nor is the place the program gave an arriving task. An open decision, or a question the caller asked, is listed in `asks` and alone holds nothing back; work whose turn is the user's waits. Waiting for somebody outside is not recorded yet: such work stays in `do`.
+- **Times:** `wake` of a row is its next recorded time; `wake` of the answer is the earliest one ahead. `oldest` is the row of `do` or `wait` with the earliest `since`, also when it is on another page.
+- **Pages:** 15 rows by default, 200 at most, with `total`, `remaining` and `counts`. `next` names how many rows were read and a fingerprint of their `(ref, turn, act, lane)`; pass it as `after`. If those changed or moved, the answer starts from the head with `restarted: true` and at least 100 rows. A row may be given twice; none is passed over.
+- **Read only:** the view runs where SQLite refuses writes. It does not settle an overdue watch, mark anything read, seen or received, or wake the delivery loop. A recent result stays `new` until the full inbox is read. Signing in is recorded as for any call.
+
 ## What is left of a branch
 
 `inbox` keeps its fields and order; `orphans` is added only when there is something to name (below). No new argument. The tool contract digest changed, so clients compare it and refresh their tool list.

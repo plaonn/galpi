@@ -57,6 +57,7 @@ import recovery
 import review as rv
 from kept import Told
 from branches import SHOWN_UNCONFIRMED, Branches
+from work_view import WorkView
 from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
 from purpose import NOTE as PURPOSE_NOTE, Purposes, told as told_purpose, wanted as wanted_purpose
@@ -527,7 +528,7 @@ def within(above, extra=None):
     return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
 
 
-class Chats(Cards, Files, Purposes, Branches, Steps, ct.Contracts):
+class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def __init__(self, store, registered=None, journal=None, journal_key=None, checkpoint=None):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""

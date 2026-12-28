@@ -94,6 +94,30 @@ class RecoveryConfirmationGate(unittest.TestCase):
             now=self.now[0],
         )
 
+    def test_the_work_view_reads_a_restored_store_as_it_was_and_writes_nothing(self):
+        store, chats, hooks = self._open_stack(self.data)
+        branch = chats.open("elm", "작업 보기")["id"]
+        chats.say(branch, "초안 써 줘")
+        for title in ("가", "나", "다"):
+            store.create_task("lark", title, "g", "d", "elm")
+        first = chats.work_view("elm", limit=2)
+        self._backup_and_restore()
+
+        def dump(data):
+            with closing(sqlite3.connect(data / "handoff.sqlite3")) as db:
+                return list(db.iterdump())
+
+        for confirmed in (False, True):
+            if confirmed:
+                confirm(self.restored, now=self.now[0])
+            _, restored, _ = self._open_stack(self.restored)
+            before = dump(self.restored)
+            again = restored.work_view("elm", limit=2)
+            rest = restored.work_view("elm", after=first["next"])
+            self.assertEqual(again["total"], first["total"])
+            self.assertEqual((again["items"], again["next"], "restarted" in rest), (first["items"], first["next"], False))
+            self.assertEqual(dump(self.restored), before)
+
     def test_leftover_steps_from_before_the_restore_are_not_told_again(self):
         store, chats, hooks = self._open_stack(self.data)
         self._subscribe(hooks, "elm")
