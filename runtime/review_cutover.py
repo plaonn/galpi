@@ -3,7 +3,9 @@
 Nothing here can tell whether the server is stopped or a backup exists, and `--writes-stopped` is only your word for
 the first. The order of the steps is in docs/review-boundary.md. No original words are printed."""
 import argparse
+from collections import Counter
 from contextlib import closing, contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,12 @@ import sys
 
 import review_migration as migration
 from store import Refused, Store
+
+
+class _Reading:
+    """What the list needs of a store while nothing may be written: the lookups of one task, and no schema of its own."""
+    def _task(self, db, ident):
+        return db.execute("SELECT * FROM tasks WHERE id=?", (ident,)).fetchone()
 
 
 def _write(files):
@@ -82,6 +90,80 @@ def apply(path, args):
     return {"applied": len(receipt["manifest"]), "decision": receipt["decision"]}
 
 
+def status(path, args):
+    with _look(path) as db:
+        return migration.remaining(db)
+
+
+def form_list(path, args):
+    """Reads only. The list has what can be moved as it is; what cannot stays, counted with the reason."""
+    store = _Reading()
+    with _look(path) as db:
+        found = [(x, why) for x, why in migration.forms(store, db) if args.owner in (None, x["owner"])]
+        rows = [x for x, why in found if not why]
+        words = [x | {"text": json.loads(db.execute("SELECT evidence FROM review_snapshot WHERE basis=?", (x["basis"],)).fetchone()[0])["text"],
+                      "stays": why} for x, why in found] if args.review else None
+        left = migration.remaining(db)
+    _write([(args.manifest, rows)] + ([(args.review, words)] if args.review else []))
+    stays = Counter(why for _, why in found if why)
+    return {"items": len(rows), "owners": sorted({x["owner"] for x in rows}), "stays": dict(stays), "remaining": left}
+
+
+def form_approval(path, args):
+    rows = _read(args.manifest)
+    with _look(path) as db:
+        migration.check_forms(_Reading(), db, rows)
+    return {"items": len(rows), "card": migration.form_card(rows)}
+
+
+def _digest(path):
+    with _look(path) as db:
+        return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
+
+
+def _copy(source, target):
+    with closing(sqlite3.connect(source)) as one, closing(sqlite3.connect(target)) as other:
+        one.backup(other)
+
+
+def _mark(backup):
+    return backup.with_name(backup.name + ".applied")
+
+
+def form_apply(path, args):
+    rows = _read(args.manifest)
+    with _look(path) as db:
+        migration.cut_over(db)
+        done = (db.execute("SELECT 1 FROM sqlite_master WHERE name='review_batches'").fetchone()
+                and db.execute("SELECT 1 FROM review_batches WHERE manifest_hash=?", (migration.rv.digest(migration.canonical(rows)),)).fetchone())
+    if not done:  # the file as it is now, before anything of this command touches it
+        if _mark(args.backup).exists():  # found only after the change, it would make a change that was made look failed
+            raise Refused(f"지난 이행의 표시가 남아 있습니다. 다른 백업 경로를 쓰세요: {_mark(args.backup)}")
+        os.close(os.open(args.backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        _copy(path, args.backup)
+    try:
+        receipt = migration.apply_forms(Store(path, set), rows, args.decision)
+    except BaseException:
+        if not done:
+            os.unlink(args.backup)
+        raise
+    if not done:
+        _write([(_mark(args.backup), _digest(path))])
+    return {"applied": len(receipt["manifest"]), "decision": receipt["decision"], "already": bool(done)}
+
+
+def form_restore(path, args):
+    """Puts back the copy `form-apply` made, only while the file is still exactly what that left. Later records are never written over."""
+    mark = _mark(args.backup)
+    if not args.backup.is_file() or not mark.is_file():
+        raise Refused("이 백업으로 마친 이행 기록이 없습니다.")
+    if _digest(path) != _read(mark):
+        raise Refused("이행 뒤에 바뀐 기록이 있어 되돌리지 않았습니다. 지금 파일을 보존하고 별도 복구 계획을 검토하세요.")
+    _copy(args.backup, path)
+    mark.unlink()
+    return {"restored": True}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="directory with the database")
@@ -101,6 +183,26 @@ def main(argv=None):
     one.add_argument("--decision", required=True, help="D-number of the card the user answered")
     one.add_argument("--writes-stopped", action="store_true", required=True)
     one.set_defaults(run=apply)
+    one = sub.add_parser("status", help="what still needs an old reader of the server; reads only")
+    one.set_defaults(run=status)
+    one = sub.add_parser("form-list", help="once: list the old-form records that can be moved to the present form; reads only")
+    one.add_argument("--manifest", type=Path, required=True, help="new file for the list")
+    one.add_argument("--review", type=Path, help="new file with the original words and why the others stay")
+    one.add_argument("--owner", help="the list of one assistant: a card approves only its own")
+    one.set_defaults(run=form_list)
+    one = sub.add_parser("form-approval", help="the decision card for such a list")
+    one.add_argument("--manifest", type=Path, required=True)
+    one.set_defaults(run=form_approval)
+    one = sub.add_parser("form-apply", help="move one approved list, once")
+    one.add_argument("--manifest", type=Path, required=True)
+    one.add_argument("--decision", required=True, help="D-number of the card the user answered")
+    one.add_argument("--backup", type=Path, required=True, help="new file for the database as it is before")
+    one.add_argument("--writes-stopped", action="store_true", required=True)
+    one.set_defaults(run=form_apply)
+    one = sub.add_parser("form-restore", help="put that file back, if nothing was written since")
+    one.add_argument("--backup", type=Path, required=True)
+    one.add_argument("--writes-stopped", action="store_true", required=True)
+    one.set_defaults(run=form_restore)
     args = parser.parse_args(argv)
     path = args.data / "handoff.sqlite3"
     if not path.is_file():
