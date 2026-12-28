@@ -38,6 +38,9 @@ class FakeHooks:
 
 
 class FakeChats:
+    def prioritized(self, me, inbox):
+        return inbox
+
     def waiting(self, me):
         return [{"chat": "H-1", "me": me}]
 

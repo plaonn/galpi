@@ -56,6 +56,7 @@ from look_back import DECIDED
 import recovery
 import review as rv
 from kept import Told
+from branches import SHOWN_UNCONFIRMED, Branches
 from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
 from files import SCHEMA as FILES, Files
 from purpose import NOTE as PURPOSE_NOTE, Purposes, told as told_purpose, wanted as wanted_purpose
@@ -166,8 +167,8 @@ QUESTION_END = ENDED.format("q.ref", "q.at", "'C-'||q.id", "1")
 SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing and is no news
 # What can still be going on in a conversation when it is to be put away. The user is asked about it and may put it away all the
 # same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
-HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
-ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
+HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래", "steps": "남은 걸음"}
+ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks", "steps")
 ANSWERED, ANSWERS = "‘{}’에는 이렇게 답했어: {}", {"grant": "허용", "deny": "허용하지 않음"}  # for the two buttons of a permission question
 USE_BUTTONS = "권한을 묻는 {}에는 버튼으로만 답합니다. 아직 {}하지 않았습니다. 적은 말은 ‘직접 쓰기 · 물어보기’로 보내 주세요."
 STALE_SCREEN = "화면이 바뀌어 아직 정하지 않았습니다. 새로고침해 각 선택이 허용인지 확인하고 다시 골라 주세요."
@@ -524,7 +525,7 @@ def within(above, extra=None):
     return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
 
 
-class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
+class Chats(Cards, Files, Purposes, Branches, Steps, ct.Contracts):
     def __init__(self, store, registered=None, journal=None, journal_key=None, checkpoint=None):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
@@ -1169,10 +1170,15 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
 
     def waiting(self, me):
         """Which conversations wait for me. No text and no title: what was said stays inside its own conversation."""
-        return self._run(lambda db, now: [
-            {"chat": f"H-{c['id']}", "messages": c["n"], "since": stamp(c["since"])} for c in db.execute(
-                "SELECT c.id,COUNT(*) n,MIN(m.at) since FROM chats c JOIN messages m ON m.chat=c.id"
-                " WHERE c.who=? AND m.sender=? AND m.handled_at IS NULL GROUP BY c.id ORDER BY since", (me, USER))])
+        return self._run(lambda db, now: self._waiting(db, me, now))
+
+    def _waiting(self, db, me, now):
+        """Those silent for too long first, oldest first; then in the order of work (branches.py)."""
+        found = db.execute("SELECT c.id,COUNT(*) n,MIN(m.at) since FROM chats c JOIN messages m ON m.chat=c.id"
+                           " WHERE c.who=? AND m.sender=? AND m.handled_at IS NULL GROUP BY c.id ORDER BY since,c.id", (me, USER)).fetchall()
+        rank = {c["id"]: i for i, c in enumerate(self._post_order(db, self._my_chats(db, me)))}
+        found.sort(key=lambda c: (0, c["since"], rank[c["id"]]) if now - c["since"] > REPLY_STALL else (1, rank[c["id"]]))
+        return [{"chat": f"H-{c['id']}", "messages": c["n"], "since": stamp(c["since"])} for c in found]
 
     def read(self, ref, before=None, me=None, presented=None):
         """me: the assistant reading, who is given only a conversation of its own and moves its read mark, never backwards.
@@ -2972,7 +2978,13 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             words = [m for m in words if not self._written(db, m)] if c["who"] in self.s.members() and not c["archived_at"] else []
         open_ = [(t, self._quiet(db, t)) for t in self._in(db, c["id"]) if t["state"] == "open"]
         return {"words": words, "tasks": [t for t, quiet in open_ if not quiet], "tracking": [t for t, quiet in open_ if quiet],
-                "questions": self._unanswered(db, c["id"]) if me == USER else 0, "below": self._below(db, c["id"])}
+                "questions": self._unanswered(db, c["id"]) if me == USER else 0, "below": self._below(db, c["id"]),
+                "steps": [] if me == USER else self._still_to_do(db, c["id"])}
+
+    def _still_to_do(self, db, chat):
+        """The steps somebody wrote that are neither done nor given up. A default step follows its task, which is counted as that."""
+        return [s for s in self._unfinished(db, chat)[0]
+                if s["mode"] != "auto" and not (s["owned"] and all(self._quiet(db, t) for t in self._open_work(db, s)) and self._open_work(db, s))]
 
     def _put_away_view(self, db, c):
         """What an assistant is told of a conversation of its own before it tries: `ok` is whether `change` would put it away now. It only reads,
@@ -2983,7 +2995,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             return {"archived": True}
         mine, users = self._holding(db, c, c["who"]), self._holding(db, c, USER)
         refs = {"words": lambda: {"messages": [m["id"] for m in mine["words"]]},
-                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]}}
+                "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]},
+                "steps": lambda: {"steps": [s["id"] for s in mine["steps"]]}}
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
@@ -3013,7 +3026,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 raise Refused("사용자가 정한 이름이라 바꿀 수 없습니다.")
             if archived is False and put_away is not None and c["archived_at"] not in (None, put_away):
                 raise Refused("그 사이 다시 보관한 갈래라 그대로 두었습니다.")
-            held = self._holding(db, c, me) if archived else dict.fromkeys(("words", "tasks", "tracking", "below"), []) | {"questions": 0}
+            held = self._holding(db, c, me) if archived else dict.fromkeys(("words", "tasks", "tracking", "below", "steps"), []) | {"questions": 0}
             waiting = held["words"]
             if me == USER:
                 last = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=?", (c["id"],)).fetchone()[0]
@@ -3025,9 +3038,9 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 raise Refused("비서가 아직 답하지 않은 메시지가 있어 보관할 수 없습니다.", {"waiting": len(waiting)})
             below = len(held["below"])
             if archived and not c["archived_at"] and not (anyway and me == USER):
-                counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below}
+                counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below} | ({"steps": len(held["steps"])} if held["steps"] else {})
                 left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
-                if any(counts[key] for key in (ASKS_USER if me == USER else STOPS_ASSISTANT) if key != "words"):
+                if any(counts[key] for key in (ASKS_USER if me == USER else STOPS_ASSISTANT) if key != "words" and key in counts):
                     raise Refused(f"{'와 '.join(left)}가 있습니다. " + ("그래도 보관하려면 다시 확인해 주세요." if me == USER else "보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다."), counts)
             auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1
             since = c["archived_at"] if archived is None else c["archived_at"] or now if archived else None
@@ -3600,6 +3613,20 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         first = next(iter(self._asked(db, t["id"])), None)
         return out | {"chat": f"H-{t['chat']}" if t["chat"] else None, "chat_move": self._shift(db, t["id"]), "origin": {"chat": f"H-{first['chat']}", "message": first["id"]} if first else None}
 
+    def _left_on_screen(self, db, now):
+        """Leftover steps the user is shown: both signals were delivered and they are still there, or the time for both
+        passed and no delivery can be shown (`delivered` false)."""
+        # a file no sender of this version has opened has no receipts to read
+        out, sent = [], all(any(r["name"] == "received_at" for r in db.execute(f"PRAGMA table_info({table})")) for table in ("outbox", "reminders"))
+        for o in self.orphans(db):
+            delivered = sent and bool(db.execute(
+                "SELECT 1 FROM outbox o JOIN reminders r ON r.id=o.reminder WHERE o.reason='orphan' AND o.ref=? AND o.turn=?"
+                " AND o.received_at IS NOT NULL AND r.received_at IS NOT NULL", (o["chat"], o["event"])).fetchone())
+            if delivered or o["at"] + SHOWN_UNCONFIRMED <= now:
+                out.append({"chat": f"H-{o['chat']}", "who": o["who"], "title": o["title"], "steps": len(o["steps"]),
+                            "at": stamp(o["at"]), "delivered": delivered})
+        return out
+
     def _holds_until(self, db, now):
         """The first second at which the same records are told differently in `state`: another minute is said, something becomes late, a watch is due,
         or what was finished goes out of the list. Whatever in `state` looks at the time has its line here."""
@@ -3615,6 +3642,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             said("SELECT MIN(closed_at)+? FROM tasks WHERE state='closed' AND requester=? AND closed_at>?", RESULT_WINDOW, USER, now - RESULT_WINDOW),
             said("SELECT MIN(MIN(until,CASE WHEN ?1-COALESCE(NULLIF(last_ok,0),started_at)<=allowed_gap THEN COALESCE(NULLIF(last_ok,0),started_at)+allowed_gap+1 ELSE until END))"
                  " FROM runs WHERE ended_at IS NULL", now),
+            *(o["at"] + SHOWN_UNCONFIRMED for o in self.orphans(db) if o["at"] + SHOWN_UNCONFIRMED > now),
         ]
         return min(t for t in ends if t is not None)
 
@@ -3671,6 +3699,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
             return Told(self._holds_until(db, now), {"assistant_order": self._assistant_order(db, chats), "sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
+                    # a key of its own: an older page would read an unknown kind in `stalled` as a message
+                    "orphans": self._left_on_screen(db, now),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),

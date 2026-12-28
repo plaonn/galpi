@@ -115,15 +115,33 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 
 **Rollback boundary.** Schema changes for membership and the backfill commit together. On failure, correct the cause and retry initialization. For a binary downgrade, stop writers and preserve a consistent snapshot before changing versions. Earlier servers cannot maintain membership, parallel order or dropped status. Keep the upgraded copy and reconcile any later writes before restoring a pre-upgrade snapshot. Avoid mixed-version writers. Old client calls against the new server and a server downgrade have different compatibility guarantees.
 
-## Where a branch hangs
+## Order of the inbox
 
-`read_chat` without `before` tells the branch's assistant `above`: the branches it hangs under now, nearest first. It is followed on each reading and never stored, so it changes with a move and back again. It stops at the base conversation and at another assistant's conversation, and marks archived ones. All that is added to the reading stays within 8,000 characters as written out in JSON; the farthest are left out and counted in `above_omitted`. A branch right below the base conversation, the screens and readings with `before` are as before.
+`inbox` has the same fields and entries as before; `orphans` is added only when there is something to name (below). The order of `to_receive`, `holding` and `chats` changed:
 
-A branch can also carry an optional purpose (지향점): one line of at most 200 characters on what it is for, beside its title. It is a note to read. No review term, permission, report consent, archiving, step, signal or task record is decided by it, it is never inherited from the branch above, and it is in no list, search or inbox. It is kept only as `지향점` records in the append-only `events` table (ref `H-n`), the newest being the current one and its number the version, so no schema changes and an earlier version keeps the records and shows nothing of them.
+1. Late ones first, oldest first: a task counted as stalled, by its check time or else by when the turn came; a conversation silent for over an hour. There is no separate urgency flag.
+2. Then branches below before the branch they hang under, siblings as arranged on the user's screen (unarranged ones by number, new ones last), the base conversation last, by step within a branch. Archived branches are walked through. Work without a branch of the reader follows in the order it came in.
+3. An exception to both: within a list, a task never comes before an open subtask or an earlier placed step's task that is listed there. Where a branch hangs is no dependency.
 
-- The assistant writes it with `change_chat` `purpose={text, message, seen}`. `message` is something the user said in that branch, or the words it first started from. Over one the user wrote or emptied, only words the user said in the branch afterwards will do. Sending the same text again records nothing. A refused call changes nothing, the title and archiving included.
-- The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
-- A record counts only while the branch still belongs to the assistant it was written for.
+`stalled_requests` and `recent_results` hold work of other assistants, and open questions and watches keep their own order. Ordering writes nothing and grants nothing. No schema changes. The tool contract digest changed, so clients compare it and refresh their tool list.
+
+## What is left of a branch
+
+`branches.Branch` and `Branches.left` read the records below. They write nothing, and nothing in them is a permission to act. The wording of a message is never read.
+
+**`left`.** The results of `reply`, `done`, `add_note` and `change_steps` carry `left` when the conversation of the call is the caller's own, the base conversation and one with nothing recorded included: `version` (of the list, 0 without one), `now` (unfinished step ids of the current group), `later` (how many wait behind it), `mine` (`T-n`: open tasks there whose turn is the caller's), `user` (`D-n`, `C-n` or `T-n`: decisions, questions, and reviews or consents the user's cards show there, of the caller's own work), `one_step` (`T-n`: tasks of `mine` whose only step is still the default one) and `note` (not a permission). The other fields of the result are as before, and reading it marks nothing seen. A task that belongs to no conversation gets no `left`.
+
+**Steps left to nobody.** Each written step of the current group stands on its own. It is waited for when an open task it owns or refers to is the user's turn, has a decision or question the user has not answered, or was taken by a registered assistant that named a next check. Work handed on and not taken, other work in the branch, a question about no task or another task, and an unanswered message cover no step. A step that refers to no task cannot show that somebody outside is being waited for; hold such a wait as a task with a next check and give the step to it. Default steps follow their own task and are not counted.
+
+The assistant is told with a `due` event whose `ref` is the branch (`H-n`; a task's `due` keeps `T-n`), and once more an hour after that was delivered if it still holds. The epoch is read from the branch's step log and the ends of its work: records within an hour of the first share it. It is told at once when the user accepted work in the epoch, and otherwise after an hour without such a record. The full `inbox` names the same branches in `orphans` (`chat`, `steps`) once they are due, only when there are any.
+
+**The user's screen.** A branch is listed under delays and diagnostics when the receiver answered 2xx to both the signal and its reminder and the steps are still there. Otherwise it is listed two hours after the signal was due and says delivery is not confirmed (`delivered: false`): no subscription, a refusal (410, 413), every try failing, a retry a restore disarmed, or a signal that is still being retried. The nullable `received_at` of `outbox` and `reminders` holds when the receiver answered 2xx; `tries` stays the number of tries. NULL means not known: rows written before the column are not filled in. The state the screen reads carries it in `orphans`, apart from `stalled`, which an older page reads as messages.
+
+**Putting away.** An assistant cannot put away a branch with a written step that is neither done nor given up (a step that only follows tracking work is counted like that work). The refusal and `read_chat`'s `put_away` name the steps. Putting away by the user is as before.
+
+**Held and begun.** A step in `doing` also carries `begun`: true when doing was recorded on the step with evidence, or when the worker left a note with evidence in the current turn. False means the turn was only taken. The screen does not show the difference yet.
+
+**Restore and rollback.** A restore records the epochs that could be read from the records then there, so their signals are not sent again. A backup keeps `received_at` as recorded. An older program ignores the column and never produces these entries, so rows left in `outbox` or `reminders` are not delivered; what it sends itself leaves no receipt.
 
 ## How assistants look
 
