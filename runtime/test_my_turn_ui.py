@@ -599,6 +599,37 @@ class MyTurnNavigation(Page):
             self.assertEqual(errors, [])
             page.close()
 
+    def test_collapsed_diagnostics_does_not_leak_hidden_folds_on_task_screen_and_remains_discoverable(self):
+        # Create an active standing role and a delayed warning so sidebar diagnostics holds both
+        self.c.standing_create("user", "H-1", "상시 모니터링", "매일 상태를 지켜봄", user_direct=True)
+        self.make_task("H-1", "지연 경보", hours=-3)
+        t_open = self.make_task("H-1", "검수 조건 확인할 작업")
+
+        page, errors = self.open_page(1280, 850)
+        page.goto(self.url + f"#task/{t_open}")
+        diag = page.locator("#diag-slot .diag-fold")
+        diag.wait_for()
+        self.assertIsNone(diag.get_attribute("open"))
+        # Closed sidebar diagnostics must not mount hidden inner details.fold or .stuck ahead of <main>
+        self.assertEqual(diag.locator("details.fold, details.stuck").count(), 0)
+        # Task page's own standing fold is the first matching details.fold summary and is visible & clickable
+        task_fold = page.locator("details.fold summary", has_text="지속 역할").first
+        self.assertTrue(task_fold.is_visible())
+        # Opening sidebar diagnostics immediately mounts and exposes both delayed warning and standing role
+        diag.locator("> summary").click()
+        self.assertIsNotNone(diag.get_attribute("open"))
+        self.assertEqual(diag.locator("details.stuck").count(), 1)
+        standing_fold = diag.locator("details.fold summary", has_text="지속 역할 1개")
+        standing_fold.wait_for()
+        standing_fold.click()
+        diag.get_by_text("상시 모니터링").wait_for()
+        # Closing diagnostics clears the inner body cleanly again
+        diag.locator("> summary").click()
+        self.assertIsNone(diag.get_attribute("open"))
+        self.assertEqual(diag.locator("details.fold, details.stuck").count(), 0)
+        self.assertEqual(errors, [])
+        page.close()
+
 
 if __name__ == "__main__":
     unittest.main()

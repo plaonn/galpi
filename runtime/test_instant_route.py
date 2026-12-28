@@ -323,9 +323,11 @@ class InstantRoute(Page):
                 page.locator(".chat-row:visible").first.wait_for()
                 page.evaluate(f"() => {{ location.hash = '#chat/{target}'; }}")
                 page.locator(".messages .bubble", has_text="상세 답변입니다").wait_for()
+                # Let initial seen/state settle so only the post-back background revalidation hits 401
+                page.wait_for_function("() => !underway && !asking")
 
-                # Expire session on server before returning to #chats
-                self.web._logged_in = lambda request: False
+                # Expire session for revalidation before returning to #chats (keep /api/wait from detaching .back mid-click)
+                self.web._logged_in = lambda request: request.url.path == "/api/wait"
                 try:
                     page.locator(".head a.back").click()
                     page.wait_for_url("**/login", timeout=5000)

@@ -1473,10 +1473,23 @@ function diagData(data = state) {
   return { stalled, standing, own, others, done, unplaced, totalSecondary };
 }
 
+function diagBody(d) {
+  const { stalled, standing, own, others, done, unplaced } = d;
+  return h("div", { class: "diag-body" },
+    stalled.length > 0 && h("section", { class: "diag-group g-stuck", "aria-label": "지연 및 진단 경고" },
+      h("h3", {}, "지연·진단", h("span", {}, String(stalled.length))),
+      stalled.map(stuckRow)),
+    unplaced.length > 0 && fold("unplaced-now", `대화 없는 진행 중 작업 ${unplaced.length}`, unplaced.map(taskRow)),
+    standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
+    own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
+    others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
+    done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow)));
+}
+
 function diagSection(inMain = false) {
   const d = diagData(state);
   if (!d) return null;
-  const { stalled, standing, own, others, done, unplaced } = d;
+  const { stalled, standing, own, others, done } = d;
   const label = stalled.length > 0 ? "지연·진단" : "보조 현황";
   const summaryBits = [
     stalled.length > 0 && `지연·진단 ${stalled.length}건`,
@@ -1485,28 +1498,35 @@ function diagSection(inMain = false) {
     others > 0 && `비서끼리 작업 ${others}개`,
     done.length > 0 && `최근 완료 ${done.length}개`,
   ].filter(Boolean).join(", ");
-  return h("details", {
+  const syncBody = (details, isOpen) => {
+    if (isOpen) opened.add("diag");
+    else opened.delete("diag");
+    const existing = details.querySelector(":scope > .diag-body");
+    if (isOpen) {
+      if (!existing) details.append(diagBody(diagData(state) || d));
+    } else if (existing) {
+      existing.remove();
+    }
+    if (!inMain) diagListed = diagSignature();
+  };
+  const details = h("details", {
     class: "diag-fold",
     "data-diag": "",
     open: opened.has("diag"),
-    ontoggle: (e) => {
-      if (e.currentTarget.open) opened.add("diag");
-      else opened.delete("diag");
-      if (!inMain) diagListed = diagSignature();
+    ontoggle: (e) => syncBody(e.currentTarget, e.currentTarget.open),
+  },
+  h("summary", {
+    "aria-label": summaryBits || label,
+    onclick: (e) => {
+      e.preventDefault();
+      details.open = !details.open;
+      syncBody(details, details.open);
     },
   },
-  h("summary", { "aria-label": summaryBits || label },
-    h("span", { class: "diag-title" }, label),
-    stalled.length > 0 && h("span", { class: "badge diag-count" }, String(stalled.length))),
-  h("div", { class: "diag-body" },
-    stalled.length > 0 && h("section", { class: "diag-group g-stuck", "aria-label": "지연 및 진단 경고" },
-      h("h3", {}, "지연·진단", h("span", {}, String(stalled.length))),
-      stalled.map(stuckRow)),
-    unplaced.length > 0 && fold("unplaced-now", `대화 없는 진행 중 작업 ${unplaced.length}`, unplaced.map(taskRow)),
-    standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
-    own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
-    others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
-    done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow))));
+  h("span", { class: "diag-title" }, label),
+  stalled.length > 0 && h("span", { class: "badge diag-count" }, String(stalled.length))),
+  opened.has("diag") && diagBody(d));
+  return details;
 }
 
 function homeScreen(items) {
