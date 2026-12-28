@@ -179,6 +179,22 @@ class Ending(CardCase):
         for bad in ("D-1", [1], {}, ["x"] * 201):
             self.refused("번호", self.c.say, self.h, "음", cards=bad)
 
+    def test_general_words_name_shown_cards_across_works_without_granting_permission(self):
+        a, b, late = self.work("하나"), self.work("둘"), self.work("새 요청")
+        first = self.c.propose("elm", a, "색", ["가", "나"], "", "이유", "permission", effects=["grant", "deny"])["decision"]["id"]
+        second = self.c.propose("elm", b, "맛", ["가", "나"], "", "이유")["decision"]["id"]
+        named = [first, second]
+        newest = self.c.propose("elm", late, "장소", ["가", "나"], "", "이유")["decision"]["id"]
+        before = {t: self.facts(t) for t in (a, b, late)}
+        self.assertEqual(self.words(cards=named)[1], named)
+        self.assertEqual({t: self.facts(t) for t in (a, b, late)}, before)
+        self.assertEqual(self.cards(), {"decision": newest})
+        self.assertEqual(self.c.task(a)["decisions"][0]["choice"], None)
+        self.assertEqual(self.c.task(b)["decisions"][0]["choice"], None)
+        self.assertEqual(self.c.task(a)["unresolved"][0]["kind"], "permission")
+        with self.assertRaises(Refused):
+            self.c.decide(first, "가")
+
     def test_a_card_that_came_up_meanwhile_is_left_alone(self):
         t = self.handed()
         named = list(self.cards().values())
