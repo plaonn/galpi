@@ -127,7 +127,7 @@ A branch can also carry an optional purpose (지향점): one line of at most 200
 
 ## How assistants look
 
-The owner sets a colour and a picture for an assistant on the screen (`비서 모양`). They are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.
+The owner manages assistant visibility, order, colour and picture on the screen (`비서 관리`). Order is kept in the records database; an older database gains an empty `assistant_order` table on upgrade. New assistants follow the saved order, and disconnected assistants with conversations retain their place. A records restore also restores the order from that backup. Older code ignores the table and shows its own default order; returning to this version uses the saved order again. Colours and pictures are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.
 
 An assistant hidden or shown while `read_looks` runs is left out of that answer.
 

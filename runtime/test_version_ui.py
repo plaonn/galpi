@@ -136,7 +136,7 @@ class VersionScreen(test_looks_ui.Settings):
             btn.wait_for()
             self.assertEqual(looks_btn.count(), 1)
             self.assertEqual(btn.count(), 1)
-            self.assertEqual(looks_btn.inner_text().strip(), "비서 모양 ›")
+            self.assertEqual(looks_btn.inner_text().strip(), "비서 관리 ›")
             self.assertEqual(btn.inner_text().strip(), "실행 버전 ›")
             self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
             btn.tap()
