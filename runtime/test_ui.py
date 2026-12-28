@@ -40,6 +40,7 @@ SEEN = """(e) => { const out = [], walk = document.createTreeWalker(e, NodeFilte
 RESULTS = {"한 문단": ("원문 화면 흐름을 점검하고 먼저 고칠 것을 정리했습니다. " * 12)[:348].strip(), "짧은 글": "원문 오타 수정", "긴 글": "\n".join(f"원문 {i}번째 줄" for i in range(80)), "표시": "원문 <b>굵게</b>\n\n  들여쓴 줄"}
 OVER = "새 메시지를 보내서 이 요청은 답 없이 끝났어요"
 AGREED, PROOF = "원문 완료 기준", "원문 근거"
+UNFOLD = "() => document.querySelectorAll('.progress-steps > li > details').forEach((d) => { d.open = true; })"  # the tasks of every step
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
@@ -203,8 +204,9 @@ class Tree(Page):
                 page.locator("#ask-D-1").wait_for()
                 self.assertEqual(page.locator("#panel").is_visible(), width == 1440)
                 if width < 1440:
-                    self.assertRegex(page.locator("#strip").inner_text(), r"작업 2\s+내 차례 1")
+                    self.assertRegex(page.locator("#strip").inner_text(), r"0/2\s+1")
                     page.locator("#strip").click()
+                page.evaluate(UNFOLD)
                 self.assertEqual(page.locator(".task:visible strong").all_inner_texts(), ["일정", "숙소"])
                 page.close()
 
@@ -3101,8 +3103,10 @@ class Talking(Page):
                     self.assertEqual(branch("여행").locator(".badge").all_inner_texts(), ["이야기 +1"])
                     branch("여행").locator(".arrow").click()
                     fresh(page, f"#chat/{ids['숙소']}")
-                    self.assertRegex(page.locator("#strip").inner_text(), r"작업 3\s+이야기 중 1\s+펼치기")
+                    self.assertEqual(page.locator("#strip").inner_text().strip(), "0/3")
                     page.locator("#strip").click()
+                    self.assertIn("이야기 중 1", page.locator("#drop .steps-count").inner_text())
+                page.evaluate(UNFOLD)
                 self.assertEqual({t.locator("strong").inner_text(): t.locator(".badge").inner_text() for t in page.locator(".task:visible").all()}, {"방 고르기": "진행 중", "후기 정리": "이야기 중", "길 찾기": "진행 중"})
                 self.assertEqual(page.locator(".task:visible strong").all_inner_texts()[0], "후기 정리")
                 page.locator(f"#ask-{self.c.task(choose)['decisions'][0]['id']} summary", has_text="답 없이 끝남").wait_for()
@@ -3833,9 +3837,9 @@ class StepsShown(Page):
                 with self.subTest(engine, width=width):
                     errors = []
                     page = self.at(browser, width, f"#chat/{branch}", errors)
-                    press = lambda target: target.tap() if width == 320 else target.click()
+                    press = lambda target: target.tap() if width == 320 else (target.focus(), page.keyboard.press("Enter"))  # as in steps_open
                     if width == 320:
-                        press(page.locator("#strip", has_text="걸음"))
+                        press(page.locator(".walk-btn"))
                     rows = page.locator(".progress-steps > li")
                     rows.first.wait_for()
                     self.assertEqual(rows.evaluate_all("(items) => items.map(i => i.value)"), [1, 1, 2])
@@ -3845,6 +3849,7 @@ class StepsShown(Page):
                     self.assertEqual(owned.locator(".task").count(), 2)
                     self.assertEqual(page.locator(".task").count(), 2)
                     self.assertEqual(page.locator(".by-step").evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+                    press(owned.locator("> details > summary"))
                     item = owned.locator(f"#own-{tasks[1]}")
                     press(item.locator("summary"))
                     press(item.get_by_role("link", name="작업 보기"))
@@ -3860,6 +3865,19 @@ class StepsShown(Page):
                     self.assertEqual(errors, [])
                     page.context.close()
 
+    def enter(self, page, target):
+        """By the keyboard: WebKit on some Macs never finds a target still enough for the mouse."""
+        target.focus()
+        page.keyboard.press("Enter")
+
+    def steps_open(self, page):
+        """The list of steps: it stands beside a mouse with room, elsewhere the header opens it."""
+        page.locator(".walk-btn").wait_for()
+        if page.viewport_size["width"] < 1180:
+            self.enter(page, page.locator(".walk-btn"))
+        page.locator(".progress-steps").wait_for()
+        return page.locator(".by-step")
+
     def test_read_on_a_phone_and_a_desk(self):
         branch, task = self.listed()
         for name, browser in self.engines():
@@ -3867,26 +3885,25 @@ class StepsShown(Page):
                 with self.subTest(name, width=width):
                     errors = []
                     page = self.at(browser, width, f"#chat/{branch}", errors)
-                    box, summary = page.locator("#steps"), page.locator("#steps > summary")
-                    summary.wait_for()
+                    page.locator(".walk-btn").wait_for()
+                    self.assertEqual(page.locator(".walk-btn").inner_text().strip(), "1/4")
+                    box = self.steps_open(page)
                     seen = lambda: box.evaluate(SEEN)
-                    self.assertIn("진행 중 1 · 남음 2 · 완료 1", seen())
-                    self.assertIn("숙소 잡기", seen())  # what is being done is read without opening
-                    self.assertNotIn("날짜 정하기", seen())
-                    summary.focus()
-                    page.keyboard.press("Enter")
-                    items = box.locator(".steps-list > ol > li")
+                    counts = page.locator(".steps-count:visible").first.inner_text()
+                    self.assertIn("진행 중 1 · 남음 2 · 완료 1", counts)
+                    items = box.locator("ol.progress-steps > li")
                     self.assertEqual(items.count(), 4)
-                    self.assertEqual([items.nth(i).locator(".badge").inner_text() for i in range(4)], ["완료", "진행 중", "예정", "예정"])
+                    self.assertEqual([items.nth(i).locator("summary .badge").inner_text() for i in range(4)], ["완료", "진행 중", "예정", "예정"])
+                    self.assertNotIn("3월 첫 주로 정함", seen())  # until the step is picked
+                    self.enter(page, items.nth(0).locator("> details > summary"))
                     self.assertIn("3월 첫 주로 정함", items.nth(0).inner_text())
-                    self.assertEqual(items.nth(1).locator("a").get_attribute("href"), f"#task/{task}")
+                    self.assertEqual(items.nth(1).locator("a").first.get_attribute("href"), f"#task/{task}")
                     self.assertNotIn("렌터카", seen())
-                    box.locator(".fold > summary").click()
+                    self.enter(page, box.locator(".fold > summary"))
                     self.assertIn("뺀 까닭: 대중교통을 쓰기로 함", seen())
-                    self.assertEqual(box.locator("button, input, textarea, select").count(), 0)  # nothing here changes anything
+                    self.assertEqual(box.locator("ol input, ol textarea, ol select").count(), 0)  # nothing here changes the list
                     self.fits(page)
-                    self.assertEqual(box.locator(".steps-list").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
-                    self.assertLessEqual(box.evaluate("(e) => e.getBoundingClientRect().height"), 850 * 0.55)  # the conversation keeps the screen
+                    self.assertEqual(box.evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                     self.assertTrue(page.locator(".composer textarea").is_visible())
                     self.assertEqual(errors, [])
 
@@ -3896,22 +3913,23 @@ class StepsShown(Page):
         for width in (390, 1280):
             with self.subTest(width=width):
                 page = self.at(self.browser, width, f"#chat/{branch}", [])
-                page.locator("#steps > summary").click()
-                self.assertIn("내 확인 대기 1 · 남음 2 · 완료 1", page.locator("#steps").evaluate(SEEN))
-                self.assertEqual(page.locator("#steps li .badge").all_inner_texts()[:4], ["완료", "검수 대기", "예정", "예정"])
+                self.steps_open(page)
+                self.assertIn("내 확인 대기 1 · 남음 2 · 완료 1", page.locator(".steps-count:visible").first.inner_text())
+                self.assertEqual(page.locator(".progress-steps summary .badge").all_inner_texts()[:4], ["완료", "검수 대기", "예정", "예정"])
                 self.fits(page)
                 page.context.close()
 
     def test_stays_as_the_user_left_it_while_the_page_is_drawn_again(self):
         branch, task = self.listed()
         page = self.at(self.browser, 390, f"#chat/{branch}", [])
-        page.locator("#steps > summary").click()
-        link = page.locator("#steps li a")
+        self.steps_open(page)
+        page.locator(".progress-steps > li").nth(1).locator("> details > summary").click()
+        link = page.locator(".walk-more a:visible")
         link.focus()
         self.c.change_steps("elm", branch, 2, "하나 더", [{"do": "add", "text": "환전"}])
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        self.until(True, lambda: "환전" in page.locator("#steps").evaluate(SEEN))
-        self.assertTrue(page.locator("#steps").evaluate("(e) => e.open"))
+        page.locator(".progress-steps").get_by_text("환전").first.wait_for()
+        self.assertTrue(page.locator(".progress-steps > li").nth(1).locator("> details").evaluate("(e) => e.open"))
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), f"#task/{task}")
 
     def test_the_list_of_branches_says_it_after_what_was_there(self):
@@ -3935,11 +3953,12 @@ class StepsShown(Page):
         branch = self.grow("빈 갈래")["빈 갈래"]
         page = self.at(self.browser, 390, f"#chat/{branch}", [])
         page.locator(".composer textarea").wait_for()
-        self.assertEqual(page.locator("#steps").count(), 0)
+        self.assertEqual(page.locator(".walk-btn").count(), 0)
         self.c.change_steps("elm", branch, 0, "한 것", [{"do": "add", "text": "끝낸 일", "status": "done", "evidence": "보냄"}])
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        page.locator("#steps > summary").wait_for()
-        self.assertIn("남은 걸음 없음 · 완료 1", page.locator("#steps").inner_text())
+        page.locator(".walk-btn").click()
+        self.assertEqual(page.locator(".walk-btn").inner_text().strip(), "1/1")
+        self.assertIn("남은 걸음 없음 · 완료 1", page.locator("#drop .steps-count").inner_text())
         other, names, row = self.list_at(390)
         self.assertNotIn("걸음", row("빈 갈래").inner_text())
 

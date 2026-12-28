@@ -225,6 +225,11 @@ class Ended(Page):
             page.goto(self.url + f"#chat/{branch}")
             if page.viewport_size["width"] < 500:
                 page.locator("#strip").click()
+            lines = page.locator(".progress-steps > li > details > summary")
+            lines.first.wait_for()
+            self.assertCountEqual(page.locator(".progress-steps > li > details > summary .badge").all_inner_texts(), ["이야기 중", "내 차례", "예정", "예정"])  # read without opening
+            for line in lines.all():
+                line.click()  # its task is in the step
             page.locator(".progress-steps .task").first.wait_for()
             self.assertCountEqual(page.locator(".progress-steps .task .badge").all_inner_texts(), ["이야기 중", "검수 대기"])
             self.assertEqual(page.locator(".steps-count").inner_text(), "내 확인 대기 1 · 이야기 중 1")

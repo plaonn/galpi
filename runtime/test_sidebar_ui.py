@@ -325,8 +325,9 @@ class RowMenu(SidebarBase):
                 self.assertFalse(self.archived(branch))
                 row("여행").locator(".chat-row").click()
                 if width < 500:
-                    page.locator("#strip", has_text="걸음").click()
+                    page.locator(".walk-btn").click()
                 step = page.locator(".progress-steps > li", has_text="교통편 결정")
+                step.locator("> details > summary").click()
                 step.locator(f"#own-{task} summary").click()
                 step.get_by_role("link", name="작업 보기").wait_for()
                 self.assertEqual(errors, [])

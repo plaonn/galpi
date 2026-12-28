@@ -3,7 +3,7 @@
 // #new/H-1 or #new/P-1: a branch below that conversation, or from that project, which is not there before its first words are sent.
 // Instead of a message, #chat can name a card in it: D-1 (a decision), C-1 (a question), R-T-1 (a result).
 // The last part of #chat is the task one came from, and the way back to it; without it the way back is the conversation above.
-// The tasks of a conversation are beside it (#panel) where there is room; where there is not, they drop down (#drop) from the line on top of it (#strip).
+// The tasks of a conversation are beside it (#panel) where there is room; where there is not, they drop down (#drop) from #strip: the line on top of it, or in a branch with steps the button in its header.
 // Every screen is drawn from the server's answer; drafts and the focus survive the redraw that follows each refresh.
 // The text box that has the keyboard is never replaced by such a redraw: the new screen is put around it (putAround).
 
@@ -2264,50 +2264,171 @@ function toCard(t, data) {
   shut();
   jump(id);
 }
-const grouped = (data) => !data.chat.base && data.own.length > 0 && data.steps?.steps.some((x) => x.owned_tasks?.length);
 const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
-  h("h2", {}, grouped(data) ? `걸음 ${data.steps.steps.length}` : `이 대화의 작업 ${own(data).busy.length}`),
-  h("p", { class: "dim steps-count" }, grouped(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), taskList(data)];
+  h("h2", {}, walks(data) ? "걸음" : `이 대화의 작업 ${own(data).busy.length}`),
+  h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data) : taskList(data)];
+/** What the branch is after, one line that stays below the steps however far they are scrolled. */
+const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
 function taskList(data) {
   const { busy, done } = own(data), left = loose(data);
   const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
-  if (grouped(data)) return h("div", { class: "tasks by-step" }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data));
+  if (walks(data)) return h("div", { class: "tasks by-step", "data-chat": data.chat.id, "data-now": nowSteps(data).join(" "), tabIndex: 0 }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data));
   const past = done.map((t) => taskItem(t, data));
   return h("div", { class: "tasks" }, questions,
     busy.map((t) => taskItem(t, data)), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
     done.length > 0 && (busy.length || left.length ? fold(`own-done/${data.chat.id}`, `완료한 작업 ${done.length}`, past) : past));
 }
-function keepPlace(box, fill) { // the list does not jump when it is drawn again
-  const at = box.querySelector(".tasks")?.scrollTop || 0;
-  fill();
-  const list = box.querySelector(".tasks");
-  if (list) list.scrollTop = at;
+/** A list of steps is brought to what is being done when it is first shown and when that becomes something else. Otherwise it stays where the user reads. */
+function placeSteps(list, was) {
+  if (!list?.classList.contains("by-step")) return;
+  const now = list.dataset.now.split(" ").filter(Boolean);
+  if (was && was.chat === list.dataset.chat && (!now.length || now.some((id) => was.now.includes(id)))) return void (list.scrollTop = was.top);
+  const row = now.length && list.querySelector(`[data-step="${now[0]}"]`);
+  if (row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - row.offsetHeight; // the one before it shows too
 }
-/** The line on top of a conversation and, right below it, what it opens. Beside a mouse with room it opens the side instead, and says so. */
+const placeOf = (list) => list?.classList.contains("by-step") ? { chat: list.dataset.chat, now: list.dataset.now.split(" "), top: list.scrollTop } : null;
+function keepPlace(box, fill) { // the list does not jump when it is drawn again
+  const list = box.querySelector(".tasks"), at = list?.scrollTop || 0, was = placeOf(list);
+  const spots = () => [...box.querySelectorAll(".tasks, a, button, summary")], on = spots().indexOf(document.activeElement);
+  fill();
+  const next = box.querySelector(".tasks");
+  if (next) next.scrollTop = at;
+  placeSteps(next, was);
+  if (on >= 0) spots()[on]?.focus({ preventScroll: true });
+}
+/** The line on top of a conversation and, right below it, what it opens. Beside a mouse with room it opens the side instead, and says so.
+ * A branch with steps has no line: its header opens them. */
 function strip(data) {
-  const { busy, done } = own(data), n = busy.length + loose(data).length, mine = count(data), over = busy.filter(talks).length, down = dropped === data.chat.id;
-  if (panelShown(data) || !(n + done.length)) return null;
+  const { busy, done } = own(data), n = busy.length + loose(data).length, mine = count(data), over = busy.filter(talks).length, down = dropped === data.chat.id, walk = walks(data);
+  if (panelShown(data) || (walk ? !down : !(n + done.length))) return null;
   return h("div", { id: "under" },
-    h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", "aria-expanded": String(down), "aria-controls": wide.matches ? "panel" : down ? "drop" : null, onclick: () => ($("drop") ? shut() : openPanel()) },
-      h("b", {}, grouped(data) && `걸음 ${data.steps.steps.length} · `, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`), h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
-    down && [h("section", { id: "drop", "aria-label": grouped(data) ? "걸음과 작업" : "이 대화의 작업" }, taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
+    !walk && h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", "aria-expanded": String(down), "aria-controls": wide.matches ? "panel" : down ? "drop" : null, onclick: () => ($("drop") ? shut() : openPanel()) },
+      h("b", {}, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`),
+      h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
+    down && [h("section", { id: "drop", class: walk && "walk", "aria-label": walk ? "걸음과 작업" : "이 대화의 작업" }, walk ? walkRoad(data) : taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
+}
+const drawing = (tag, attrs) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+/** A pair of shoe prints going down the list: the narrow heel above, the wider forefoot below, one a little ahead of the other. */
+function footIcon(width = 20) {
+  const svg = drawing("svg", { viewBox: "0 0 18 25", width, height: width * 25 / 18, fill: "currentColor", class: "foot-mark", "aria-hidden": "true" });
+  for (const at of ["rotate(7 4 8)", "translate(18 9) scale(-1 1) rotate(7 4 8)"]) {
+    const shoe = drawing("g", { transform: at, class: "shoe" }); // a sole: a short heel cut flat, a long forefoot rounded at the toe
+    shoe.append(drawing("path", { d: "M1.7 4.3V2.4C1.7-.5 6.3-.5 6.3 2.4V4.3Z" }), drawing("path", { d: "M1.8 5.5H6.2C7.3 7.2 7.9 8.8 7.7 10.8C7.4 13.8 6 15.6 4.1 15.6C2 15.6.6 13.4.4 10.6C.3 8.6.8 6.9 1.8 5.5Z" }));
+    svg.append(shoe);
+  }
+  return svg;
+}
+function goalIcon() {
+  const svg = drawing("svg", { viewBox: "0 0 18 18", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.6, class: "walk-goal", "aria-hidden": "true" });
+  svg.append(drawing("circle", { cx: 9, cy: 9, r: 7.6 }), drawing("circle", { cx: 9, cy: 9, r: 4 }), drawing("circle", { cx: 9, cy: 9, r: 1.3, fill: "currentColor" }));
+  return svg;
+}
+const sway = (y) => 6 * Math.sin(y * 2 * Math.PI / 150); // how far the road is off the middle of its lane, y from the top of the list
+const roads = new Map(); // each road that was made -> what watches it, the frame it waits for, where its marks are
+function dropRoads() { // those that left the screen are watched no longer and are not drawn any more
+  for (const [road, it] of roads) if (!road.isConnected) {
+    it.watch.disconnect();
+    cancelAnimationFrame(it.frame);
+    roads.delete(road);
+  }
+}
+/** Once a frame, however often the list moves. moved: the marks are no longer where they were measured. */
+function paintSoon(road, moved) {
+  const it = roads.get(road);
+  if (!it) return;
+  it.spots = moved ? null : it.spots;
+  it.frame ||= requestAnimationFrame(() => {
+    it.frame = 0;
+    if (road.isConnected) paintRoad(road, it);
+  });
+}
+/** Where the marks are, from the top of the list: read when something changed its size, not as it scrolls. */
+function measureRoad(road, steps) {
+  const left = road.getBoundingClientRect().left, top = steps.getBoundingClientRect().top;
+  const marks = [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark")];
+  const spots = marks.map((mark) => {
+    const r = mark.getBoundingClientRect(), icon = mark.firstElementChild;
+    return { icon, y: r.top + r.height / 2 - top, gap: icon.getBoundingClientRect().height / 2 + 2, x: r.left + r.width / 2 - left, past: Boolean(mark.closest("li.way-past")) };
+  });
+  for (const s of spots) s.icon.style.transform = `translateX(${sway(s.y).toFixed(1)}px)`;
+  return spots;
+}
+/** The one road down the lane of the marks: through each of them, dashed as far as it has been walked, on to the goal below. Only what is in view is made. */
+function paintRoad(road, it) {
+  const line = road.querySelector(".road-line"), list = road.querySelector(".by-step"), steps = list?.querySelector(".progress-steps");
+  const base = road.getBoundingClientRect();
+  if (!base.height) return;
+  const spots = steps ? (it.spots ||= measureRoad(road, steps)) : [];
+  if (!spots.length) return line.replaceChildren();
+  const top = steps.getBoundingClientRect().top - base.top, view = list.getBoundingClientRect(), goal = road.querySelector(".walk-goal")?.getBoundingClientRect();
+  // From here y is from the top of the list; `top` puts it on the road.
+  const x = (y) => (spots[0].x + sway(y)).toFixed(1), low = view.bottom - base.top - top;
+  const from = Math.max(spots[0].y, view.top - base.top - top), to = goal ? low : Math.min(spots.at(-1).y, low), split = spots.find((s) => !s.past)?.y ?? Infinity;
+  let i = 0;
+  for (let end = spots.length; i < end;) { // the first mark that reaches into the view
+    const mid = (i + end) >> 1;
+    if (spots[mid].y + spots[mid].gap < from) i = mid + 1;
+    else end = mid;
+  }
+  const d = { past: "", next: "" };
+  let pen = null;
+  for (let y = from; y <= to; y = y < to ? Math.min(y + 3, to) : to + 1) {
+    while (i < spots.length && spots[i].y + spots[i].gap < y) i += 1;
+    if (i < spots.length && y > spots[i].y - spots[i].gap) { pen = null; continue; } // the mark itself stands there
+    const way = y < split ? "past" : "next";
+    d[way] += `${pen === way ? "L" : "M"}${x(y)} ${(y + top).toFixed(1)}`;
+    pen = way;
+  }
+  if (goal) { // from where the list is cut off, through the clear strip under it
+    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top, mid = ((start + gy) / 2).toFixed(1);
+    d[split === Infinity ? "past" : "next"] += `M${x(to)} ${start.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
+  }
+  line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
+}
+/** The list of steps with what the branch is after below it, and the road that leads there, in the colour of the assistant. */
+function walkRoad(data) {
+  const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data);
+  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
+  if (own?.line) road.style.setProperty("--hue", own.line);
+  const watch = new ResizeObserver(() => paintSoon(road, true)); // also when it first comes on the screen
+  roads.set(road, { watch, frame: 0, spots: null });
+  watch.observe(road);
+  const steps = list.querySelector(".progress-steps");
+  if (steps) watch.observe(steps);
+  road.addEventListener("toggle", () => paintSoon(road, true), true); // one step opened as another shut moves marks and keeps the height
+  list.addEventListener("scroll", () => paintSoon(road, false), { passive: true });
+  return road;
+}
+/** In the header of a branch with steps: how many of them are done, and the way into them. */
+function walkButton(data) {
+  const s = data.steps, mine = count(data), open = panelShown(data) || dropped === data.chat.id, said = `${s.counts.done}/${s.steps.length}`;
+  return h("button", { class: "btn walk-btn", type: "button", id: "strip", "aria-expanded": String(open), "aria-controls": panelShown(data) ? "panel" : open ? "drop" : null,
+    "aria-label": `걸음 완료 ${said}${mine ? `, 내 차례 ${mine}` : ""}`, title: "걸음",
+    onclick: () => (panelShown(data) ? setFolded(true) : $("drop") ? shut() : openPanel()) },
+    footIcon(15), h("b", {}, said), mine > 0 && h("span", { class: "badge mine" }, mine));
 }
 /** Folds it up where it is. Nothing else is drawn again, so the conversation and the keyboard stay where they were. */
 function shut() {
   dropped = null;
   if (!$("drop")) return;
   $("drop").remove();
+  dropRoads();
   main.querySelector(".veil").remove();
   $("strip").setAttribute("aria-expanded", "false");
   $("strip").removeAttribute("aria-controls");
-  $("strip").querySelector(".open-it").textContent = "펼치기";
+  const says = $("strip").querySelector(".open-it");
+  if (says) says.textContent = "펼치기";
 }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drop") && !dialog.open && !e.isComposing) { shut(); $("strip").focus(); } });
-main.addEventListener("focusin", (e) => { if ($("drop") && !e.target.closest("#under")) shut(); }); // the keyboard went on to what is behind it
+main.addEventListener("focusin", (e) => { if ($("drop") && !e.target.closest("#under, #strip")) shut(); }); // the keyboard went on to what is behind it
 /** Beside the conversation only where there is room and something goes on, so that talking has the screen to itself. */
-const panelShown = (data) => wide.matches && (own(data).busy.length + loose(data).length > 0 ? !folded : besides.has(data.chat.id));
+/** A branch with steps: its header says how far they are and opens them, in place of the line on top and the box of steps. */
+const walks = (data) => !data.chat.base && Boolean(data.steps);
+/** Something goes on there, so it stands open beside the conversation until the user folds it. */
+const busyBeside = (data) => own(data).busy.length + loose(data).length > 0 || (walks(data) && data.steps.steps.length > 0);
+const panelShown = (data) => wide.matches && (busyBeside(data) ? !folded : besides.has(data.chat.id));
 function setFolded(value) {
-  if (current?.chat && !(own(current).busy.length + loose(current).length)) {
+  if (current?.chat && !busyBeside(current)) {
     value ? besides.delete(current.chat.id) : besides.add(current.chat.id);
     return draw(true);
   }
@@ -2327,6 +2448,7 @@ function openTask(id) {
   if (current.tasks[id].chat !== current.chat.id) return location.assign(taskHash(id)); // it belongs elsewhere by now
   opened.add(`own/${id}`);
   if (current.tasks[id].state !== "open") opened.add(`own-done/${current.chat.id}`);
+  for (const x of current.steps?.steps || []) if (x.owned_tasks?.includes(id)) opened.add(`step/${x.step}`);
   if (wide.matches) { panelShown(current) ? draw(true) : setFolded(false); } else openPanel();
   $(`own-${id}`)?.scrollIntoView({ block: "nearest" });
   if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
@@ -2470,12 +2592,10 @@ function chatScreen(data, route) {
   const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
-    !grouped(data) && stepsBox(data),
     standingBox(data),
-    contextBox(data),
     h("div", { class: "scroll" },
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
@@ -2571,14 +2691,32 @@ function stepState(x, t) {
   if (now.role === "reviewer" && t.view === "doing") return ["확인 대기", ""];
   return phase(t);
 }
-function stepItem(x, data, rank) {
-  const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat);
+/** One line until it is picked; then what it says in full and the tasks on it. */
+function stepItem(x, data, rank, lead, together) {
+  const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
-  return h("li", { value: x.sequence, "data-step": x.step },
-    h("span", { class: `badge ${kind}` }, word), " ", h("span", { class: "step-text" }, x.text),
-    x.evidence && h("p", { class: "dim" }, x.evidence),
-    x.task && h("p", { class: "dim" }, link(`참조 ‘${x.task_now.title}’`, taskHash(x.task)), there && ` 지금은 ‘${nameOf(there)}’ 대화의 작업이에요`),
-    tasks.map((id) => taskItem(data.tasks[id], data)));
+  // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
+  const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
+  const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
+  return h("li", { value: x.sequence, "data-step": x.step, class: `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}` },
+    h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
+      h("summary", {},
+        h("span", { class: "walk-no" }, lead && x.sequence),
+        h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
+        h("span", { class: "step-text" }, x.text),
+        also && also[0] !== word && h("span", { class: `badge ${also[1]}` }, also[0]), h("span", { class: `badge ${kind}` }, word)),
+      h("div", { class: "walk-more" },
+        h("p", { class: "step-full" }, x.text),
+        x.evidence && h("p", { class: "dim" }, x.evidence),
+        x.task && h("p", { class: "dim" }, link(`참조 ‘${x.task_now.title}’`, taskHash(x.task)), there && ` 지금은 ‘${nameOf(there)}’ 대화의 작업이에요`),
+        tasks.map((id) => taskItem(data.tasks[id], data)))));
+}
+/** What is being done; with nothing being done, what comes next. */
+function nowSteps(data) {
+  const all = data.steps.steps, doing = all.filter((x) => x.status === "doing");
+  if (doing.length) return doing.sort((a, b) => a.sequence - b.sequence).map((x) => x.step);
+  const left = all.filter((x) => x.status === "todo" || x.status === "stopped"), next = Math.min(...left.map((x) => x.sequence));
+  return left.filter((x) => x.sequence === next).map((x) => x.step);
 }
 function stepCounts(data) {
   const s = data.steps, { doing, remaining, done, dropped: left, awaits_user: awaits = 0 } = s.counts,
@@ -2590,95 +2728,13 @@ function stepList(data) {
   // Within a parallel group, keep tasks waiting for the user easy to find.
   const priority = (x) => (x.owned_tasks || []).reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
   const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || priority(a) - priority(b));
-  return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x) => stepItem(x, data, rank))),
+  const size = (n) => rows.filter((x) => x.sequence === n).length, placed = new Set(rows.flatMap((x) => x.owned_tasks || []));
+  const out = (list) => list.filter((t) => !placed.has(t.id)), rest = out(busy), past = out(done);
+  return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1))),
+    rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"), rest.map((t) => taskItem(t, data)),
+      past.length > 0 && fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data)))),
     h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 같은 번호는 함께 진행해요."),
     s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))];
-}
-function stepsBox(data) {
-  const s = data.steps;
-  if (!s) return null;
-  const key = `steps/${data.chat.id}`, now = s.steps.find((x) => x.status === "doing");
-  return h("details", { class: "steps", id: "steps", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
-    h("summary", {}, h("b", {}, "걸음"), h("span", { class: "steps-count" }, stepCounts(data)), now && h("span", { class: "steps-now" }, h("span", { class: "label" }, "지금"), " ", now.text)),
-    h("div", { class: "steps-list", tabIndex: 0 }, stepList(data)));
-}
-
-// What was chosen, answered and finished in a conversation. Its one line comes with the conversation; the list is asked for only when it is opened,
-// and it is kept for one conversation at a time.
-let context = null; // { chat, want: what there is, have: what is listed, failed, items, cursor, pages, parent, busy }
-const TASK_RESULTS = { completed: "완료", accepted: "수락됨", not_completed: "끝내지 못함", cancelled: "그만둠" };
-const SOURCES = { "사용자가 선택": "내가 고름", "사용자가 답함": "내가 답함", "사용자가 끝냄": "내가 끝냄", "모름": "누가 남겼는지 모름" };
-function contextItem(chatId, x) {
-  const at = x.message || x.near, since = x.user_words_since, value = x.value && `${x.value}${x.cut ? "…" : ""}`;
-  return h("div", { class: "context-item" },
-    h("p", {}, x.kind === "ended_task" ? x.title : `${x.title} → ${value}`),
-    x.kind === "ended_task" && value && h("p", {}, value),
-    h("p", { class: "dim" }, [x.task_result && TASK_RESULTS[x.task_result], SOURCES[x.source] || x.source, x.at && moment(x.at), `그 뒤 내 말 ${since.count}${since.at_least ? " 이상" : ""}`].filter(Boolean).join(" · ")),
-    x.permission_question && h("p", { class: "dim" }, `그때 그 일에 대한 답 · ${EFFECT[x.effect] || NO_EFFECT}`),
-    x.same_title_later && h("p", { class: "dim" }, `같은 제목이 뒤에 또 있어요 (${x.same_title_later})`),
-    at && h("a", { class: "more", href: chatHash(chatId, at), onclick: (e) => { e.preventDefault(); leadTo({ chat: chatId, message: at }); } }, x.message ? "원문 보기" : "그때 대화 보기"));
-}
-/** Into the box as it is on the screen now, keeping where it was scrolled to and where the keyboard was in it. */
-function paintContext(box) {
-  const ctx = context;
-  if (!box || !ctx || box.dataset.chat !== ctx.chat) return;
-  const spots = () => [...box.querySelectorAll("a, button")], on = spots().indexOf(document.activeElement), top = box.scrollTop, up = ctx.parent;
-  box.replaceChildren(...[
-    h("p", { class: "dim" }, "이 갈래에서 정한 기록만 보여요."),
-    up && h("p", { class: "dim" }, "상위 갈래의 기록은 섞지 않았어요. ", h("a", { href: chatHash(up.chat) }, `‘${up.title || up.chat}’ 보기`), up.has_parent && " (그 위에도 갈래가 있어요)"),
-    ...ctx.items.map((x) => contextItem(ctx.chat, x)),
-    ctx.busy && h("p", { class: "dim", role: "status" }, "불러오는 중…"),
-    !ctx.busy && ctx.failed && h("p", { class: "dim", role: "status" }, "불러오지 못했어요."),
-    !ctx.busy && ctx.failed && button("다시 시도", () => loadContext(false), "small"),
-    !ctx.busy && !ctx.failed && ctx.cursor && button("더 보기", () => loadContext(true), "small"),
-  ].filter(Boolean));
-  box.scrollTop = top;
-  if (on >= 0) spots()[Math.min(on, spots().length - 1)]?.focus({ preventScroll: true });
-}
-/** more: the next page. Otherwise as many pages as are listed, afresh, and they replace what is listed only when all have come. */
-async function loadContext(more) {
-  const ctx = context;
-  if (!ctx || ctx.busy) return;
-  const want = ctx.want, pages = more ? 1 : Math.max(1, ctx.pages), items = more ? [...ctx.items] : [];
-  let cursor = more ? ctx.cursor : null, parent, got = 0;
-  ctx.busy = true;
-  ctx.failed = null;
-  paintContext($("context-list"));
-  try {
-    do {
-      const page = await api(`look_back/${ctx.chat}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`);
-      if (context !== ctx) return; // another conversation by now
-      items.push(...page.items);
-      cursor = page.cursor || null;
-      parent = page.parent;
-      got += 1;
-    } while (cursor && got < pages);
-    Object.assign(ctx, { items, cursor, parent, pages: (more ? ctx.pages : 0) + got }, more ? {} : { have: want });
-  } catch {
-    ctx.failed = want;
-  }
-  ctx.busy = false;
-  if (context !== ctx) return;
-  paintContext($("context-list"));
-  if (opened.has(`context/${ctx.chat}`) && ctx.have !== ctx.want && ctx.failed !== ctx.want) loadContext(false);
-}
-function contextBox(data) {
-  const sum = data.context, id = data.chat.id, n = sum?.counts;
-  if (context && context.chat !== id) context = null;
-  if (!n || !(n.decisions || n.answers || n.ended_tasks)) return null; // nothing yet, or an older server
-  const ctx = (context ||= { chat: id, items: [], cursor: null, pages: 0, busy: false }), key = `context/${id}`, latest = sum.latest;
-  ctx.want = `${sum.mark}/${data.messages.findLast((m) => m.from === "user")?.id}`;
-  const stale = () => context === ctx && opened.has(key) && !ctx.busy && ctx.have !== ctx.want && ctx.failed !== ctx.want;
-  const box = h("div", { class: "steps-list", id: "context-list", tabIndex: 0 });
-  box.dataset.chat = id;
-  paintContext(box);
-  queueMicrotask(() => stale() && loadContext(false)); // after the box is on the screen
-  return h("details", { class: "steps", id: "context", open: opened.has(key), ontoggle: (e) => {
-    if (!e.currentTarget.open) return opened.delete(key);
-    opened.add(key);
-    if (stale()) loadContext(false);
-  } }, h("summary", {}, h("b", {}, "맥락"), h("span", { class: "steps-count" }, `정한 것 ${n.decisions} · 답한 질문 ${n.answers} · 끝난 작업 ${n.ended_tasks}`),
-    latest && h("span", { class: "steps-now" }, h("span", { class: "label" }, "최근"), " ", latest.value ? `${latest.title} → ${latest.value}` : latest.title, latest.permission_question && ` · ${EFFECT[latest.effect] || NO_EFFECT}`)), box);
 }
 
 /* ---------- one task ---------- */
@@ -3619,15 +3675,8 @@ function putAround(box, parts) {
 /* ---------- the screen ---------- */
 
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
-function keepList(id, same, active) {
-  const spots = () => [$(id).querySelector(".steps-list"), ...$(id).querySelectorAll("a, button, summary")];
-  const at = same ? $(id)?.querySelector(".steps-list").scrollTop : 0, on = same && active?.closest(`#${id}`) ? spots().indexOf(active) : -1;
-  return () => {
-    if (at && $(id)) $(id).querySelector(".steps-list").scrollTop = at;
-    if (on >= 0 && $(id)) spots()[on]?.focus({ preventScroll: true });
-  };
-}
 function draw(force = false) {
+  queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
@@ -3691,8 +3740,8 @@ function draw(force = false) {
   const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : r.screen === "chats" && phone.matches
     ? [h("header", { class: "head" }, h("h1", {}, "대화")), h("div", { class: "scroll" }, h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)), h("a", { class: "records", href: "/records" }, "전체 기록 ›"), h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()), h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))] : nowScreen();
-  const under = same && $("drop"), low = under && under.scrollTop, spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
-  const lists = ["steps", "context"].map((id) => keepList(id, same, active));
+  const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
+  const under = same && $("drop"), low = under && scrolls(under).scrollTop, was = under && placeOf(scrolls(under)), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
   const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
@@ -3713,9 +3762,10 @@ function draw(force = false) {
     }
   }
   if (same && active && !key && active.closest(".chats, .page")) sameIn(main, active)?.focus({ preventScroll: true });
-  if (low && $("drop")) $("drop").scrollTop = low;
+  if (low && $("drop")) scrolls($("drop")).scrollTop = low;
+  if ($("drop")) placeSteps(scrolls($("drop")), was);
+  if (active?.id === "strip") $("strip")?.focus({ preventScroll: true });
   if (nth >= 0) $("under")?.querySelectorAll(spot)[nth]?.focus({ preventScroll: true });
-  for (const put of lists) put();
   const lost = boxes.filter((b) => !main.querySelector(`[data-key="${CSS.escape(b.dataset.key)}"]`));
   for (const b of lost) drafts.delete(b.dataset.key);
   if (lost.length) keepUnsent([...unsent, ...lost.map((b) => ({ text: b.value.trim(), why: refusals.get(b.dataset.key) || "쓰는 동안 상황이 바뀌어 보내지 않았습니다.", to: b.dataset.to || null }))]);
