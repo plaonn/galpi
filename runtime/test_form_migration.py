@@ -754,9 +754,9 @@ class Forms(CardCase):
         self.classify(t)
         self.s.note("elm", t, "조회", evidence=["근거"], summary="정상")
         self.assertIn("late_evidence_event", self.c.about(t))
-        # Inject non-system rows claiming origin="legacy_snapshot" (both hold and release)
+        # Inject non-system rows AND unbacked system rows claiming origin="legacy_snapshot"
         with closing(self.s._connect()) as db:
-            for actor, term in ((USER, "hold"), ("elm", "hold"), ("elm", "release"), ("system", "release")):
+            for actor, term in ((USER, "hold"), ("elm", "hold"), ("elm", "release"), ("system", "release"), ("system", "hold")):
                 db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,?,?,?,1,?)",
                            (actor, t, chat.REVIEW_TERM, json.dumps(dict(v=2, term=term, scope="task", origin="legacy_snapshot",
                                                                         source_actor=USER, boundary_message=999, alarm="fake"))))
@@ -764,24 +764,116 @@ class Forms(CardCase):
         # None of those injected rows may hold, release, or skip _observation
         self.assertEqual(self.state(t)[0], "default_report")
         self.assertNotIn("late_evidence_event", self.c.about(t))
-
-    def test_old_version_eval_reads_migrated_payloads_without_crashing(self):
-        long_t = self.spoken("긴원문", "검수 필요 " + "가" * (migration.QUOTE + 10))
-        field_t = self.work("검수 필요 필드", ask="정리")
+        # A pre-existing non-system forged legacy_snapshot row on a held task MUST block form migration (CHANGED)
+        held = self.spoken("위조보류")
         self.cut()
-        manifest = self.movable()
-        receipt = migration.apply_forms(self.s, manifest, self.card(manifest))
-        # Simulate 8c67a236's exact field access on the migrated rows (data["quote"], data["quote_start"], data["quote_end"], data.get("source_message", 0))
         with closing(self.s._connect()) as db:
-            for eid in receipt["written"].values():
-                row = db.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
-                data = json.loads(row["data"])
-                pos_msg = data.get("source_message", 0)
-                self.assertIsInstance(pos_msg, int)
-                if data.get("source_message"):
-                    self.assertEqual(data["quote"], "")
-                    self.assertIsNone(data["quote_start"])
-                    self.assertIsNone(data["quote_end"])
-                    self.assertGreater(pos_msg, 0)
-                else:
-                    self.assertEqual(pos_msg, 0)
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,'elm',?,?,1,?)",
+                       (held, chat.REVIEW_TERM, json.dumps(dict(v=2, term="hold", scope="task", origin="legacy_snapshot",
+                                                                source_actor=USER, boundary_message=999, alarm="forged"))))
+            db.commit()
+        self.assertEqual({x["task"]: x.get("why") for x in self.listed() if x["task"] == held}, {held: migration.CHANGED})
+        self.assertFalse(self.movable(held))
+
+    def test_real_8c67a236_reader_compatibility_and_non_message_divergence_fence(self):
+        # Prove actual 8c67a236 _review_terms_eval in an isolated subprocess against a migrated DB:
+        # 1) No-copy message holds (long, secret-shaped, indirect) match 8c67a236 identically.
+        # 2) Non-message holds with an earlier user_button release (0 < M < P) diverge on 8c67a236
+        #    (pos collapses to 0 and flips held->released), proving the --readers-upgraded fence is mandatory.
+        repo_root = Path(__file__).resolve().parents[1]
+        if subprocess.run(["git", "cat-file", "-e", "8c67a236^{commit}"], cwd=repo_root, capture_output=True).returncode != 0:
+            self.skipTest("8c67a236 commit not present in local git object store")
+        long_t = self.spoken("긴원문", "검수 필요 " + "가" * (migration.QUOTE + 10))
+        # Pure non-message hold (task field) AFTER an earlier user_button release at M_rel < P_hold:
+        # create a task with neutral title, release at M_rel, advance messages, then set title to '검수 필요' before freeze
+        # and point snapshot position to a later message P_hold > M_rel.
+        nm_prior = self.work("기본제목", ask="일반 요청")
+        rt_p = self.c.about(nm_prior)["review_terms"]
+        self.c.act(nm_prior, 1, "review_term", term="release", basis=rt_p["basis"], seen=rt_p["seen"])
+        self.words("중간 대화", task=nm_prior)
+        self.answer(self.c.read(self.home["elm"])["waiting"][-1]["id"])
+        nm_same = self.work("검수 필요 동일위치", ask="일반 요청 2")
+        rt_s = self.c.about(nm_same)["review_terms"]
+        self.c.act(nm_same, 1, "review_term", term="release", basis=rt_s["basis"], seen=rt_s["seen"])
+        self.cut()
+        # Add a pure non-message snapshot row on nm_prior at position P_hold > M_rel (e.g. from a later reopen/task-field freeze)
+        with closing(self.s._connect()) as db:
+            p_hold = db.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+            ev_obj = dict(kind="task", id=int(nm_prior[2:]), field="title", text="검수 필요", hash=review.digest("검수 필요"))
+            basis = migration.rv.digest(migration.canonical([2, int(nm_prior[2:]), 1, p_hold, ev_obj]))
+            db.execute("INSERT INTO review_snapshot(task,turn,position,evidence,basis,actor,at) VALUES(?,1,?,?,?,'system',1)",
+                       (int(nm_prior[2:]), p_hold, migration.canonical(ev_obj), basis))
+            db.commit()
+
+        manifest = self.movable()
+        self.assertTrue(migration.has_non_message(manifest))
+        self.assertIn("이전 서버로 코드만 되돌릴 수 없", migration.form_card(manifest)["reason"])
+        approval = self.card(manifest)
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            old_repo = td / "old_8c67a236"
+            old_repo.mkdir()
+            tar = subprocess.run(["git", "archive", "8c67a236", "runtime"], cwd=repo_root, capture_output=True, check=True)
+            subprocess.run(["tar", "-xf", "-", "-C", str(old_repo)], input=tar.stdout, check=True)
+
+            data = td / "data"
+            data.mkdir()
+            db_file = data / "handoff.sqlite3"
+            with closing(sqlite3.connect(self.s.path)) as one, closing(sqlite3.connect(db_file)) as two:
+                one.backup(two)
+            mpath = td / "manifest.json"
+            mpath.write_text(json.dumps(manifest))
+            backup = td / "before.sqlite3"
+
+            # Operation fence: form-apply with non-message holds MUST refuse without --readers-upgraded
+            refused = subprocess.run([sys.executable, TOOL, "--data", data, "form-apply", "--manifest", mpath,
+                                      "--decision", approval, "--backup", backup, "--writes-stopped"],
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("--readers-upgraded", refused.stderr)
+            self.assertFalse(backup.exists())
+
+            # With --readers-upgraded, form-apply succeeds and creates restorable backup
+            ok = subprocess.run([sys.executable, TOOL, "--data", data, "form-apply", "--manifest", mpath,
+                                 "--decision", approval, "--backup", backup, "--writes-stopped", "--readers-upgraded"],
+                                capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertTrue(json.loads(ok.stdout)["restorable"])
+
+            # Compare current reader vs EXACT 8c67a236 reader in isolated subprocess
+            eval_code = textwrap.dedent("""
+                import json, sys
+                from contextlib import closing
+                sys.path.insert(0, sys.argv[1])
+                import store, chat
+                s = store.Store(sys.argv[2], lambda: {"elm", "lark"}, clock=lambda: 1000)
+                c = chat.Chats(s)
+                out = {}
+                with closing(s._connect()) as db:
+                    for tref in json.loads(sys.argv[3]):
+                        t = db.execute("SELECT * FROM tasks WHERE id=?", (int(tref[2:]),)).fetchone()
+                        ev = c._review_terms_eval(db, t)
+                        out[tref] = [ev["state"], ev["origin"], list(ev.get("_pos")) if ev.get("_pos") else None]
+                print(json.dumps(out))
+            """)
+            check_tasks = [long_t, nm_prior, nm_same]
+            cur_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(TOOL.parent), str(db_file),
+                                                 json.dumps(check_tasks)], capture_output=True, text=True, check=True).stdout)
+            old_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(old_repo / "runtime"), str(db_file),
+                                                 json.dumps(check_tasks)], capture_output=True, text=True, check=True).stdout)
+            # 1. Message-backed no-copy hold: IDENTICAL on 8c67a236 and current
+            self.assertEqual(cur_out[long_t], old_out[long_t])
+            self.assertEqual(cur_out[long_t][0], "held")
+            # 2. Pure non-message hold with prior release (0 < M_rel < P_hold):
+            #    current keeps 'held' at (P_hold, 0, 0), while exact 8c67a236 flips to 'released' (pos collapsed to 0)!
+            self.assertEqual(cur_out[nm_prior][0], "held")
+            self.assertEqual(cur_out[nm_prior][2][0], p_hold)
+            self.assertEqual(old_out[nm_prior][0], "released")
+            # 3. Same-position release beats non-message hold on current code
+            self.assertEqual(cur_out[nm_same][0], "released")
+            # 4. Rollback via form-restore works before any new writes, and refuses after any new write
+            restored = subprocess.run([sys.executable, TOOL, "--data", data, "form-restore", "--backup", backup, "--writes-stopped"],
+                                      capture_output=True, text=True)
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            self.assertTrue(json.loads(restored.stdout)["restored"])

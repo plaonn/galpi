@@ -384,8 +384,29 @@ def _bound(snap, db, t, row, kind, approval):
                 owner=t["worker"], target=target(db, t["id"], approval), result=result, inputs=[r[0] for r in said], unsettled=unsettled)
 
 
+def has_non_message(manifest):
+    """Whether any moved hold in this manifest comes from a non-message source (requires the upgraded-reader fence)."""
+    return any(x.get("kind") == "hold" and not str(x.get("source", "")).startswith("메시지 ") for x in manifest)
+
+
+def _has_forged_legacy(db, task_id):
+    """Any REVIEW_TERM claiming legacy_snapshot that is not a system row backed by immutable snapshot + retired basis."""
+    for row in db.execute("SELECT actor,data FROM events WHERE ref=? AND action=? AND json_extract(data,'$.origin')='legacy_snapshot'",
+                          (f"T-{task_id}", REVIEW_TERM)):
+        d = json.loads(row["data"])
+        alarm, bmsg = d.get("alarm"), d.get("boundary_message")
+        if not (row["actor"] == "system" and d.get("term") == "hold" and d.get("scope") == "task"
+                and type(bmsg) is int and bmsg >= 0 and type(alarm) is str and alarm
+                and db.execute("SELECT 1 FROM review_snapshot WHERE task=? AND basis=? AND position=?", (task_id, alarm, bmsg)).fetchone()
+                and db.execute("SELECT 1 FROM review_retired WHERE basis=?", (alarm,)).fetchone()):
+            return True
+    return False
+
+
 def _unportable(snap, db, t, row):
     """Why this frozen hold cannot be written in the present form exactly, or None."""
+    if _has_forged_legacy(db, t["id"]):
+        return CHANGED
     e = json.loads(row["evidence"])
     if (type(row["position"]) is not int or row["position"] < 0
             or e.get("text") is None or rv.digest(e["text"]) != e.get("hash")
@@ -456,7 +477,9 @@ def form_card(manifest):
               + (f"\n사유가 있어 남기는 기록 {len(stays)}건:" + lines(stays, lambda x: "남김") if stays else "")
               + "\n목록에 없거나 남기는 기록은 바뀌지 않습니다. 옮겨도 지금 상태는 그대로이고, 결과 수락이나 외부 실행 허가가 아닙니다.\n"
               "옮긴 보류는 일괄 정리 대상에서 빠지며, 풀려면 그 작업의 검수 조건에서 해제하세요(끝난 작업은 다시 연 뒤).\n"
-              f"검수 기록 형식 이관 v2 · 목록 식별값 {digest}")
+              + ("비원문(작업 칸·결정·사건) 이관은 이전 서버로 코드만 되돌릴 수 없으며, 새 기록이 쓰이기 전에 백업(form-restore)으로만 복구합니다.\n"
+                 if has_non_message(manifest) else "")
+              + f"검수 기록 형식 이관 v2 · 목록 식별값 {digest}")
     ct.require(len(reason) <= 2000, "한 카드에 담기에는 목록이 깁니다. form-list --task로 작업을 나눠 주세요.")
     return dict(title=f"검수 기록 형식 이관 승인 (목록 {digest[:12]})", options=list(FORM_OPTIONS), advice="", reason=clean("이유", reason, limit=2000),
                 kind="permission", effects=list(CARD_EFFECTS))
@@ -526,7 +549,8 @@ def apply_forms(store, manifest, decision):
             db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(?,?,?,?,?,?)",
                        (now, "system", x["task"], REVIEW_TERM, x["turn"], json.dumps(payload, ensure_ascii=False)))
             written[x["basis"]] = db.execute("SELECT last_insert_rowid()").fetchone()[0]
-        receipt = dict(form=FORM, manifest=manifest, written=written, decision=f"D-{d['id']}", task=f"T-{d['task']}", event=e["id"],
+        receipt = dict(form=FORM, manifest=manifest, written=written, typed_non_message=has_non_message(manifest),
+                       decision=f"D-{d['id']}", task=f"T-{d['task']}", event=e["id"],
                        choice=d["choice"], messages_through=json.loads(e["data"])["messages_through"], hash=rv.digest(canonical(card)), at=d["decided_at"])
         batch = db.execute("INSERT INTO review_batches(actor,at,decided,manifest_hash,receipt) VALUES('system',?,?,?,?)",
                            (now, e["id"], manifest_hash, canonical(receipt))).lastrowid

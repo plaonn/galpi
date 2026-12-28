@@ -2353,16 +2353,23 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             origin = data.get("origin", "assistant_interpreted")
             is_btn = 1 if origin == "user_button" and e["actor"] == USER else 0
             is_legacy = origin == "legacy_snapshot"
-            if is_legacy and (e["actor"] != "system" or term != "hold" or scope != "task"
-                              or type(data.get("boundary_message")) is not int or data["boundary_message"] < 0):
-                entries.append({
-                    "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
-                    "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
-                    "source": None, "aside_action": data.get("aside_action"),
-                    "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": data.get("alarm"),
-                    "legacy_source": data.get("legacy_source"), "active": False, "v": data.get("v", 1),
-                })
-                continue
+            if is_legacy:
+                alarm = data.get("alarm")
+                bmsg = data.get("boundary_message")
+                snap_ok = (e["actor"] == "system" and term == "hold" and scope == "task"
+                           and type(bmsg) is int and bmsg >= 0 and type(alarm) is str and bool(alarm)
+                           and bool(db.execute("SELECT 1 FROM review_snapshot WHERE task=? AND basis=? AND position=?",
+                                               (t["id"], alarm, bmsg)).fetchone())
+                           and bool(db.execute("SELECT 1 FROM review_retired WHERE basis=?", (alarm,)).fetchone()))
+                if not snap_ok:
+                    entries.append({
+                        "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
+                        "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
+                        "source": None, "aside_action": data.get("aside_action"),
+                        "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": alarm,
+                        "legacy_source": data.get("legacy_source"), "active": False, "v": data.get("v", 1),
+                    })
+                    continue
             pos_msg = data.get("boundary_message", 0) if (is_btn or is_legacy) else data.get("source_message", 0)
             pos = (pos_msg, is_btn, e["id"] if is_btn else 0)
             if data.get("source_event"):
