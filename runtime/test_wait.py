@@ -633,7 +633,7 @@ class Screen(test_ui.Page):
         page.goto(url + "/login")
         page.locator("input[name=password]").fill(PASSWORD)
         page.locator("input[name=password]").press("Enter")
-        page.locator("#tab-chats, #nav-now").first.wait_for(state="attached")
+        page.locator("#chats, main .chats").first.wait_for(state="attached")
         page.goto(url + "/#chat/H-1")
         self.box(page).wait_for()
         page.evaluate(CAME)
