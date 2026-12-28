@@ -2352,7 +2352,18 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             scope = data.get("scope", "task")
             origin = data.get("origin", "assistant_interpreted")
             is_btn = 1 if origin == "user_button" and e["actor"] == USER else 0
-            pos_msg = data.get("boundary_message", 0) if is_btn else data.get("source_message", 0)
+            is_legacy = origin == "legacy_snapshot"
+            if is_legacy and (e["actor"] != "system" or term != "hold" or scope != "task"
+                              or type(data.get("boundary_message")) is not int or data["boundary_message"] < 0):
+                entries.append({
+                    "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
+                    "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
+                    "source": None, "aside_action": data.get("aside_action"),
+                    "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": data.get("alarm"),
+                    "legacy_source": data.get("legacy_source"), "active": False, "v": data.get("v", 1),
+                })
+                continue
+            pos_msg = data.get("boundary_message", 0) if (is_btn or is_legacy) else data.get("source_message", 0)
             pos = (pos_msg, is_btn, e["id"] if is_btn else 0)
             if data.get("source_event"):
                 pos = (data["boundary_message"], 1, data["source_event"])
@@ -2361,19 +2372,19 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
                 full_text = data.get("source_text")
                 if full_text is None:
                     mrow = db.execute("SELECT text FROM messages WHERE id=?", (data["source_message"],)).fetchone()
-                    full_text = mrow["text"] if mrow else data["quote"]
-                src_view = {"chat": data["chat"], "message": data["source_message"], "quote": data["quote"],
-                            "quote_start": data["quote_start"], "quote_end": data["quote_end"],
+                    full_text = mrow["text"] if mrow else data.get("quote", "")
+                src_view = {"chat": data["chat"], "message": data["source_message"], "quote": data.get("quote", ""),
+                            "quote_start": data.get("quote_start"), "quote_end": data.get("quote_end"),
                             "full_text": full_text, "source_hash": data.get("source_hash") or _text_hash(full_text)}
             elif data.get("source_event"):
-                src_view = {"event": data["source_event"], "quote": data["quote"], "full_text": data["source_text"],
-                            "quote_start": data["quote_start"], "quote_end": data["quote_end"], "source_hash": data["source_hash"]}
+                src_view = {"event": data["source_event"], "quote": data.get("quote", ""), "full_text": data.get("source_text", ""),
+                            "quote_start": data.get("quote_start"), "quote_end": data.get("quote_end"), "source_hash": data["source_hash"]}
             entry = {
                 "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
                 "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
                 "source": src_view, "aside_action": data.get("aside_action"),
                 "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": data.get("alarm"),
-                "active": True, "v": data.get("v", 1),
+                "legacy_source": data.get("legacy_source"), "active": True, "v": data.get("v", 1),
             }
             if term in ("aside", "no_effect"):
                 entry["active"] = False

@@ -387,25 +387,25 @@ def _bound(snap, db, t, row, kind, approval):
 def _unportable(snap, db, t, row):
     """Why this frozen hold cannot be written in the present form exactly, or None."""
     e = json.loads(row["evidence"])
-    if e["kind"] != "message":
-        # An event's words would stand at (position, 1, event) instead of (position, 0, 0): after a button release of the same position.
-        return NO_WORDS
-    m = db.execute("SELECT * FROM messages WHERE id=? AND sender=?", (e["id"], USER)).fetchone()
-    if (not m or m["text"] != e["text"] or rv.digest(m["text"]) != e["hash"] or f"H-{m['chat']}" != e["chat"] or row["position"] != m["id"]
+    if (type(row["position"]) is not int or row["position"] < 0
+            or e.get("text") is None or rv.digest(e["text"]) != e.get("hash")
             or rv.digest(canonical([2, row["task"], row["turn"], row["position"], e])) != row["basis"]):
         return CHANGED
-    if m["contact"] is not None or m["about"] is not None or snap._written(db, m):
-        return INDIRECT
+    kind = e.get("kind")
+    if kind == "message":
+        m = db.execute("SELECT * FROM messages WHERE id=? AND sender=?", (e["id"], USER)).fetchone()
+        if not m or m["text"] != e["text"] or f"H-{m['chat']}" != e["chat"] or row["position"] != m["id"]:
+            return CHANGED
+    elif kind in ("task", "decision", "event"):
+        table = {"task": "tasks", "decision": "decisions", "event": "events"}[kind]
+        if type(e.get("id")) is not int or not db.execute(f"SELECT 1 FROM {table} WHERE id=?", (e["id"],)).fetchone():
+            return CHANGED
+    else:
+        return CHANGED
     plan = ct.plan_for(db, row["task"])
-    if plan and plan["plan"]["review"] == "required" and max(plan["sources"]) == m["id"]:
+    if plan and plan["plan"]["review"] == "required" and max(plan["sources"]) == row["position"]:
         # The two stand at one place in the talk, and the one listed first is shown: the plan now, a written term afterwards.
         return PLAN_FIRST
-    if len(m["text"]) > QUOTE:
-        return UNQUOTABLE
-    try:
-        clean("인용 원문", m["text"], limit=QUOTE)
-    except Refused:
-        return UNQUOTABLE
     if t["state"] == "open" and db.execute("SELECT 1 FROM events WHERE ref=? AND turn=? AND action IN ('보고 허용','보고 동의','보고 동의 취소','보고 동의 요청')",
                                            (f"T-{t['id']}", t["turn"])).fetchone():
         return CONSENT
@@ -511,9 +511,20 @@ def apply_forms(store, manifest, decision):
                 continue
             row = db.execute("SELECT * FROM review_snapshot WHERE basis=?", (x["basis"],)).fetchone()
             src = json.loads(row["evidence"])
-            store._log(db, now, "system", x["task"], REVIEW_TERM, x["turn"], v=2, term="hold", scope="task", origin="legacy_snapshot",
-                       source_actor=USER, reason=FROZEN_REASON, alarm=row["basis"], boundary_message=src["id"], source_message=src["id"],
-                       chat=src["chat"], source_text=src["text"], source_hash=src["hash"], quote=src["text"], quote_start=0, quote_end=len(src["text"]))
+            legacy_source = {"kind": src["kind"], "id": src["id"], "hash": src["hash"]}
+            if src.get("field") is not None:
+                legacy_source["field"] = src["field"]
+            payload = dict(v=2, term="hold", scope="task", origin="legacy_snapshot", source_actor=USER, reason=FROZEN_REASON,
+                           alarm=row["basis"], boundary_message=row["position"], legacy_source=legacy_source)
+            if src["kind"] == "message":
+                m = db.execute("SELECT * FROM messages WHERE id=?", (src["id"],)).fetchone()
+                if m["contact"] is not None or m["about"] is not None or snap._written(db, m):
+                    legacy_source["indirect"] = True
+                # Reference the original message by id and hash only; never copy original words or secrets into events.
+                payload.update(source_message=src["id"], chat=src["chat"], source_hash=src["hash"],
+                               quote="", quote_start=None, quote_end=None)
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(?,?,?,?,?,?)",
+                       (now, "system", x["task"], REVIEW_TERM, x["turn"], json.dumps(payload, ensure_ascii=False)))
             written[x["basis"]] = db.execute("SELECT last_insert_rowid()").fetchone()[0]
         receipt = dict(form=FORM, manifest=manifest, written=written, decision=f"D-{d['id']}", task=f"T-{d['task']}", event=e["id"],
                        choice=d["choice"], messages_through=json.loads(e["data"])["messages_through"], hash=rv.digest(canonical(card)), at=d["decided_at"])
