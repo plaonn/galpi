@@ -69,7 +69,7 @@ class Sidebar(SidebarBase):
                 page.locator(".keep input:visible").click()
                 row("지난 일").wait_for()
                 before = page.evaluate(BOXES)
-                one = 46 if width < 500 else 45  # one line of a name, and one of the time
+                one = 56 if width < 500 else 45  # one line of a name, and one of the time
                 self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
                 self.assertEqual({len(r["places"]) for r in before}, {2})
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
@@ -131,6 +131,7 @@ class Sidebar(SidebarBase):
     def test_folded_and_drafts_and_hidden_keep_the_same_places(self):
         ids = self.grow("여행", ("숙소", "여행"))
         self.work(ids["숙소"], "숙소 고르기")
+        self.c.seen(ids["숙소"], 1 << 40)  # with something unread it would stay listed under the folded one
         for width in (390, 1200):
             with self.subTest(width=width):
                 page, errors, row = self.open_at(width, "#chats" if width < 500 else "#new/H-1")  # on a phone the draft's screen has no list
@@ -246,9 +247,66 @@ class Sidebar(SidebarBase):
         self.assertNotIn("provisional", next(c for c in self.c.state()["chats"] if c["id"] == first))
 
 
+class FoldedAndPinned(SidebarBase):
+    def test_a_folded_one_lists_what_needs_the_user_and_what_is_pinned_once_each(self):
+        ids = self.grow("여행", ("숙소", "여행"), ("조식", "숙소"), ("창가", "숙소"), ("맛집", "여행"), ("교통", "여행"))
+        for chat in ids.values():
+            self.c.seen(chat, 1 << 40)
+
+        def news(name):
+            self.c.say(ids[name], "?")
+            self.c.reply("elm", ids[name], [self.c.read(ids[name])["waiting"][-1]["id"]], "답", "noted")
+
+        for width in (320, 390, 1280):
+            with self.subTest(width=width):
+                for name in ("조식", "숙소", "교통"):
+                    news(name)
+                page, errors, row = self.open_at(width)
+                names = lambda: page.locator(".chats .branch-row:visible strong").all_inner_texts()
+                all_of_them = names()
+                row("여행").locator(".arrow").click()
+                # below before the one above, siblings in their order; the one with nothing is away
+                self.assertEqual(names(), ["elm", "여행", "조식", "숙소", "교통"])
+                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
+                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "2")  # 창가, 맛집
+                self.assertEqual(row("여행").locator(".marks .badge, .mail.is-new").count(), 0)  # not counted a second time
+                self.assertEqual(row("조식").locator(".arrow").count(), 0)
+                # pinned by the menu, by keys
+                row("여행").locator(".arrow").click()
+                self.assertEqual(names(), all_of_them)
+                more = row("맛집").locator(".row-more")
+                more.focus()
+                page.keyboard.press("Enter")
+                page.get_by_role("menuitem", name="Pin 하기").click()
+                row("맛집").get_by_role("img", name="Pin한 갈래").wait_for()
+                self.assertEqual(names(), all_of_them)  # it stays where it is
+                for name in ("조식", "교통"):
+                    self.c.seen(ids[name], 1 << 40)
+                self.again(page)
+                row("여행").locator(".arrow").click()
+                self.assertEqual(names(), ["elm", "여행", "숙소", "맛집"])  # read: gone by itself; pinned: listed
+                self.assertEqual(row("숙소").locator(".under").count(), 0)
+                self.c.seen(ids["숙소"], 1 << 40)
+                self.again(page)
+                self.assertEqual(names(), ["elm", "여행", "맛집"])
+                self.assertEqual(row("맛집").locator(".chat-row").get_attribute("href"), f"#chat/{ids['맛집']}")
+                self.assertEqual(page.evaluate(WRONG), [])
+                if width < 500:  # the menu is always there for a finger and stops short of the name
+                    for name in ("여행", "맛집"):
+                        menu, title = row(name).locator(".row-more").bounding_box(), row(name).locator(".row-top").bounding_box()
+                        self.assertEqual((menu["width"], menu["height"]), (44, 28))
+                        self.assertGreaterEqual(menu["y"], title["y"] + title["height"])
+                self.c.pin(ids["맛집"], False)
+                self.again(page)
+                self.assertEqual(names(), ["elm", "여행"])
+                row("여행").locator(".arrow").click()
+                self.assertEqual(errors, [])
+                page.context.close()
+
+
 class RowMenu(SidebarBase):
     SHOWN = """(r) => [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true })).map((b) => b.className)"""
-    ITEMS = ["새 갈래 시작하기", "보관하기"]
+    ITEMS = ["새 갈래 시작하기", "보관하기", "Pin 하기"]
 
     def archived(self, chat):
         return next(c["archived"] for c in self.c.state()["chats"] if c["id"] == chat)
@@ -273,12 +331,13 @@ class RowMenu(SidebarBase):
         focused = lambda: page.evaluate("document.activeElement.textContent")
         self.assertEqual((menu.get_by_role("menuitem").all_inner_texts(), focused(), more.get_attribute("aria-expanded")), (self.ITEMS, self.ITEMS[0], "true"))
         box, at = menu.bounding_box(), more.bounding_box()
-        self.assertTrue(box["width"] <= 260 and box["height"] <= 100, box)
+        self.assertTrue(box["width"] <= 260 and box["height"] <= 140, box)
         self.assertLessEqual(abs(box["x"] + box["width"] - (at["x"] + at["width"])), 1)
         self.assertLessEqual(min(abs(box["y"] - at["y"] - at["height"]), abs(box["y"] + box["height"] - at["y"])), 3)
         self.assertEqual(page.locator("dialog").is_visible(), False)
         page.keyboard.press("ArrowDown")
         self.assertEqual(focused(), self.ITEMS[1])
+        page.keyboard.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         self.assertEqual(focused(), self.ITEMS[0])
         self.again(page)  # an answer of the server with nothing new leaves it
