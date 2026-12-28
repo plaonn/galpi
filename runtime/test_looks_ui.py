@@ -99,7 +99,7 @@ class Settings(unittest.TestCase):
         page.goto(self.url + "/")
         page.fill("input[name=password]", PASSWORD)
         page.click("button")
-        page.wait_for_selector("#main .head")
+        page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
         return context, page
 
     def shot(self, page, name):
@@ -231,7 +231,7 @@ class Settings(unittest.TestCase):
         self.shot(page, f"{width}-5-record")
 
         page.goto(self.url + "/")  # a new page: what was saved is there, and only the colour is changed
-        page.wait_for_selector("#main .head")
+        page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
         self.settings(page, width, "alpha")
         page.wait_for_function("() => document.querySelector('dialog canvas').getContext('2d').getImageData(48, 48, 1, 1).data[1] > 120")
         page.locator("dialog .swatch", has_text="초록").click()
@@ -524,7 +524,7 @@ class Settings(unittest.TestCase):
                     page.goto(self.url + "/")
                     page.fill("input[name=password]", PASSWORD)
                     page.click("button")
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
 
                     def post_look(data):
@@ -583,7 +583,7 @@ class Settings(unittest.TestCase):
                     #    keeps the theme colour on stem, avatar ring, list, editor default swatch & preview.
                     post_look({"who": "beta", "registration": rows()["beta"]["registration"], "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode(), "color": None})
                     page.reload()
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     side = read_sidebar()
                     self.assertIn("own", side["classes"].split())
                     self.assertIn("brand-chatgpt", side["classes"].split())
@@ -631,7 +631,7 @@ class Settings(unittest.TestCase):
                     brands.unlink()
                     post_look({"who": "beta", "reset": True})
                     page.goto(self.url + "/")
-                    page.wait_for_selector("#main .head")
+                    page.wait_for_selector(".chats:visible .chat-row, #main .head, #main .calm")
                     side = read_sidebar()
                     self.assertEqual((side["hue"], side["bg"]), ("#1c1b18", "rgb(255, 255, 255)"))
                     if width == "wide":

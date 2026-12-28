@@ -1361,7 +1361,11 @@ class Settled(Page):
                 kept = self.insist("저녁 6시에 알려드릴게요.")
                 m = self.insist(f"그 부분은 정리하겠습니다. {width}")
                 page.goto(self.url)
-                stuck = page.locator(".stuck")
+                diag = page.locator(".diag-fold:visible")
+                diag.wait_for()
+                self.assertIsNone(diag.get_attribute("open"))
+                diag.locator("> summary").click()
+                stuck = diag.locator(".stuck")
                 self.until(2, stuck.count)
                 stuck.filter(has_text="저녁 6시").locator("summary").click()
                 stuck.get_by_text("비서는 남은 일이 없다고 했지만").first.wait_for()
@@ -1849,12 +1853,11 @@ class PutAway(Page):
                 self.put(page, row, name)
                 dialog = page.locator("dialog[open]")
                 dialog.wait_for()
-                self.assertTrue(all(x in dialog.inner_text() for x in ("비서가 답하지 않은 말 1", "언제 돼?", "끝나지 않은 작업 1", "짐 " + name, "‘지금’에 계속")), dialog.inner_text())
+                self.assertTrue(all(x in dialog.inner_text() for x in ("비서가 답하지 않은 말 1", "언제 돼?", "끝나지 않은 작업 1", "짐 " + name, "‘내 차례’에 계속")), dialog.inner_text())
                 dialog.get_by_role("button", name="그대로 보관").click()
                 page.locator(".went").wait_for()
                 self.assertTrue(self.away(ref))
-                page.goto(self.url + "#now")
-                page.locator(".g-on a.row", has_text="짐 " + name).click()  # still at hand
+                page.goto(self.url + f"#task/{task}")
                 page.locator("h1, h2", has_text="짐 " + name).first.wait_for()
                 page.goto(self.url + "#chats")
                 self.s.note("elm", task, "점검함")
@@ -1862,6 +1865,7 @@ class PutAway(Page):
                 self.assertNotIn(name, names())
                 self.c.done("elm", task, 1, "completed", "다 됐습니다")
                 page.evaluate("refresh(true)")
+                page.locator(".turn-assist:visible .turn-row", has_text="짐 " + name).wait_for()
                 row(name).locator(".badge.mine", has_text="내 차례 1").wait_for()
                 page.close()
 
@@ -2012,7 +2016,7 @@ class Drafts(Page):
             with self.subTest(width=width):
                 page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500).new_page()
                 page.set_default_timeout(8000)
-                box, give = page.locator("dialog textarea"), page.get_by_role("button", name="+ 맡기기")
+                box, give = page.locator("dialog textarea"), page.locator("button:visible", has_text="+ 맡기기")
                 sent = lambda: sum(m["text"].startswith(f"발표 {width}") for x in self.c.state()["chats"] if x["base"] for m in self.c.show(x["id"])["messages"])
                 page.goto(self.url + "#now")
                 give.click()
@@ -2099,17 +2103,29 @@ class Now(Page):
             page = self.browser.new_page(viewport={"width": width, "height": 850})
             page.on("pageerror", lambda e: self.fail(e))
             page.goto(self.url)
-            page.locator(".g-mine .row").first.wait_for()
-            lines = {tuple(r.inner_text().split("\n")) for r in page.locator(".g-mine .row").all()}
-            where = "입력 필요 · elm"
-            self.assertEqual({(x[-3], x[-2], x[-1]) for x in lines}, {("작업 0", where, "답하기 ›"), ("작업 1", where, "고르기 ›"), ("작업 2", where, "고르기 2 ›")})
+            box = page.locator(".turn-assist:visible")
+            box.locator(".turn-row").first.wait_for()
+            # 4 independent user actions (1 question + 1 decision on 작업 1 + 2 separate decisions on 작업 2): top 3 shown first, toggle reveals all 4
+            self.assertEqual(box.locator(".turn-row").count(), 3)
+            box.locator("[data-turn-toggle]").click()
+            self.assertEqual(box.locator(".turn-row").count(), 4)
+            lines = {tuple(r.inner_text().split("\n")) for r in box.locator(".turn-row").all()}
+            self.assertEqual({(x[-3], x[-2], x[-1]) for x in lines}, {
+                ("시각", "작업 0 · elm", "답하기"),
+                ("결정 1-0", "작업 1 · elm", "고르기"),
+                ("결정 2-0", "작업 2 · elm", "고르기"),
+                ("결정 2-1", "작업 2 · elm", "고르기"),
+            })
             self.assertEqual(page.locator("main .decide").count(), 0)
-            for title, card in (("작업 0", "ask-C-1"), ("작업 1", "ask-D-1"), ("작업 2", "ask-D-2")):
+            for title, card in (("시각", "ask-C-1"), ("결정 1-0", "ask-D-1"), ("결정 2-0", "ask-D-2"), ("결정 2-1", "ask-D-3")):
                 with self.subTest(width=width, title=title):
-                    page.goto(self.url + "#now")
-                    page.locator(".g-mine .row", has_text=title).click()
+                    if width < 760:
+                        page.goto(self.url + "#chats")
+                        if box.locator("[data-turn-toggle][aria-expanded='false']").count():
+                            box.locator("[data-turn-toggle]").click()
+                    box.locator(".turn-row", has_text=title).click()
                     page.wait_for_function("(id) => document.activeElement.id === id", arg=card)
-                    self.assertIn(title, page.locator(f"#{card}").inner_text())
+                    self.assertIn(title if title != "시각" else "작업 0", page.locator(f"#{card}").inner_text())
             self.assertEqual(page.locator("#ask-C-1 textarea").count(), 1)
             self.assertEqual(page.locator("main").get_by_text("몇 시쯤인가요?", exact=True).count(), 1)
             for n, task in enumerate(tasks):
@@ -2414,16 +2430,15 @@ class AskedAgain(Page):
                     card.get_by_text(OVER).wait_for()
                     self.assertEqual(card.get_by_role("button", name="수락하고 끝내기").count(), 0)
                     self.fits(page)
-                    page.goto(self.url + "#now")
-                    page.locator(".g-talk", has_text=title).wait_for()
-                    self.assertEqual(page.locator(".g-mine", has_text=title).count(), 0)
+                    page.goto(self.url + "#chats")
+                    page.locator(".branch-row:visible .badge", has_text="이야기").first.wait_for()
+                    self.assertEqual(page.locator(".turn-assist:visible .turn-row", has_text=title).count(), 0)
                     self.fits(page)
                     page.goto(self.url + "#chat/H-1")
                     self.c.reply("elm", "H-1", [], f"이제 검수해 주세요 {n}", "answered", task=task, review_action="request", review_turn=2)
                     page.locator(".bubble", has_text=f"이제 검수해 주세요 {n}").wait_for(timeout=15000)  # with nothing waiting it reads anew every 10s
-                    page.goto(self.url + "#now")
-                    page.locator(".g-mine", has_text=title).wait_for()
-                    self.assertEqual(page.locator(".g-talk", has_text=title).count(), 0)
+                    page.goto(self.url + "#chats")
+                    page.locator(".turn-assist:visible .turn-row", has_text=title).wait_for()
                     page.goto(self.url + "#chat/H-1")
                     card.get_by_role("button", name="수락하고 끝내기").click()
                     page.locator("#toast", has_text="수락했어요").wait_for()
@@ -2440,14 +2455,12 @@ class AskedAgain(Page):
                     task = self.result(title, "첫 결과", judged=True)
                     self.c.withdraw_request("elm", task, "한 곳을 더 확인", 2, "확인", later)
                     self.c.ask_report("elm", task, 3, f"결론이 같으면 검수 없이 알려도 될까요 {n}?")
-                    page = self.at(browser, width, "#now", errors)
-                    page.locator(".g-mine a.row", has_text=title).wait_for()  # the question is found where the user's turn is
-                    self.assertEqual(page.locator(".g-on a.row", has_text=title).count(), 0)
+                    page = self.at(browser, width, "#chats", errors)
+                    page.locator(".turn-assist:visible .turn-row", has_text=title).wait_for()  # the question is found where the user's turn is
                     self.fits(page)
-                    page.locator(".g-mine a.row", has_text=title).click()
+                    page.locator(".turn-assist:visible .turn-row", has_text=title).click()
                     card = page.get_by_role("region", name=re.compile(f"‘{title}’ 검수 없이 보고받기 동의"))
                     card.get_by_text("요청일 뿐이에요. 아직 동의한 것이 아니에요.").wait_for()
-                    self.assertIn("검수 없이 보고해도 되는지 정해 주세요", page.locator(".todo.mine").inner_text())
 
                     def agree(scope):
                         card.get_by_role("button", name="검수 없이 받을 범위 고르기").click()
@@ -2460,9 +2473,9 @@ class AskedAgain(Page):
                     card.get_by_role("button", name="검수 없이 받을 범위 고르기").wait_for()
                     agree("같은 결론에 근거만 더해서")
                     self.fits(page)
-                    page.goto(self.url + "#now")
-                    page.locator("#main .page").wait_for()
-                    self.assertEqual(page.locator(".g-mine", has_text=title).count(), 0)
+                    page.goto(self.url + "#chats")
+                    page.locator(".chats:visible").wait_for()
+                    self.assertEqual(page.locator(".turn-assist:visible .turn-row", has_text=title).count(), 0)
                     page.goto(self.url + "#chat/H-1")  # told as the user's own words, and the card under the folded result says what is in force
                     page.locator(".bubble", has_text=f"‘{title}’ 결과는 검수 없이 보고해도 돼. 결과 요약은 그대로 두고").wait_for()
                     card.get_by_text("범위: 같은 결론에 근거만 더해서").wait_for()
@@ -3023,11 +3036,10 @@ class Talking(Page):
                 other.unroute("**/api/chats/**")
                 other.evaluate("refresh(true)")
                 there.get_by_text(OVER).wait_for()
-                other.goto(self.url + "#now")
-                row = other.locator(".g-talk a.row", has_text=f"발표 자료 {n}")
-                row.get_by_text("검수 대기 · 비서의 답을 기다려요").wait_for()
-                self.assertEqual(other.locator(".g-mine .row").count(), 0)
-                row.click()
+                other.goto(self.url + "#chats")
+                other.locator(".branch-row:visible .badge", has_text="이야기").first.wait_for()
+                self.assertEqual(other.locator(".turn-assist:visible .turn-row").count(), 0)
+                other.goto(self.url + f"#task/{task}")
                 other.locator(".card.rests").get_by_text(OVER).wait_for()
                 other.locator(".history b", has_text="검수 요청이 답 없이 끝났어요").wait_for()
                 self.assertEqual(other.get_by_text("수락했어요").count(), 0)
@@ -3080,10 +3092,27 @@ class Talking(Page):
             self.c.seen(ids[name], 1 << 40)
         before, screens = tasks(), [self.room(w) for w in (344, 390, 1440)]
         fresh = lambda page, at: (page.goto(self.url + at), page.evaluate("refresh(true)"), page.wait_for_timeout(150))
-        groups = lambda page: page.evaluate("Object.fromEntries([...document.querySelectorAll('.group')].map((g) => [g.querySelector('h1').textContent, [...g.querySelectorAll('.row strong')].map((e) => e.textContent).sort()]))")
-        for page in screens:  # nothing said yet: no empty group
-            fresh(page, "#now")
-            self.assertEqual({k[:-1]: len(v) for k, v in groups(page).items()}, {"내 차례": 7, "소식이 늦어요": 1, "진행 중": 1})
+
+        def turn_titles(page):
+            box = page.locator(".turn-assist:visible")
+            if box.count() == 0:
+                return []
+            if box.locator("[data-turn-toggle][aria-expanded='false']").count():
+                box.locator("[data-turn-toggle]").click()
+            return sorted(box.locator(".turn-row strong").all_inner_texts())
+
+        def stuck_titles(page):
+            fold = page.locator(".diag-fold:visible")
+            if fold.count() == 0:
+                return []
+            if fold.get_attribute("open") is None:
+                fold.locator("> summary").click()
+            return sorted(fold.locator(".g-stuck .row strong").all_inner_texts())
+
+        for page in screens:  # 8 independent actions (6 decisions + 2 reviews) in My Turn; 1 stalled task separated into collapsed diagnostics
+            fresh(page, "#chats")
+            self.assertEqual(len(turn_titles(page)), 8)
+            self.assertEqual(stuck_titles(page), ["늦음"])
         for task in (choose, look, late):
             self.c.say(self.c.task(task)["chat"], "이건 왜?", task)
         self.c.say(self.c.task(mine)["chat"], "이건 왜?", mine)
@@ -3093,10 +3122,9 @@ class Talking(Page):
         for page in screens:
             width = page.viewport_size["width"]
             with self.subTest(width=width):
-                fresh(page, "#now")
-                self.assertEqual(groups(page), {"내 차례2": ["검수만", "반만"], "소식이 늦어요1": ["늦음"], "이야기 중2": ["되물음", "후기 정리"], "진행 중2": ["길 찾기", "방 고르기"]})
-                row = lambda title: page.locator(".g-talk .row", has_text=title).inner_text()
-                self.assertTrue("검수 대기 · 비서의 답을 기다려요" in row("후기 정리") and "입력 필요 · 비서의 답을 기다려요" in row("되물음"))
+                fresh(page, "#chats")
+                self.assertEqual(turn_titles(page), ["검수만", "둘?"])
+                self.assertEqual(stuck_titles(page), ["늦음"])
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 fresh(page, "#chats" if width < 500 else f"#chat/{ids['숙소']}")
                 branch = lambda name: page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{name}$")))
@@ -3131,12 +3159,14 @@ class Talking(Page):
         before = [x for x in tasks()]
         self.c.dismiss(next(m["id"] for m in self.c.show(ids["일"])["messages"] if m.get("asks_about") == cards["셋?"]))
         for page in screens:  # the decisions are back; the result waits until the assistant asks for it again
-            fresh(page, "#now")
-            self.assertEqual({k: len(v) for k, v in groups(page).items()}, {"내 차례5": 5, "이야기 중1": 1, "소식이 늦어요1": 1, "진행 중1": 1})
+            fresh(page, "#chats")
+            self.assertEqual(len(turn_titles(page)), 5)
+            self.assertEqual(stuck_titles(page), ["늦음"])
         self.c.reply("elm", ids["숙소"], [], "이제 봐 주세요", "answered", task=look, review_action="request", review_turn=2)
         for page in screens:
-            fresh(page, "#now")
-            self.assertEqual({k: len(v) for k, v in groups(page).items()}, {"내 차례6": 6, "소식이 늦어요1": 1, "진행 중1": 1})
+            fresh(page, "#chats")
+            self.assertEqual(len(turn_titles(page)), 6)
+            self.assertEqual(stuck_titles(page), ["늦음"])
         self.assertEqual(tasks(), before)
 
     def test_a_review_among_several_ends_only_when_named(self):
@@ -3173,8 +3203,8 @@ class Talking(Page):
         page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
         self.write(page, "ㅇㅋ")
         page.locator("a.fate", has_text="검수할 결과 2개").click()
-        page.locator(".g-mine .row").first.wait_for()
-        self.assertEqual(page.locator(".g-mine .row").count(), 2)
+        page.locator(".turn-assist:visible .turn-row").first.wait_for()
+        self.assertEqual(page.locator(".turn-assist:visible .turn-row").count(), 2)
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
@@ -3668,8 +3698,8 @@ class CardsWritten(Page):
                     page.goto(self.url + f"#task/{self.finished}")
                     self.drawn(page.locator(".card .prose"))
                     self.inside(page)
-                    page.goto(self.url + "#now")
-                    page.locator("#main h1").first.wait_for()
+                    page.goto(self.url + "#chats")
+                    page.locator(".chats:visible").wait_for()
                     alone = """(text) => { const card = questionAlone({ question: { id: 'C-999', by: 'elm', text, at: state.now, ref: 'T-1' } }), body = card.querySelector('h2.prose');
                         return ['strong', 'code'].map((x) => body.querySelector(x).textContent).concat(body.querySelector('a').getAttribute('href')); }"""  # a question no conversation has
                     self.assertEqual(page.evaluate(alone, self.MD), ["강조", "코드", "https://a.invalid/x"])
@@ -3863,8 +3893,8 @@ class StepsShown(Page):
                     page.wait_for_url(f"**#task/{tasks[1]}")
                     page.get_by_role("button", name="수락하고 끝내기").wait_for()
                     self.fits(page)
-                    page.goto(self.url + "#now")
-                    card = page.locator(".g-mine .row", has_text="기차표 예약")
+                    page.goto(self.url + "#chats")
+                    card = page.locator(".turn-assist:visible .turn-row", has_text="기차표 예약")
                     card.wait_for()
                     press(card)
                     page.locator(f"#ask-R-{tasks[1]}").get_by_role("button", name="수락하고 끝내기").wait_for()
@@ -4114,8 +4144,13 @@ class HiddenAssistants(Page):
             page.reload()
             group.wait_for()
             self.assertEqual(shown.count(), 0)
-            page.goto(self.url + "#now")
-            page.locator("#main .row", has_text="표 정리").first.wait_for()
+            page.goto(self.url + "#chats")
+            self.assertEqual(page.locator(".turn-assist:visible").count(), 0)
+            diag = page.locator(".diag-fold:visible")
+            diag.wait_for()
+            if diag.get_attribute("open") is None:
+                diag.locator("> summary").click()
+            diag.locator(".row", has_text="표 정리").first.wait_for()
             page.goto(self.url + f"#chat/{child}")  # a direct link opens, and in the list it is where one is
             page.locator("#main textarea").wait_for()
             if width > 760:
