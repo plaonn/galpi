@@ -59,7 +59,7 @@ class HiddenAssistants(ChatCase):
             return {t: [tuple(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in names}
 
     def view(self):
-        return {k: v for k, v in self.c.state().items() if k != "hidden"}
+        return {k: v for k, v in self.c.state().items() if k not in ("hidden", "assistant_order")}
 
     def test_hiding_and_showing_again_change_nothing_else(self):
         task = self.take()["id"]

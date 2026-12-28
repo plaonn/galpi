@@ -242,7 +242,7 @@ const taskHash = (id) => `#task/${id}`;
 const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick }, label);
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
-const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
+const looksLabel = () => (state?.look_check === "owner" ? "비서 관리 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 관리 · 제안 ${state.look_proposals} ›` : "비서 관리 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -1611,7 +1611,7 @@ function dropAway(item) {
 const NOBODY = "아직 연결된 비서가 없어요. 비서를 연결하면 여기서 대화하고 일을 맡길 수 있어요.";
 
 function chatList(current) {
-  const names = [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
+  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
   const away = new Set(state.hidden), seen = names.filter((n) => !away.has(n)), tucked = names.filter((n) => away.has(n));
   const who = (name) => {
     const root = state.chats.find((c) => c.who === name && c.base), here = state.assistants.includes(name);
@@ -2891,15 +2891,29 @@ async function lookCheckDialog(why = "") { // why: what was refused just now, sa
 }
 
 async function looksDialog() {
-  let rows, proposals;
-  try { ({ looks: rows, proposals } = await api("looks")); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  let rows, proposals, current;
+  try { [{ looks: rows, proposals }, current] = await Promise.all([api("looks"), api("state")]); } catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); return; }
+  const byName = new Map(rows.map((row) => [row.who, row]));
+  const names = [...current.assistant_order.names, ...rows.map((r) => r.who).filter((n) => !current.assistant_order.names.includes(n))];
+  rows = names.map((who) => byName.get(who) || { who, registration: null, look: null, old: false, managementOnly: true, connected: current.assistants.includes(who) });
   if (dialog.open) dialog.close();
   dialog.className = "";
-  const line = (row) => h("button", { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
+  const change = async (e, row, action) => {
+    e.currentTarget.disabled = true;
+    try {
+      await api(`manage_assistant/${encodeURIComponent(row.who)}`, { seen: current.assistant_order.seen, action });
+      await refresh(true); await looksDialog();
+      const controls = [...dialog.querySelectorAll("[data-manage-who]")].filter((b) => b.dataset.manageWho === row.who && !b.disabled);
+      (controls.find((b) => b.dataset.action === (action === "hide" ? "show" : action === "show" ? "hide" : action)) || controls[0])?.focus();
+    }
+    catch (err) { toast(err.told ? err.message : "연결하지 못했어요."); await refresh(true); await looksDialog(); }
+  };
+  const line = (row, i) => h("div", { class: "assistant-manage" }, h(row.managementOnly ? "div" : "button", row.managementOnly ? { class: "assistant-identity", "data-who": row.who } : { class: "looked", type: "button", "data-who": row.who, onclick: () => lookDialog(row) },
     faceOf(row.who, row.look),
-    h("span", {}, h("b", {}, row.who), h("small", {}, row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양")));
+    h("span", {}, h("b", {}, row.who), h("small", {}, row.managementOnly ? (row.connected ? "모양 정보를 다시 확인해 주세요" : "연결 끊김 · 대화 기록이 있어요") : row.dual ? "토큰과 OAuth가 모두 유효해 기본 모양이에요" : !row.registration ? "연결 끊김 · 저장해 둔 모양이 있어요" : row.look ? "직접 정한 모양" : row.old ? "새로 등록돼 기본 모양이에요" : "기본 모양"), !row.managementOnly && h("span", { class: "assistant-edit" }, "그림·색 설정 ›"))),
+    h("div", { class: "assistant-controls" }, ...[[current.hidden.includes(row.who) ? "다시 보이기" : "숨기기", current.hidden.includes(row.who) ? "show" : "hide"], ["위로", "up"], ["아래로", "down"]].map(([label, action]) => h("button", { type: "button", "data-manage-who": row.who, "data-action": action, "aria-label": `${row.who} ${label}`, disabled: !current.assistant_order.names.includes(row.who) || (action === "up" && i === 0) || (action === "down" && i === current.assistant_order.names.length - 1), onclick: (e) => change(e, row, action) }, label))));
   const asked = Boolean(proposals?.length); // then nothing that cannot be taken back is under the key that happens to be pressed
-  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 모양"),
+  dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title", tabindex: asked && "-1", autofocus: asked }, "비서 관리"),
     h("p", { class: "dim" }, rows.length ? "여기서 정한 그림과 색은 이 화면에 쓰이고, 연결된 비서들도 읽을 수 있어요. 숨긴 비서의 모양은 비서에게 보이지 않아요." : NOBODY),
     state.look_check === "owner" && h("p", { class: "warn" }, "기록을 복원한 뒤 숨길 비서를 확인하기 전이라, 지금은 비서에게 모양을 보여 주지 않아요."),
     state.look_check === "owner" && button("숨길 비서 확인하기", () => lookCheckDialog(), "primary"),
@@ -3691,7 +3705,7 @@ function draw(force = false) {
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
   $("looks-open").textContent = looksLabel();
-  const side = JSON.stringify([state.assistants, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
