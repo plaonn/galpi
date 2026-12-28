@@ -1475,6 +1475,7 @@ function lookCheckCard() {
 
 /** A line too, which opens into what can be done about it. Preserves original warning text and diagnostic actions. */
 function stuckRow(item) {
+  if (item.kind === "steps") return h("a", { class: "row", href: chatHash(item.chat) }, line(item.who, item.title, `${item.delivered ? "두 번 알림" : "알림 미확인"} · 남은 걸음 ${item.steps}개`), h("span", { class: "badge bad" }, "살펴보기"));
   const key = `stuck/${item.kind === "task" ? item.task.id : item.message.id}`, words = item.kind === "words";
   const top = item.kind === "task" ? line(item.task.holder, item.task.title, next(item.task)) : line(item.who, item.message.text, words ? "말만 하고 맡은 기록이 없어요" : `${span(item.message.at)}째 답이 없어요`);
   return h("details", { class: "row stuck", open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) }, h("summary", {}, top, h("span", { class: "badge bad" }, "살펴보기")), stuckCard(item));
@@ -1499,7 +1500,7 @@ const taskRow = (t) => h("a", { class: "row", href: taskHash(t.id) }, line(t.wor
  * Never inflates "내 차례" counts or interrupts focus; preserves all original warning text and diagnostic controls. */
 function diagData(data = state) {
   if (!data) return null;
-  const stalled = data.stalled || [], standing = data.standing || [], own = data.own || [], others = data.others || 0, done = data.done || [];
+  const stalled = [...(data.stalled || []), ...(data.orphans || []).map((o) => ({ kind: "steps", ...o }))], standing = data.standing || [], own = data.own || [], others = data.others || 0, done = data.done || [];
   const unplaced = (data.moving || []).filter((t) => !t.chat);
   const totalSecondary = standing.length + own.length + (others > 0 ? 1 : 0) + done.length + unplaced.length;
   if (!stalled.length && !totalSecondary) return null;
@@ -1580,7 +1581,7 @@ function homeScreen(items) {
   const restore = lookCheckCard();
   if (restore) return [h("div", { class: "scroll" }, h("div", { class: "page" }, restore))];
   if (!state.assistants.length) return [h("div", { class: "scroll" }, h("p", { class: "calm" }, NOBODY))];
-  const stalledCount = (state.stalled || []).length;
+  const stalledCount = (state.stalled || []).length + (state.orphans || []).length;
   return [h("div", { class: "scroll" }, h("div", { class: "calm home-empty" },
     items.length > 0
       ? h("p", {}, "왼쪽 ", h("strong", {}, `내 차례 ${items.length}건`), "에서 바로 이동하거나 대화를 고르세요.")
