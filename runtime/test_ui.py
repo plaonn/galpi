@@ -1452,7 +1452,7 @@ class Points(Page):
                 for keys in ((False,) if width < 500 else (False, True)):
                     page.goto(self.url + "#chats")
                     self.from_row(page, row, "제주", keys)
-                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", self.NOW])
+                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", "Pin 하기", self.NOW])
                     self.assertEqual(page.get_by_role("menuitem", name=self.NOW).get_attribute("title"), "elm · 올해")
                     page.get_by_role("menuitem", name=self.NOW).click()
                     self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
@@ -1549,7 +1549,7 @@ class Points(Page):
                 self.assertEqual([row(n).locator(".row-more").count() for n in ("elm", "lark")], [0, 0])
                 for name in ("제주", "바로", "나래 것"):  # no order, no other parent, no first words: the two things for every branch
                     self.from_row(page, row, name)
-                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False), name)
+                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False), name)
                     page.keyboard.press("Escape")
                 page.goto(self.url + f"#chat/{bare}")
                 page.locator(".head h1", has_text="바로").wait_for()
@@ -1662,8 +1662,12 @@ class PutAway(Page):
                     spots = [row("맛집").locator(x).bounding_box() for x in (".sprout", ".put", ".row-more")]
                     self.assertTrue(all(a["x"] + a["width"] <= b["x"] + .5 for a, b in zip(spots, spots[1:])), spots)  # side by side
                 else:
+                    # 44 wide and as high as the line under the name. 44 high would lie over the name or the next row.
                     box = more.bounding_box()
-                    self.assertTrue(box["width"] >= 44 and box["height"] >= 44, box)
+                    self.assertEqual((round(box["width"]), round(box["height"])), (44, 28), box)
+                    self.assertTrue(box["x"] >= 0 and box["x"] + box["width"] <= width, box)
+                    self.assertEqual(row("맛집").evaluate("""(e) => { const box = (s) => e.querySelector(s).getBoundingClientRect(), at = (s) => { const b = box(s); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
+                        return [box('strong').bottom <= box('.row-more').top + .5, !!at('.chat-row').closest('.chat-row'), e.querySelector('.row-more').contains(at('.row-more'))]; }"""), [True, True, True])
                 self.assertEqual(row("elm").locator(".put, .row-more").count(), 0)
                 self.put(page, row, "맛집")
                 notice = page.locator(".went")
