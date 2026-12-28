@@ -1,5 +1,5 @@
 :root { --bg: #f5f3ee; --surface: #fff; --soft: #faf8f4; --line: #e3dfd5; --line2: #cbc4b6; --text: #1c1b18; --dim: #5d5950; --accent: #1d4ed8; --accent-soft: #e8effe;
-  --mine: #9a3412; --mine-bg: #fff1e6; --mine-line: #ea8a4f; --bad: #b42318; --bad-bg: #fdecea; --bad-line: #e2897f; --ok: #14532d; --ok-bg: #e4f6ea; color-scheme: light; }
+  --mine: #9a3412; --mine-bg: #fff1e6; --mine-line: #ea8a4f; --bad: #b42318; --bad-bg: #fdecea; --bad-line: #e2897f; --ok: #14532d; --ok-bg: #e4f6ea; --look-default-hue: var(--text); color-scheme: light; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
@@ -53,6 +53,7 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .history .avatar { margin-right: 6px; vertical-align: -6px; }
 /* what the owner set (looks.py): --fill, --ink and --ring come with it from the server */
 .avatar.own { overflow: hidden; border: 1px solid var(--ring, var(--hue, var(--line2))); } .avatar.own.tinted { background: var(--fill); color: var(--ink); }
+.avatar.look-default:not(.tinted) { background: var(--surface); color: var(--text); border: 1px solid var(--look-default-hue); }
 .avatar.own.pic { background: #fff; } .avatar.own img { width: 100%; height: 100%; object-fit: cover; }
 .looks-open { display: block; flex: none; min-height: 44px; border: 0; background: none; text-align: left; } .sidebar .records + .looks-open { padding-top: 0; }
 .menu > button.looked { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; } .looked b { overflow-wrap: anywhere; } .looked > span:last-child { display: grid; }
@@ -60,12 +61,15 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .proposal { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line2); border-radius: 12px; overflow-wrap: anywhere; } .proposal h3 { font-size: 15px; }
 .proposal ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; } .proposal li { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); align-items: center; gap: 8px; }
 .proposal li .avatar { width: 40px; height: 40px; } .proposal li > span:last-child { display: grid; }
-.look-row { display: flex; align-items: center; gap: 14px; } .look-preview { width: 64px; height: 64px; flex: none; border: 1px solid var(--line2); border-radius: 50%; }
+.look-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; } .look-preview { width: 64px; height: 64px; flex: none; border: 4px solid var(--line2); border-radius: 50%; }
+.look-stem-preview { flex: 1 1 130px; min-width: 0; display: grid; gap: 6px; } .look-stem { display: block; height: 10px; max-width: 160px; border-radius: 6px; } .look-color-value { font-size: 13px; overflow-wrap: anywhere; }
 .field:has(.look-file) { grid-template-columns: minmax(0, 1fr); } .look-file { width: 100%; min-width: 0; min-height: 44px; } /* its own width is wider than a phone leaves */
 .swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .swatch { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; cursor: pointer; }
 .swatch input { position: absolute; opacity: 0; } .swatch .swatchSample { width: 22px; height: 22px; border: 1px solid var(--line2); border-radius: 50%; background: var(--fill, var(--surface)); }
+.theme-swatch .swatchSample { background-image: linear-gradient(135deg, #fff 50%, #1c1b18 50%); }
 .swatch input:checked + .swatchSample { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); } .swatch input:focus-visible + .swatchSample { outline: 2px solid var(--accent); outline-offset: 5px; }
-.swatches input[type=color] { width: 44px; height: 44px; padding: 2px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); }
+.custom-swatch { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.swatches input[type=color] { width: 44px; height: 44px; padding: 2px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); cursor: pointer; }
 .btn.reset { justify-self: start; }
 /* a row is as high as its name, one line or two, and the line of the time below it; the places for what state it is in are at the right of those lines */
 .chat-row { display: flex; align-items: flex-start; flex: 1; min-width: 0; padding: calc(var(--mid) - 10px) calc(2px + var(--acts)) var(--foot) 6px; border-radius: 10px; position: relative; }
@@ -74,6 +78,7 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .root .acts > .link { flex: none; width: 52px; height: var(--btn); padding-block: 0; } .root .acts > .arrow { height: var(--btn); }
 /* a node for every branch, on a line from the one above; --gut: the column of the nodes, --in: how far a level stands in. Drawn with borders, so they stay where colours are forced */
 .hue-0 { --hue: #3b6fd4; } .hue-1 { --hue: #c2622d; } .hue-2 { --hue: #2f8a57; } .hue-3 { --hue: #8a54c4; }
+.look-default { --hue: var(--look-default-hue); }
 .branches { --gut: 30px; --mid: 14px; margin: 0; padding: 0; list-style: none; } .branches .branches { --in: 16px; padding-left: var(--in); } .branches .branches.deep { --in: 10px; } .branches .branches.deepest { --in: 5px; } /* never the same place twice, however deep */
 .branches li, .branch-row { position: relative; } .branch-row { display: flex; align-items: flex-start; }
 .branches .branches > li:not(:last-child)::before, .branches .branches > li > .branch-row::before, .over::after { content: ""; position: absolute; left: calc(var(--gut) / 2 - var(--in, 0px) - .75px); border: 0 solid var(--line2); border-left-width: 1.5px; pointer-events: none; }

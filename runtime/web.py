@@ -71,9 +71,7 @@ button{background:var(--link);color:var(--bg);border:0}
 button.no{background:none;color:var(--link);border:1px solid var(--line)}
 input[type=radio],input[type=checkbox]{width:auto;margin:0 6px 0 0}
 .own{--who:#80807a;--fill:transparent;--ink:inherit}
-.lark{--who:#82827a;--fill:#fff;--ink:#1d1d1b}.chatgpt{--who:#1f6fd6;--fill:#1f6fd6;--ink:#fff}.other{--who:#8a5a2b;--fill:#8a5a2b;--ink:#fff}
-.claude{--who:#c4633f;--fill:#d97757;--ink:#1d1d1b}.spruce{--who:#00843b;--fill:#fff;--ink:#1d1d1b}
-@media(prefers-color-scheme:dark){.lark{--who:#f4f4f0;--fill:#f4f4f0}.chatgpt{--who:#6aaeff;--fill:#6aaeff;--ink:#10233c}.other{--who:#d9a877;--fill:#d9a877;--ink:#2b1c0d}.claude{--who:#d97757}.spruce{--who:#42e985}}
+.lark,.chatgpt,.other,.claude,.spruce{--who:var(--text);--fill:var(--card);--ink:var(--text)}
 nav{position:relative;display:flex;gap:4px;border-bottom:1px solid var(--line);margin:12px 0 16px}
 nav a{padding:8px 14px;text-decoration:none;color:var(--dim);border-bottom:3px solid transparent;margin-bottom:-1px}
 .tab{display:none;scroll-margin-top:100vh}
@@ -164,7 +162,7 @@ UI = (HERE / "ui" / "index.html").read_text()
 for mark, name, kind in (("UI_CSS", "ui.css", "text/css"), ("UI_JS", "ui.js", "text/javascript")):
     UI = UI.replace(mark, keep(f"/{name}", (HERE / "ui" / name).read_bytes(), kind))
 UI = UI.replace("APP_AT", APP_AT).replace("ICON_AT", ICON_AT)
-# A product decides the colour of an assistant. The code knows products; which assistant is which is the owner's to write (see read_brands).
+# Product classes identify an assistant; unset appearance colours follow the page theme.
 # No company's mark is in the code: a picture is the owner's to add on the screen (looks.py).
 BRANDS = ContextVar("brands", default={})  # name -> product, for the record page being drawn
 LOOKS = ContextVar("looks", default={})  # name -> the owner's own setting (looks.py), which goes before the product's

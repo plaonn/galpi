@@ -241,30 +241,18 @@ const chatHash = (id, message, from) => `#chat/${id}${message || from ? `/${mess
 const taskHash = (id) => `#task/${id}`;
 const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, type: "button", onclick }, label);
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
-// How an assistant looks: as the owner set on this screen (looks.py), else as the product written down for this very name (web.py),
-// else by its place among the assistants.
-const BRAND_LOOK = {
-  lark: { hue: "#82827a", fill: "#ffffff", ink: "#1c1b18", ring: "#82827a" },
-  chatgpt: { hue: "#1f6fd6", fill: "#1f6fd6", ink: "#ffffff", ring: "#1f6fd6" },
-  claude: { hue: "#c4633f", fill: "#d97757", ink: "#1c1b18", ring: "#c4633f" },
-  spruce: { hue: "#00843b", fill: "#ffffff", ink: "#1c1b18", ring: "#00843b" },
-};
-const TURN_LOOK = [
-  { hue: "#3b6fd4", fill: "#dbe7fb", ink: "#1e3a8a" },
-  { hue: "#c2622d", fill: "#fbe3d0", ink: "#7c2d12" },
-  { hue: "#2f8a57", fill: "#d8efe0", ink: "#14532d" },
-  { hue: "#8a54c4", fill: "#ebdff7", ink: "#581c87" },
-];
+// Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
 const looksLabel = () => (state?.look_check === "owner" ? "비서 모양 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 모양 · 제안 ${state.look_proposals} ›` : "비서 모양 ›");
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
 const baseLookOf = (name, plain) => (brandOf(name) ? `brand-${brandOf(name).kind}` : `${plain}-${turnOf(name)}`);
-const lookOf = (name, plain) => (ownOf(name) ? `own ${baseLookOf(name, plain)}` : baseLookOf(name, plain));
-const defaultLookOf = (name) => {
-  const brand = brandOf(name)?.kind;
-  if (brand && Object.hasOwn(BRAND_LOOK, brand)) return { ...BRAND_LOOK[brand], kind: "brand" };
-  return { ...TURN_LOOK[turnOf(name)], kind: "turn" };
+const lookOf = (name, plain) => `${ownOf(name) ? "own " : ""}${baseLookOf(name, plain)}${ownOf(name)?.color ? "" : " look-default"}`;
+const defaultLookOf = () => {
+  const theme = getComputedStyle(document.documentElement);
+  const hue = theme.getPropertyValue("--look-default-hue").trim();
+  const fill = theme.getPropertyValue("--surface").trim();
+  return { hue, fill, ink: hue };
 };
 /** Same contrast calculation (including ties-to-even rounding) as looks.py:shades(color), so the editor preview matches what the server saves. */
 function shadeOf(color) {
@@ -307,8 +295,8 @@ function ownFace(look, initial, css, fallbackRing = null) {
 }
 function faceOf(name, look) {
   const initial = name.slice(0, 1).toUpperCase();
-  if (look) return ownFace(look, initial, `own ${baseLookOf(name, "tone")}`, !look.color ? defaultLookOf(name).hue : null);
-  return h("span", { class: `avatar ${baseLookOf(name, "tone")}`, "aria-hidden": "true" }, initial);
+  if (look) return ownFace(look, initial, `own ${baseLookOf(name, "tone")}${look.color ? "" : " look-default"}`, !look.color ? "var(--look-default-hue)" : null);
+  return h("span", { class: `avatar ${baseLookOf(name, "tone")} look-default`, "aria-hidden": "true" }, initial);
 }
 function avatar(name) {
   return faceOf(name, ownOf(name));
@@ -2870,14 +2858,19 @@ function lookDialog(row) {
   const initial = row.who.slice(0, 1).toUpperCase(), had = row.look, fallback = defaultLookOf(row.who);
   let color = had?.color || "", chosen, picks = 0, reading = null; // chosen: a canvas, or null to take the picture away, or undefined to leave it
   const preview = h("canvas", { class: "look-preview", width: SIDE, height: SIDE, role: "img", "aria-label": `${row.who} 미리 보기` });
+  const previewStem = h("span", { class: "look-stem", "aria-hidden": "true" });
+  const previewColor = h("span", { class: "look-color-value" });
   const wrong = h("p", { class: "warn", role: "alert" });
   const saved = had?.picture ? h("img", { onload: () => paint() }) : null;
   if (saved) saved.src = had.picture;
   const paint = () => {
     const pen = preview.getContext("2d"), image = chosen === undefined ? (saved?.complete && saved.naturalWidth ? saved : null) : chosen;
     const shaded = color ? (color === had?.color && had?.ink && had?.line ? { ink: had.ink, line: had.line } : shadeOf(color)) : null;
-    preview.style.borderColor = shaded ? shaded.line : fallback.hue; // the ring; with a picture it is all that shows of the colour
-    preview.style.borderWidth = "2px";
+    const line = shaded ? shaded.line : fallback.hue;
+    preview.style.borderColor = line;
+    preview.style.borderWidth = "4px";
+    previewStem.style.backgroundColor = line;
+    previewColor.textContent = color ? `줄기 색 ${line.toUpperCase()}` : `기본 · 줄기 색 ${line.toUpperCase()}`;
     pen.fillStyle = image ? "#fff" : (color || fallback.fill);
     pen.fillRect(0, 0, SIDE, SIDE);
     if (image) pen.drawImage(image, 0, 0, SIDE, SIDE);
@@ -2916,9 +2909,9 @@ function lookDialog(row) {
   };
   const preset = HUES.some(([, value]) => value === color);
   const [ownLabel, own, ownSample] = swatch("직접", custom.value, Boolean(color) && !preset);
-  const defaultNote = fallback.kind === "brand"
-    ? "아바타와 갈래 줄기에 쓰여요(줄기·테두리는 대비에 맞춰 자동 조정). ‘기본’은 이 비서의 제품 기본색을 써요."
-    : "아바타와 갈래 줄기에 쓰여요(줄기·테두리는 대비에 맞춰 자동 조정). ‘기본’은 연결된 비서 순서에 따라 자동 배정된 색을 써요.";
+  const [defaultLabel] = swatch("기본 (테마)", "", !color, fallback.hue);
+  defaultLabel.classList.add("theme-swatch");
+  const defaultNote = "‘기본’은 화면 테마를 따라 밝고 어두운 무채색으로 표시돼요. 직접 고른 색의 아바타와 갈래 줄기는 대비에 맞춰 자동 조정돼요.";
   const drop = button("그림 빼기", () => { picks += 1; chosen = null; file.value = ""; wrong.textContent = ""; paint(); });
   const reset = (had || row.old) && button("기본 모양으로 되돌리기", (e) => send(e.currentTarget, () => api("looks", { who: row.who, reset: true }),
     () => { dialog.close(); toast(`${row.who}의 모양을 기본으로 되돌렸어요.`); }), "reset");
@@ -2931,10 +2924,10 @@ function lookDialog(row) {
   }
   openDialog(`${row.who}의 모양`, "저장", [
     row.old && h("p", { class: "dim" }, "이전 등록에서 정한 모양은 쓰지 않아요. 저장하면 새 모양으로 바뀌어요."),
-    h("div", { class: "look-row" }, preview, had?.picture && drop),
+    h("div", { class: "look-row" }, preview, h("div", { class: "look-stem-preview" }, h("span", { class: "dim" }, "갈래 줄기 미리 보기"), previewStem, previewColor), had?.picture && drop),
     field("그림 (PNG·JPEG, 가운데를 정사각형으로 잘라요)", file),
     h("fieldset", { class: "field" }, h("legend", {}, "테마색"),
-      h("div", { class: "swatches" }, swatch("기본", "", !color, fallback.hue)[0], HUES.map(([label, value]) => swatch(label, value, value === color)[0]), ownLabel, custom),
+      h("div", { class: "swatches" }, defaultLabel, HUES.map(([label, value]) => swatch(label, value, value === color)[0]), h("span", { class: "custom-swatch" }, ownLabel, custom)),
       h("p", { class: "dim" }, defaultNote)),
     wrong, reset,
   ], async () => {

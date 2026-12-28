@@ -514,6 +514,11 @@ class Settings(unittest.TestCase):
                           return {
                             defaultChecked: defSw.querySelector("input").checked,
                             defaultSample: getComputedStyle(defSw.querySelector(".swatchSample")).backgroundColor,
+                            split: getComputedStyle(defSw.querySelector(".swatchSample")).backgroundImage.includes("linear-gradient"),
+                            stemPreview: getComputedStyle(document.querySelector(".look-stem")).backgroundColor,
+                            stemHeight: document.querySelector(".look-stem").getBoundingClientRect().height,
+                            adjacent: ownSw.parentElement.contains(picker),
+                            borderWidth: parseFloat(getComputedStyle(cv).borderTopWidth),
                             ownChecked: ownSw.querySelector("input").checked,
                             ownSample: getComputedStyle(ownSw.querySelector(".swatchSample")).backgroundColor,
                             picker: picker.value,
@@ -525,22 +530,22 @@ class Settings(unittest.TestCase):
 
                     post_look({"who": "beta", "reset": True})
                     # 1) Branded assistant (chatgpt = #1f6fd6) with picture only (color=None / 기본):
-                    #    keeps brand blue on stem, avatar ring, list, editor default swatch & preview.
+                    #    keeps the theme colour on stem, avatar ring, list, editor default swatch & preview.
                     post_look({"who": "beta", "registration": rows()["beta"]["registration"], "picture": base64.b64encode(png(rgb=(30, 90, 200))).decode(), "color": None})
                     page.reload()
                     page.wait_for_selector("#main .head")
                     side = read_sidebar()
                     self.assertIn("own", side["classes"].split())
                     self.assertIn("brand-chatgpt", side["classes"].split())
-                    self.assertEqual((side["hue"], side["ring"]), ("#1f6fd6", "rgb(31, 111, 214)"))
+                    self.assertEqual((side["hue"], side["ring"]), ("#1c1b18", "rgb(28, 27, 24)"))
                     if width == "wide":
-                        self.assertEqual(side["stem"], "rgb(31, 111, 214)")
+                        self.assertEqual(side["stem"], "rgb(28, 27, 24)")
                     self.settings(page, width, "beta")
                     page.wait_for_function("() => document.querySelector('dialog canvas').getContext('2d').getImageData(48, 48, 1, 1).data[2] > 150")
                     ed = read_editor()
                     self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["border"], ed["picker"]),
-                                     (True, "rgb(31, 111, 214)", "rgb(31, 111, 214)", "#1f6fd6"))
-                    self.assertIn("제품 기본색", ed["note"])
+                                     (True, "rgb(28, 27, 24)", "rgb(28, 27, 24)", "#1c1b18"))
+                    self.assertIn("화면 테마", ed["note"])
                     self.assertIn("갈래 줄기", ed["note"])
                     self.fits(page)
                     self.shot(page, f"{width}-{scheme}-default-brand-pic")
@@ -550,7 +555,7 @@ class Settings(unittest.TestCase):
                     page.goto(f"{self.url}/{self.task}")
                     ring, ground = page.locator(".who.own.chatgpt svg circle").last.evaluate(
                         "(c) => [getComputedStyle(c).stroke, getComputedStyle(document.body).backgroundColor]")
-                    self.assertEqual(ring, "rgb(106, 174, 255)" if scheme == "dark" else "rgb(31, 111, 214)")
+                    self.assertEqual(ring, "rgb(236, 236, 231)" if scheme == "dark" else "rgb(29, 29, 27)")
                     light = lambda c: sum(w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for w, v in zip(
                         (0.2126, 0.7152, 0.0722), (int(n) / 255 for n in re.findall(r"\d+", c)[:3])))
                     low, high = sorted((light(ring), light(ground)))
@@ -565,27 +570,31 @@ class Settings(unittest.TestCase):
                     waits = page.locator(f"dialog section.proposal[data-proposal='{made['proposal']}']")
                     waits.wait_for()
                     after_ring = waits.locator("li .avatar").last.evaluate("(e) => getComputedStyle(e).borderTopColor")
-                    self.assertEqual(after_ring, "rgb(31, 111, 214)")
+                    self.assertEqual(after_ring, "rgb(28, 27, 24)")
                     press(waits.locator("button", has_text="1명 모양 적용"))
                     page.wait_for_selector("dialog", state="hidden")
                     side = read_sidebar(expect_own=True)
-                    self.assertEqual((side["hue"], side["ring"]), ("#1f6fd6", "rgb(31, 111, 214)"))
+                    self.assertEqual((side["hue"], side["ring"]), ("#1c1b18", "rgb(28, 27, 24)"))
 
-                    # 3) Unbranded assistant (beta = index 1 -> hue-1 orange #c2622d / tone-1 #fbe3d0):
+                    # 3) Unbranded assistant (beta = index 1 -> hue-1 orange #1c1b18 / tone-1 #fbe3d0):
                     #    "기본" sample, custom picker initial value, preview fill/border, and stem all agree.
                     brands.unlink()
                     post_look({"who": "beta", "reset": True})
                     page.goto(self.url + "/")
                     page.wait_for_selector("#main .head")
                     side = read_sidebar()
-                    self.assertEqual((side["hue"], side["bg"]), ("#c2622d", "rgb(251, 227, 208)"))
+                    self.assertEqual((side["hue"], side["bg"]), ("#1c1b18", "rgb(255, 255, 255)"))
                     if width == "wide":
-                        self.assertEqual(side["stem"], "rgb(194, 98, 45)")
+                        self.assertEqual(side["stem"], "rgb(28, 27, 24)")
                     self.settings(page, width, "beta")
                     ed = read_editor()
                     self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["ownSample"], ed["picker"], ed["border"], ed["corner"]),
-                                     (True, "rgb(194, 98, 45)", "rgb(194, 98, 45)", "#c2622d", "rgb(194, 98, 45)", [251, 227, 208]))
-                    self.assertIn("순서", ed["note"])
+                                     (True, "rgb(28, 27, 24)", "rgb(28, 27, 24)", "#1c1b18", "rgb(28, 27, 24)", [255, 255, 255]))
+                    self.assertIn("화면 테마", ed["note"])
+                    self.assertTrue(ed["split"] and ed["adjacent"])
+                    self.assertEqual(ed["stemPreview"], ed["border"])
+                    self.assertGreaterEqual(ed["stemHeight"], 8)
+                    self.assertGreaterEqual(ed["borderWidth"], 4)
                     self.fits(page)
                     self.shot(page, f"{width}-{scheme}-default-turn")
 
@@ -595,9 +604,9 @@ class Settings(unittest.TestCase):
                     self.assertEqual((picked["ownChecked"], picked["ownSample"], picked["corner"]), (True, "rgb(34, 136, 68)", [34, 136, 68]))
                     press(page.locator("dialog .swatch", has_text="기본"))
                     back = read_editor()
-                    self.assertEqual((back["defaultChecked"], back["border"], back["corner"]), (True, "rgb(194, 98, 45)", [251, 227, 208]))
+                    self.assertEqual((back["defaultChecked"], back["border"], back["corner"]), (True, "rgb(28, 27, 24)", [255, 255, 255]))
 
-                    # Explicitly choosing 파랑 changes stem to blue while "기본" sample still shows orange
+                    # Explicitly choosing 파랑 changes stem to blue while "기본" sample still follows the theme
                     press(page.locator("dialog .swatch", has_text="파랑"))
                     self.save(page)
                     side = read_sidebar(expect_own=True)
@@ -607,7 +616,20 @@ class Settings(unittest.TestCase):
                     self.settings(page, width, "beta")
                     explicit = read_editor()
                     self.assertEqual((explicit["defaultChecked"], explicit["defaultSample"], explicit["corner"]),
-                                     (False, "rgb(194, 98, 45)", [31, 111, 214]))
+                                     (False, "rgb(28, 27, 24)", [31, 111, 214]))
+                    press(page.locator("dialog button", has_text="취소"))
+                    # The main UI is currently light, but when its theme variables change,
+                    # an unset colour follows them rather than the OS preference alone.
+                    post_look({"who": "beta", "reset": True})
+                    page.goto(self.url + "/#chats")
+                    page.reload()
+                    page.locator(("#main" if width == "narrow" else "#chats") + " section.who[aria-label=beta]:not(.own)").wait_for()
+                    page.evaluate("() => { document.documentElement.style.setProperty('--text', '#eeeeee'); document.documentElement.style.setProperty('--surface', '#222222'); }")
+                    side = read_sidebar()
+                    self.assertEqual((side["hue"], side["ring"]), ("#eeeeee", "rgb(238, 238, 238)"))
+                    self.settings(page, width, "beta")
+                    dark = read_editor()
+                    self.assertEqual((dark["picker"], dark["border"], dark["stemPreview"], dark["corner"]), ("#eeeeee", "rgb(238, 238, 238)", "rgb(238, 238, 238)", [34, 34, 34]))
                     press(page.locator("dialog button", has_text="취소"))
                     self.assertEqual(self.broken, [])
                     context.close()
