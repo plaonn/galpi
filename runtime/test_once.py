@@ -490,7 +490,7 @@ class OnceScreen(test_ui.Page):
         self.shown(page, "앞일 이야기").wait_for()
         self.assertIn("뒷일", tag.inner_text())
 
-    def test_an_ended_card_cannot_be_pressed_and_the_next_words_do_not_end_another(self):
+    def test_an_ended_card_cannot_be_pressed_and_ordinary_next_words_end_the_other(self):
         first, second = self.take("앞일"), self.take("뒷일")
         cards = [self.c.propose("elm", t, f"{t} 고르기", ["가", "나"], "", "이유")["decision"]["id"] for t in (first, second)]
         page = self.open()
@@ -508,8 +508,10 @@ class OnceScreen(test_ui.Page):
         self.assertFalse(page.locator(f"#ask-{cards[1]}").evaluate("(e) => e.inert"))
         self.write(page, "그리고 하나 더")
         self.shown(page, "그리고 하나 더").wait_for()
-        self.assertEqual([p["cards"] for p in self.posts], [[cards[0]], []])
-        self.assertEqual([c["id"] for c in self.c.show("H-1")["cards"]], [cards[1]])
+        # The explicit task target was consumed by the first send. The next
+        # ordinary message ends the other already shown unanswered card.
+        self.assertEqual([p["cards"] for p in self.posts], [[cards[0]], [cards[1]]])
+        self.assertEqual([c["id"] for c in self.c.show("H-1")["cards"]], [])
         for pattern in (self.CHAT, self.STATE):
             page.unroute(pattern)
         page.evaluate("refresh()")
