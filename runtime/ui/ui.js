@@ -5141,7 +5141,8 @@ function onRouteTransition(oldHash = null) {
   applyRouteChange(from);
 }
 
-addEventListener("popstate", () => onRouteTransition());
+// Only between entries of one hash: where the hash changes, "hashchange" follows, after the browser has dropped the focus of what is left.
+addEventListener("popstate", () => { if (location.hash === lastHandledHash) onRouteTransition(); });
 addEventListener("hashchange", (e) => onRouteTransition(new URL(e.oldURL).hash));
 document.addEventListener("click", (e) => {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
