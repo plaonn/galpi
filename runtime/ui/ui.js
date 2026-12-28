@@ -20,7 +20,17 @@ const unsure = new Map();
 const overCards = new Map(); // cards the last words ended, that nothing fetched since has taken off the screen -> the request count then
 const besides = new Set(); // conversations with nothing going on whose tasks the user opened anyway
 let folded = false, dropped = null, picked = null, cameFrom = "#chats"; // dropped: the conversation whose tasks are let down; picked: the message that was tapped, whose actions show
-try { folded = localStorage.getItem("panel") === "folded"; } catch { /* open, then */ }
+function readPanelFolded() {
+  try { return localStorage.getItem("panel") === "folded"; } catch { return folded; }
+}
+folded = readPanelFolded();
+addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage || (e.key !== "panel" && e.key !== null)) return;
+  const next = readPanelFolded();
+  if (next === folded) return;
+  folded = next;
+  if (state) draw();
+});
 let tree = { folds: {}, kept: false }; // kept: are the branches put away shown too; tucked: are the hidden assistants unfolded; folds: from before they were kept in FOLDS, until they are moved there
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
 const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
@@ -95,7 +105,7 @@ function carry(id, key) {
 }
 /** At once, before the server is asked anything: there is nothing to ask. */
 function startNew(id) {
-  saveListPlace();
+  saveViewPlace();
   if (dialog.open) dialog.close();
   if (location.hash !== newHash(id)) location.hash = newHash(id);
   current = null;
@@ -137,8 +147,13 @@ function boxIcon(filled = false) {
 const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
+function clearAnswers() {
+  cacheGen += 1;
+  answers.clear();
+}
 function toLogin() {
-  answers.clear(); // what was read in that session goes with it
+  clearAnswers(); // what was read in that session goes with it
+  chatScroll.clear();
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
 }
@@ -166,9 +181,9 @@ function noteWrite(path) {
 const writtenAt = (id) => `${writes.get("") ?? 0}.${writes.get(id) ?? 0}`;
 const chatPath = (r) => `chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`;
 const READ_AT = Symbol("mark"); // on an answer: the version of the records it was read at (X-Mark)
-let underway = 0, wroteAt = 0, answeredWrites = 0; // writes under way, when the last one began, and how many the user's doing has had answered
+let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; // writes under way, when the last one began, and how many the user's doing has had answered
 async function api(path, body, signal) {
-  const had = body === undefined ? answers.get(path) : null, write = body !== undefined;
+  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, seq = write ? 0 : ++fetchSeq, gen = cacheGen;
   if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
   const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
@@ -187,7 +202,9 @@ async function api(path, body, signal) {
     if (shownAt === before) { shownAt = after; if (latest === before) latest = after; }
   }
   if (r.status === 304 && had) { // nothing but the time has changed
-    keepAnswer(path, { ...had, had: before });
+    const prev = answers.get(path);
+    const stale = gen !== cacheGen || (prev && prev.seq > seq) || (by && writtenAt(by) !== before);
+    if (!stale) keepAnswer(path, { ...had, had: before, seq: Math.max(had.seq || 0, seq), mark: read || had.mark || "" });
     const same = JSON.parse(had.text), now = r.headers.get("X-Now");
     return marked(now ? { ...same, now } : same);
   }
@@ -198,7 +215,13 @@ async function api(path, body, signal) {
   if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
   if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
   const tag = body === undefined && r.headers.get("ETag");
-  if (tag) keepAnswer(path, { tag, text, had: before });
+  if (tag && gen === cacheGen) {
+    const prev = answers.get(path);
+    const staleSeq = prev && prev.seq > seq;
+    const staleMark = prev?.mark && read && startOf(prev.mark) === startOf(read) && countOf(read) < countOf(prev.mark);
+    const wroteDuring = by && writtenAt(by) !== before;
+    if (!staleSeq && !staleMark && !wroteDuring) keepAnswer(path, { tag, text, had: before, seq, mark: read || "" });
+  }
   return marked(data);
 }
 
@@ -330,7 +353,16 @@ const by = (name, ...more) => h("p", { class: "by" }, avatar(name), h("span", {}
 function textBox(key, placeholder, rows = 1, to = null) { // to: where the words can still go when the box is gone
   const box = h("textarea", { rows, placeholder, "aria-label": placeholder, "data-key": key, "data-to": to });
   box.value = drafts.get(key) || "";
-  const fit = () => { box.style.height = "auto"; if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`; };
+  const fit = () => {
+    const sc = box.closest(".foot") && main.querySelector(".scroll");
+    const keepBottom = Boolean(sc?._pinned && Math.abs(sc.scrollTop - sc._pinnedTop) <= 1);
+    box.style.height = "auto";
+    if (box.scrollHeight) box.style.height = `${Math.min(box.scrollHeight + 2, 200)}px`;
+    if (keepBottom) {
+      sc.scrollTop = sc.scrollHeight;
+      sc._pinnedTop = sc.scrollTop;
+    }
+  };
   box.addEventListener("input", () => {
     drafts.set(key, box.value);
     fit();
@@ -699,7 +731,8 @@ async function showPicture(f) {
 }
 addEventListener("pageshow", (e) => { // brought back whole by "back": what was held is not taken for what may be seen now
   if (!e.persisted) return;
-  answers.clear();
+  clearAnswers();
+  chatScroll.clear();
   for (const id of [...smalls.keys(), ...larges.keys()]) forget(id);
   drawn = "";
   refresh();
@@ -2136,14 +2169,14 @@ function notedTasks(m, tasks, here) {
 function shiftedLine(m, t, here, target) {
   const v = m.task_moved, left = v.from === here, first = t?.origin && t.origin.chat !== here ? t.origin : null, at = left ? v.to : v.from;
   const [to, href] = left ? (v.here ? [v.to, chatHash(v.to, v.message)] : t?.chat && t.chat !== here ? [t.chat, chatHash(t.chat)] : []) : first ? [first.chat, chatHash(first.chat, first.message)] : [at, chatHash(at, v.message)];
-  return h("li", { class: `moved ${v.here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` }, h(href ? "a" : "p", href ? { href } : {}, h("span", { "aria-hidden": "true" }, "✓"), h("span", { class: "name" }, m.text),
+  return h("li", { class: `moved ${v.here ? "" : "off"} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, h(href ? "a" : "p", href ? { href } : {}, h("span", { "aria-hidden": "true" }, "✓"), h("span", { class: "name" }, m.text),
     !v.here && h("span", {}, "· 지금은 다른 곳에 있어요"), href && h("span", {}, left ? `· ‘${nameOf(chat(to))}’ 보기 ›` : first ? "· 처음 맡긴 말 ›" : "· 옮기기 전 대화 ›")), h("time", {}, clock(new Date(m.at))));
 }
 /** Where a branch began that started from no message: its first words, which are only in it, and the way there. */
 function beganLine(m, target) {
   const c = chat(m.began.chat), { here, text } = m.began, placeholder = c?.provisional && nameOf(c) === "새 갈래";
   const named = c && !placeholder && nameOf(c).trim() !== text.trim();
-  return h("li", { class: `moved began ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` },
+  return h("li", { class: `moved began ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
     h(c ? "a" : "p", c ? { href: chatHash(c.id), "aria-label": `${placeholder ? "새 갈래" : `새 갈래 ‘${nameOf(c)}’`} 열기. 첫 메시지: ${text}` } : {},
       h("span", { class: "row-top" }, sprout(), h("span", {}, "새 갈래"), named && h("b", { class: "name" }, nameOf(c)), !here ? h("span", {}, "· 지금은 다른 곳에 있어요 ›") : c?.archived ? h("span", {}, "· 보관됨 ›") : c && (fresh(c) || h("span", {}, "· 열기 ›"))),
       h("span", { class: "first" }, text)), h("time", {}, clock(new Date(m.at))));
@@ -2151,7 +2184,7 @@ function beganLine(m, target) {
 /** Where a branch was moved to: said by the program, and leads there. Once it is elsewhere, it says so and leads there all the same. */
 function movedLine(m, target) {
   const c = chat(m.moved?.chat), { here, undone } = m.moved || {};
-  return h("li", { class: `moved ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}` },
+  return h("li", { class: `moved ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
     h(c ? "a" : "p", c ? { href: chatHash(c.id) } : {}, h("span", { "aria-hidden": "true" }, "⑂"), h("span", { class: "name" }, m.text), c && here && !m.text.includes(`‘${c.title}’`) && h("span", { class: "name" }, `지금 이름은 ‘${c.title}’`),
       m.moved && !here ? h("span", {}, undone ? "· 되돌렸어요" : "· 지금은 다른 곳에 있어요") : c && (fresh(c) || h("span", {}, "· 열기 ›"))), h("time", {}, clock(new Date(m.at))));
 }
@@ -2484,12 +2517,12 @@ function bubbles(data, target) {
     subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
     const back = m.asks_about && (data.decisions.find((d) => d.id === m.asks_about)?.title || "질문");
     if (question) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
       continue;
     }
     const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
     if (gone) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}` }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const answered = !mine && m.contact && answeredBy.get(m.contact);
@@ -2550,15 +2583,29 @@ function toCard(t, data) {
   shut();
   jump(id);
 }
-const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
+const panelBody = (data, closer, readonly = false) => [h("div", { class: "panel-head" }, h("div", {},
   h("h2", {}, walks(data) ? "걸음" : `이 대화의 작업 ${own(data).busy.length}`),
-  h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data) : taskList(data)];
+  h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data, readonly) : taskList(data, readonly)];
+const loadingPanelBody = (c, closer) => [h("div", { class: "panel-head" }, h("div", {},
+  h("h2", {}, !c.base && c.steps ? "걸음" : "이 대화의 작업"),
+  h("p", { class: "dim steps-count" }, "불러오는 중…")), closer), h("div", { class: "tasks" }, h("p", { class: "dim" }, "불러오는 중…"))];
+/** Read-only task card for cached preview: identical outer geometry, no stale action buttons or links. */
+function earlyTaskItem(t) {
+  return h("div", { class: `task ${needsMe(t) ? "mine" : t.view === "stalled" ? "bad" : ""}`, id: `own-${t.id}` },
+    h("div", { class: "early-task-row" }, h("span", { class: "row-top" }, h("strong", {}, t.title), badge(t)), aimLine(t), h("span", { class: "dim" }, next(t))));
+}
 /** What the branch is after, kept below the steps however far they are scrolled. */
 const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
-function taskList(data) {
+function taskList(data, readonly = false) {
   const { busy, done } = own(data), left = loose(data);
-  const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
-  if (walks(data)) return h("div", { class: "tasks by-step", "data-chat": data.chat.id, "data-now": nowSteps(data).join(" "), tabIndex: 0 }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data));
+  const questions = !readonly && left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
+  if (walks(data)) return h("div", { class: "tasks by-step", "data-chat": data.chat.id, "data-now": nowSteps(data).join(" "), tabIndex: 0 }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data, readonly));
+  if (readonly) {
+    return h("div", { class: "tasks" },
+      left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`)),
+      busy.map(earlyTaskItem), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
+      done.length > 0 && (busy.length || left.length ? h("p", { class: "dim" }, `완료한 작업 ${done.length}`) : done.map(earlyTaskItem)));
+  }
   const past = done.map((t) => taskItem(t, data));
   return h("div", { class: "tasks" }, questions,
     busy.map((t) => taskItem(t, data)), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
@@ -2631,7 +2678,7 @@ function paintSoon(road, moved) {
 /** Where the marks are, from the top of the list: read when something changed its size, not as it scrolls. */
 function measureRoad(road, steps) {
   const left = road.getBoundingClientRect().left, top = steps.getBoundingClientRect().top;
-  const marks = [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark")];
+  const marks = [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark, :scope > li > .early-step-row > .walk-mark")];
   const spots = marks.map((mark) => {
     const r = mark.getBoundingClientRect(), icon = mark.firstElementChild;
     return { icon, y: r.top + r.height / 2 - top, gap: icon.getBoundingClientRect().height / 2 + 2, x: r.left + r.width / 2 - left, past: Boolean(mark.closest("li.way-past")) };
@@ -2672,8 +2719,8 @@ function paintRoad(road, it) {
   line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
 }
 /** The list of steps with what the branch is after below it, and the road that leads there, in the colour of the assistant. */
-function walkRoad(data) {
-  const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data);
+function walkRoad(data, readonly = false) {
+  const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data, readonly);
   const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
   if (own?.line) road.style.setProperty("--hue", own.line);
   const watch = new ResizeObserver(() => paintSoon(road, true)); // also when it first comes on the screen
@@ -2686,11 +2733,11 @@ function walkRoad(data) {
   return road;
 }
 /** In the header of a branch with steps: how many of them are done, and the way into them. */
-function walkButton(data) {
-  const s = data.steps, mine = count(data), open = panelShown(data) || dropped === data.chat.id, said = `${s.counts.done}/${s.steps.length}`;
-  return h("button", { class: "btn walk-btn", type: "button", id: "strip", "aria-expanded": String(open), "aria-controls": panelShown(data) ? "panel" : open ? "drop" : null,
+function walkButton(data, early = false) {
+  const s = data.steps, mine = count(data), open = panelShown(data) || (!early && dropped === data.chat.id), said = `${s.counts.done}/${s.steps.length}`;
+  return h("button", { class: "btn walk-btn", type: "button", id: "strip", disabled: early && !wide.matches, "aria-expanded": String(open), "aria-controls": panelShown(data) ? "panel" : open ? "drop" : null,
     "aria-label": `걸음 완료 ${said}${mine ? `, 내 차례 ${mine}` : ""}`, title: "걸음",
-    onclick: () => (panelShown(data) ? setFolded(true) : $("drop") ? shut() : openPanel()) },
+    onclick: () => (early ? (wide.matches && setFolded(panelShown(data))) : panelShown(data) ? setFolded(true) : $("drop") ? shut() : openPanel()) },
     footIcon(15), h("b", {}, said), mine > 0 && h("span", { class: "badge mine" }, mine));
 }
 /** Folds it up where it is. Nothing else is drawn again, so the conversation and the keyboard stay where they were. */
@@ -2711,11 +2758,13 @@ main.addEventListener("focusin", (e) => { if ($("drop") && !e.target.closest("#u
 /** A branch with steps: its header says how far they are and opens them, in place of the line on top and the box of steps. */
 const walks = (data) => !data.chat.base && Boolean(data.steps);
 /** Something goes on there, so it stands open beside the conversation until the user folds it. */
-const busyBeside = (data) => own(data).busy.length + loose(data).length > 0 || (walks(data) && data.steps.steps.length > 0);
+const busyBeside = (data) => own(data).busy.length + loose(data).length > 0 || walks(data);
 const panelShown = (data) => wide.matches && (busyBeside(data) ? !folded : besides.has(data.chat.id));
+const panelShownMeta = (c) => wide.matches && Boolean(c) && (c.active > 0 || c.turns > 0 || (!c.base && Boolean(c.steps)) ? !folded : besides.has(c.id));
 function setFolded(value) {
-  if (current?.chat && !busyBeside(current)) {
-    value ? besides.delete(current.chat.id) : besides.add(current.chat.id);
+  const data = current?.chat ? current : earlyData?.data;
+  if (data && !busyBeside(data)) {
+    value ? besides.delete(data.chat.id) : besides.add(data.chat.id);
     return draw(true);
   }
   folded = value;
@@ -2920,6 +2969,8 @@ function saved(id, out, it, direct) {
   }
   if (route().key !== `chat/${id}`) return; // another screen is left as it is
   if (direct) { // to the end of what was said, as after any sending
+    chatScroll.set(id, { kind: "bottom" });
+    pinBottomFor = id;
     shown = null;
     if (data && m) {
       const top = Math.max(data.chat.read || 0, data.messages.findLast((x) => x.from !== "user")?.id ?? 0);
@@ -2978,19 +3029,23 @@ function stepState(x, t) {
   return phase(t);
 }
 /** One line until it is picked; then what it says in full and the tasks on it. */
-function stepItem(x, data, rank, lead, together) {
+function stepItem(x, data, rank, lead, together, readonly = false) {
   const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
   const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
   const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
-  return h("li", { value: x.sequence, "data-step": x.step, class: `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}` },
+  const line = [
+    h("span", { class: "walk-no" }, lead && x.sequence),
+    h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
+    h("span", { class: "step-text" }, x.text),
+    also && also[0] !== word && h("span", { class: `badge ${also[1]}` }, also[0]), h("span", { class: `badge ${kind}` }, word),
+  ];
+  const cls = `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
+  if (readonly) return h("li", { value: x.sequence, "data-step": x.step, class: cls }, h("div", { class: "early-step-row" }, line));
+  return h("li", { value: x.sequence, "data-step": x.step, class: cls },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
-      h("summary", {},
-        h("span", { class: "walk-no" }, lead && x.sequence),
-        h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
-        h("span", { class: "step-text" }, x.text),
-        also && also[0] !== word && h("span", { class: `badge ${also[1]}` }, also[0]), h("span", { class: `badge ${kind}` }, word)),
+      h("summary", {}, line),
       h("div", { class: "walk-more" },
         h("p", { class: "step-full" }, x.text),
         x.evidence && h("p", { class: "dim" }, x.evidence),
@@ -3009,17 +3064,18 @@ function stepCounts(data) {
     talked = s.steps.filter((x) => x.awaits && talks(data.tasks[x.automatic ? x.owned_tasks[0] : x.task])).length;
   return [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
 }
-function stepList(data) {
+function stepList(data, readonly = false) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
   // Keep the path chronological within a parallel group, without changing stored order.
   const order = { done: 0, doing: 1, todo: 2, stopped: 3, dropped: 4 };
   const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || (order[a.status] ?? 5) - (order[b.status] ?? 5));
   const size = (n) => rows.filter((x) => x.sequence === n).length, placed = new Set(rows.flatMap((x) => x.owned_tasks || []));
   const out = (list) => list.filter((t) => !placed.has(t.id)), rest = out(busy), past = out(done);
-  return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1))),
-    rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"), rest.map((t) => taskItem(t, data)),
-      past.length > 0 && fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data)))),
-    s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))];
+  return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1, readonly))),
+    rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"),
+      rest.map((t) => (readonly ? earlyTaskItem(t) : taskItem(t, data))),
+      past.length > 0 && (readonly ? h("p", { class: "dim" }, `완료한 작업 ${past.length}`) : fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data))))),
+    s.removed.length > 0 && (readonly ? h("p", { class: "dim" }, `뺀 걸음 ${s.removed.length}`) : fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`))))))];
 }
 
 /* ---------- one task ---------- */
@@ -3723,16 +3779,145 @@ function route() {
 let current = null; // the answer of the server the screen shows
 const firstRead = new Map(); // chat -> what had been read when it was opened, so the "new" line stays put
 const listScroll = new Map(), listFocus = new Map(); // in-memory scroll and focused control for #chats
+const chatScroll = new Map(); // in-memory chat scroll anchor: chatId -> { kind: "bottom" | "top" | "message" | "scroll", id?, offset?, top? }
+const BOTTOM_SLOP = 4; // subpixel tolerance only; scrolled up even slightly is not bottom-pinned
+let earlyData = null; // { key, id, data, restoredTop, savedPlace, beside } while .scroll.early is mounted
+let pinBottomFor = null; // chatId that must pin to bottom after a direct send
+let chatScrollWatch = null;
 const isList = (r) => r.screen === "chats";
 const hasDetail = (r) => (r.screen === "chat" && current?.chat?.id === r.id) || (r.screen === "task" && current?.id === r.id);
-function saveListPlace() {
-  if (onScreen !== "chats") return;
-  const sc = main.querySelector(".scroll");
-  if (sc) listScroll.set(onScreen, sc.scrollTop);
-  const active = main.contains(document.activeElement) ? document.activeElement : null;
-  const sel = spotSelector(active);
-  if (sel) listFocus.set(onScreen, sel);
-  else listFocus.delete(onScreen);
+
+function stopChatScrollWatch() {
+  chatScrollWatch?.disconnect();
+  chatScrollWatch = null;
+}
+
+/** Keeps an explicit bottom-pin stuck to the bottom across non-user height changes (composer growth / viewport shrink) without overriding user upward scroll. */
+function syncPinnedBottom(sc) {
+  if (!sc || !sc._pinned) return;
+  const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+  if (maxScroll - sc.scrollTop <= BOTTOM_SLOP) {
+    sc._pinnedTop = sc.scrollTop;
+    return;
+  }
+  if (Math.abs(sc.scrollTop - sc._pinnedTop) <= 1) {
+    sc.scrollTop = sc.scrollHeight;
+    sc._pinnedTop = sc.scrollTop;
+  } else {
+    sc._pinned = false;
+  }
+}
+
+function watchChatScroll(sc, pinned) {
+  stopChatScrollWatch();
+  if (!sc) return;
+  sc._pinned = Boolean(pinned);
+  sc._pinnedTop = sc.scrollTop;
+  if (!sc._pinBound) {
+    sc._pinBound = true;
+    sc.addEventListener("scroll", () => {
+      const maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      if (maxScroll - sc.scrollTop <= BOTTOM_SLOP) {
+        sc._pinned = true;
+        sc._pinnedTop = sc.scrollTop;
+      } else if (sc._pinned && Math.abs(sc.scrollTop - sc._pinnedTop) > 1) {
+        sc._pinned = false;
+      }
+    }, { passive: true });
+  }
+  chatScrollWatch = new ResizeObserver(() => syncPinnedBottom(sc));
+  chatScrollWatch.observe(sc);
+}
+
+function fitBoxes(root = main) {
+  for (const box of root.querySelectorAll("textarea[data-key]")) box.dispatchEvent(new Event("fit"));
+}
+
+/** Reuses the existing .scroll container across an early -> live chat transition so in-flight scrolls and DOM handles stay attached. */
+function keepScroll(scroll, parts) {
+  const at = parts.findIndex((p) => p?.classList?.contains("scroll"));
+  if (at < 0 || scroll.parentElement !== main) return false;
+  const next = parts[at];
+  scroll._pinned = false;
+  while (scroll.previousSibling) scroll.previousSibling.remove();
+  while (scroll.nextSibling) scroll.nextSibling.remove();
+  scroll.before(...parts.slice(0, at));
+  scroll.after(...parts.slice(at + 1));
+  dress(scroll, next);
+  scroll.replaceChildren(...next.childNodes);
+  return true;
+}
+
+/** Captures the scroll position of a conversation: bottom-pinned only when stuck to the last item, else message ID + viewport-relative offset. */
+function captureChatPlace(box) {
+  if (!box) return null;
+  const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
+  if (maxScroll - box.scrollTop <= BOTTOM_SLOP) return { kind: "bottom" };
+  if (box._pinned && Math.abs(box.scrollTop - box._pinnedTop) <= 1) return { kind: "bottom" };
+  if (box.scrollTop <= 1) return { kind: "top" };
+  const boxRect = box.getBoundingClientRect();
+  for (const el of box.querySelectorAll("[data-message], [data-early]")) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > boxRect.top + 1) {
+      const id = el.dataset.message || el.dataset.early;
+      return { kind: "message", id: String(id), offset: r.top - boxRect.top };
+    }
+  }
+  return { kind: "scroll", top: box.scrollTop };
+}
+
+/** Restores a captured conversation scroll anchor relative to the scroll viewport. */
+function restoreChatPlace(box, place) {
+  if (!box || !place) return false;
+  if (place.kind === "bottom") { box.scrollTop = box.scrollHeight; return true; }
+  if (place.kind === "top") { box.scrollTop = 0; return true; }
+  if (place.kind === "message") {
+    let el = box.querySelector(`[data-message="${CSS.escape(place.id)}"], [data-early="${CSS.escape(place.id)}"]`);
+    if (!el && /^\d+$/.test(place.id)) {
+      const want = Number(place.id);
+      const nodes = [...box.querySelectorAll("[data-message], [data-early]")];
+      el = nodes.find((n) => Number(n.dataset.message || n.dataset.early) >= want) || nodes[0] || null;
+      if (el) {
+        const boxRect = box.getBoundingClientRect(), elRect = el.getBoundingClientRect();
+        box.scrollTop += (elRect.top - boxRect.top);
+        return true;
+      }
+      box.scrollTop = 0;
+      return true;
+    }
+    if (el) {
+      const boxRect = box.getBoundingClientRect(), elRect = el.getBoundingClientRect();
+      box.scrollTop += (elRect.top - boxRect.top) - place.offset;
+      return true;
+    }
+    return false;
+  }
+  if (place.kind === "scroll") { box.scrollTop = place.top; return true; }
+  return false;
+}
+
+function saveViewPlace() {
+  if (onScreen === "chats") {
+    const sc = main.querySelector(".scroll");
+    if (sc) listScroll.set(onScreen, sc.scrollTop);
+    const active = main.contains(document.activeElement) ? document.activeElement : null;
+    const sel = spotSelector(active);
+    if (sel) listFocus.set(onScreen, sel);
+    else listFocus.delete(onScreen);
+    return;
+  }
+  if (onScreen?.startsWith("chat/")) {
+    const id = onScreen.slice(5), sc = main.querySelector(".scroll");
+    if (sc && !sc.classList.contains("early") && current?.chat?.id === id) chatScroll.set(id, captureChatPlace(sc));
+    return;
+  }
+  if (earlyData && earlyShown({ key: earlyData.key })) {
+    const sc = main.querySelector(".scroll.early");
+    if (sc) {
+      const moved = Math.abs(sc.scrollTop - earlyData.restoredTop) > 2;
+      chatScroll.set(earlyData.id, moved ? captureChatPlace(sc) : earlyData.savedPlace);
+    }
+  }
 }
 function loadingScreen(r) {
   const back = r.screen === "chat" ? (r.from ? taskHash(r.from) : cameFrom) : "#chats";
@@ -3748,34 +3933,133 @@ function remembered(r) {
   const data = JSON.parse(kept.text);
   return data.chat?.id === r.id && data.messages?.length ? data : null;
 }
-/** Those words alone, while the server is asked how things are now. Whatever could be pressed, chosen or opened may be over by now, so none of it is here,
- * nothing is told as read, and a file is only counted. */
+
+function earlyStrip(data) {
+  const { busy, done } = own(data), n = busy.length + loose(data).length, mine = count(data), over = busy.filter(talks).length, walk = walks(data);
+  if (panelShown(data) || walk || !(n + done.length)) return null;
+  return h("div", { id: "under" },
+    h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", disabled: !wide.matches, "aria-expanded": "false", "aria-controls": wide.matches ? "panel" : null,
+      onclick: () => wide.matches && setFolded(false) },
+      h("b", {}, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`),
+      h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : "펼치기")));
+}
+
+function earlyStandingBox(data) {
+  const list = data.standing || [];
+  if (!list.length) return null;
+  const active = list.filter((x) => x.active);
+  return h("div", { class: "standing-box early-standing", id: "standing" },
+    h("b", {}, "지속 역할"), h("span", { class: "dim" }, `유한 작업과 분리 · 완료/검수/기한 없음 · 활성 ${active.length}`));
+}
+
+function earlyComposerForm(c, key) {
+  const box = textBox(key, `${c.who}에게 메시지`, 1);
+  box.addEventListener("paste", (e) => pasteImages(e, c.id));
+  const attach = h("button", { type: "button", class: "btn icon attach", disabled: true, "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)` }, "+");
+  const go = h("button", { class: "btn primary", type: "submit", disabled: true }, "보내기");
+  const form = h("form", { class: "composer", "data-early": "1", onsubmit: (e) => {
+    e.preventDefault();
+    e.currentTarget.write(e.currentTarget);
+  } }, attach, box, h("div", { class: "buttons" }, go));
+  form.write = () => {};
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    e.preventDefault();
+    if (!form.dataset.early) form.requestSubmit();
+  });
+  return form;
+}
+
+/** Same outer shell as chatScreen while the server confirms current state: no stale actions, links, cards, files, or mark-read. */
 function earlyScreen(r, data) {
-  const c = chat(r.id), items = [];
+  const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
+  const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
+  const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
+  const items = [];
   let last = "";
   for (const m of data.messages) {
-    if (m.from === "system") continue;
     const label = day(new Date(m.at));
     if (label !== last) items.push(h("li", { class: "day" }, label));
     last = label;
-    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
+    if (m.from === "system") {
+      items.push(h("li", { class: "moved off", "data-early": m.id, "data-message": m.id }, h("p", {}, h("span", { class: "name" }, m.began?.text || m.text)), h("time", {}, clock(new Date(m.at)))));
+      continue;
+    }
+    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
       written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
   }
   for (const li of items) { // a link or a button to copy, which the words themselves can hold
     for (const b of li.querySelectorAll("button")) b.remove();
     for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
   }
-  return [head(nameOf(c), h("p", { role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요."), r.from ? taskHash(r.from) : cameFrom, avatar(c.who)),
-    h("div", { class: "scroll early", "data-early-of": r.key }, h("ol", { class: "messages" }, items))];
+  const startStub = word && (() => {
+    const from = chat(word.chat), now = c.parent !== word.chat && chat(c.parent), text = word.text.length > 300 ? `${word.text.slice(0, 300)}…` : word.text;
+    return h("div", { class: "start small" },
+      h("small", {}, `처음 갈라진 말 · ${from?.base ? "기본 대화에서 " : from ? `‘${nameOf(from)}’에서 ` : ""}${word.from === "user" ? "나" : word.from}`),
+      h("span", {}, text),
+      now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
+  })();
+  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
+  const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
+    : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", h("button", { class: "btn small", type: "button", disabled: true }, "다시 열기"))
+      : h("footer", { class: "foot" },
+        about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", disabled: true, "aria-label": "작업 표시 빼기" }, "×")),
+        selected && h("div", { class: "tag replying", role: "status" }, h("span", { class: "quote" }, "↩ " + excerpt(selected)), h("button", { type: "button", disabled: true, "aria-label": "답장 취소" }, "×")),
+        earlyComposerForm(c, key));
+  return [
+    head(nameOf(c), sub, r.from ? taskHash(r.from) : cameFrom, avatar(c.who),
+      walks(data) && walkButton(data, true),
+      here && !c.archived && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작` }, sprout()),
+      !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": "갈래 메뉴" }, "⋯")),
+    r.from && h("a", { class: "return", href: taskHash(r.from) }, `‹ ${data.tasks?.[r.from]?.title || "작업으로 돌아가기"}`),
+    earlyStrip(data),
+    earlyStandingBox(data),
+    h("div", { class: "scroll early", "data-early-of": r.key },
+      h("div", { class: "early-status-wrap" }, h("span", { class: "early-status", role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요.")),
+      word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, h("div", { class: "dim early-ancestry-stub" }, "앞선 답장 보기")),
+      startStub,
+      h("ol", { class: "messages" }, items)),
+    foot,
+  ];
 }
 const earlyShown = (r) => main.querySelector(".scroll.early")?.dataset.earlyOf === r.key;
-/** Where the user has read to on it, if not at its end: [message, how far down], or [] at its very top, where the real one may begin with something else. */
-function earlyPlace(r) {
-  const box = earlyShown(r) && main.querySelector(".scroll.early");
-  if (!box || box.scrollHeight - box.clientHeight - box.scrollTop < 60) return null;
-  if (box.scrollTop < 1) return [];
-  const top = box.getBoundingClientRect().top, at = [...box.querySelectorAll("[data-early]")].find((el) => el.getBoundingClientRect().bottom > top);
-  return at ? [at.dataset.early, at.getBoundingClientRect().top] : null;
+
+function syncEarlyPanel(r) {
+  if (!earlyData || earlyData.key !== r.key) return;
+  const data = earlyData.data, beside = panelShown(data), sc = main.querySelector(".scroll.early");
+  const moved = sc && Math.abs(sc.scrollTop - earlyData.restoredTop) > 2;
+  const place = moved ? captureChatPlace(sc) : earlyData.savedPlace;
+  const wasBeside = document.body.classList.contains("beside");
+  document.body.classList.toggle("beside", beside);
+  $("panel").hidden = !beside;
+  if (beside) {
+    if (!wasBeside || !$("panel").childElementCount) {
+      keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(data, button("접기", () => setFolded(true), "small"), true)));
+    }
+  } else {
+    $("panel").replaceChildren();
+  }
+  if (walks(data)) {
+    const btn = $("strip");
+    if (btn) {
+      btn.disabled = !wide.matches;
+      btn.setAttribute("aria-expanded", String(beside));
+      if (beside) btn.setAttribute("aria-controls", "panel"); else btn.removeAttribute("aria-controls");
+    }
+  } else {
+    const oldUnder = $("under"), nextUnder = earlyStrip(data);
+    if (oldUnder && nextUnder) oldUnder.replaceWith(nextUnder);
+    else if (oldUnder && !nextUnder) oldUnder.remove();
+    else if (!oldUnder && nextUnder && sc) sc.before(nextUnder);
+  }
+  if (sc && (wasBeside !== beside || earlyData.wide !== wide.matches)) {
+    fitBoxes(main);
+    restoreChatPlace(sc, place);
+    watchChatScroll(sc, place?.kind === "bottom");
+    earlyData.restoredTop = sc.scrollTop;
+    earlyData.savedPlace = place;
+    earlyData.wide = wide.matches;
+  }
 }
 
 let sought = null; // the message a menu leads to, until it is on the screen
@@ -3927,7 +4211,10 @@ let pressed = false, pressedAt = 0; // a pointer is down: what is under it must 
 const composingIn = (box) => Boolean(box) && composing?.box === box && box.isConnected && document.activeElement === box && Date.now() - composing.at < STUCK;
 const calm = (box) => new Promise((go) => { const look = () => (composingIn(box) ? setTimeout(look, 100) : go()); look(); });
 /** What waited is drawn at once, after the last input of the syllable. */
-const resume = () => setTimeout(() => { if (later && !pressed && state && onScreen === route().key) draw(); }, 50);
+const resume = () => setTimeout(() => { if (later && !pressed && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
+document.addEventListener("selectionchange", () => {
+  if (later && !pressed && !composingIn(composing?.box) && !String(getSelection()) && state && (onScreen === route().key || earlyShown(route()))) draw();
+});
 const ended = (e) => { if (composing?.box === e.target) { composing = null; resume(); } };
 addEventListener("compositionstart", (e) => { composing = { box: e.target, at: Date.now() }; }, true);
 for (const type of ["compositionupdate", "keydown"]) addEventListener(type, (e) => { if (composing?.box === e.target) composing.at = Date.now(); }, true);
@@ -3954,8 +4241,9 @@ function dress(el, from) {
 function putAround(box, parts) {
   const to = h("div", {}, parts), twin = to.querySelector(`textarea[data-key="${CSS.escape(box.dataset.key)}"]`);
   const way = (el, top) => { const all = []; for (; el && el !== top; el = el.parentElement) all.unshift(el); return all; };
-  const kept = way(box.form, main), made = twin ? way(twin.form, to) : [];
-  if (made.length !== kept.length || kept.some((el, i) => el.tagName !== made[i].tagName)) return false;
+  const swapControls = Boolean(box.form && twin?.form && box.form.dataset.early !== twin.form.dataset.early);
+  const kept = way(swapControls ? box : box.form, main), made = twin ? way(swapControls ? twin : twin.form, to) : [];
+  if (!box.form || !twin?.form || made.length !== kept.length || kept.some((el, i) => el.tagName !== made[i].tagName)) return false;
   kept.forEach((el, i) => {
     const all = [...made[i].parentNode.childNodes], at = all.indexOf(made[i]);
     while (el.previousSibling) el.previousSibling.remove();
@@ -3965,8 +4253,10 @@ function putAround(box, parts) {
     dress(el, made[i]);
   });
   box.form.write = twin.form.write;
-  box.form.querySelector("[type=submit]").textContent = twin.form.querySelector("[type=submit]").textContent;
-  dress(box, twin);
+  if (!swapControls) {
+    box.form.querySelector("[type=submit]").textContent = twin.form.querySelector("[type=submit]").textContent;
+    dress(box, twin);
+  }
   if (!composingIn(box) && box.value !== twin.value) { box.value = twin.value; box.dispatchEvent(new Event("fit")); } // changed by the program: sent, carried, or taken up again
   return true;
 }
@@ -4050,13 +4340,44 @@ function draw(force = false) {
   for (const item of away) if (chat(item.id) && !chat(item.id).archived && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
   if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
     dropped = null;
-    document.body.classList.remove("beside");
-    $("panel").hidden = true;
-    $("panel").replaceChildren();
-    if (!earlyShown(r)) { // drawn once: the user may be reading in it
-      const before = remembered(r);
-      main.replaceChildren(...(before ? earlyScreen(r, before) : loadingScreen(r)));
-      if (before) main.querySelector(".scroll").scrollTop = main.querySelector(".scroll").scrollHeight;
+    if (earlyShown(r) && earlyData?.key === r.key) {
+      const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart;
+      if (!force && ((pressed && Date.now() - pressedAt < PRESS) || (!inBox && String(getSelection())))) { later = true; return; }
+      syncEarlyPanel(r);
+      later = false;
+      drawn = "";
+      shown = onScreen = null;
+      return;
+    }
+    stopChatScrollWatch();
+    const before = r.screen === "chat" ? remembered(r) : null;
+    const meta = r.screen === "chat" ? chat(r.id) : null;
+    const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
+    document.body.classList.toggle("beside", beside);
+    $("panel").hidden = !beside;
+    if (beside) {
+      if (before) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(before, button("접기", () => setFolded(true), "small"), true)));
+      else $("panel").replaceChildren(...loadingPanelBody(meta, button("접기", () => setFolded(true), "small")));
+    } else {
+      $("panel").replaceChildren();
+    }
+    if (before) {
+      main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
+      fitBoxes(main);
+      const sc = main.querySelector(".scroll.early");
+      const savedPlace = chatScroll.get(r.id) || { kind: "bottom" };
+      if (r.message && sc) {
+        const el = sc.querySelector(`[data-early="${CSS.escape(r.message)}"]`);
+        if (el) el.scrollIntoView({ block: "center" });
+        else sc.scrollTop = sc.scrollHeight;
+      } else if (sc) {
+        if (!restoreChatPlace(sc, savedPlace)) sc.scrollTop = sc.scrollHeight;
+      }
+      if (sc) watchChatScroll(sc, !r.message && savedPlace.kind === "bottom");
+      earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches };
+    } else {
+      earlyData = null;
+      main.replaceChildren(...loadingScreen(r));
     }
     later = false;
     drawn = "";
@@ -4066,36 +4387,50 @@ function draw(force = false) {
   const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
+  const beside = r.screen === "chat" && panelShown(current);
   const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded]);
   const look = phoneChats
     ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent])
-    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded]);
-  const beside = r.screen === "chat" && panelShown(current);
+    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside]);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
   const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart; // what is selected in a box stays with the box
-  if (same && !force && sought !== r.message && !inBox && String(getSelection())) return; // do not pull text away while it is selected
+  if (same && !force && sought !== r.message && !inBox && String(getSelection())) { later = true; return; } // do not pull text away while it is selected
+
+  // Capture current scroll & focus BEFORE toggling #panel / body.beside so width changes cannot shift the anchor first.
+  const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0;
+  const wasEarly = earlyShown(r) && earlyData?.key === r.key;
+  let placeToRestore = null;
+  if (r.screen === "chat") {
+    if (same && scroll) placeToRestore = captureChatPlace(scroll);
+    else if (wasEarly && scroll) {
+      const movedInEarly = Math.abs(scroll.scrollTop - earlyData.restoredTop) > 2;
+      placeToRestore = movedInEarly ? captureChatPlace(scroll) : earlyData.savedPlace;
+    } else if (chatScroll.has(r.id)) {
+      placeToRestore = chatScroll.get(r.id);
+    }
+  }
+  const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
+  const held = (onScreen === r.key || wasEarly) && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
+  const under = same && $("drop"), low = under && (under.querySelector(".by-step") || under).scrollTop, was = under && placeOf(under.querySelector(".by-step") || under), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
+  const boxes = (onScreen === r.key || wasEarly) ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
+  const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
+
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
-  if (!same) $("panel").replaceChildren();
+  if (!same && !wasEarly) $("panel").replaceChildren();
   if (beside) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
   else $("panel").replaceChildren();
 
-  const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0, end = scroll ? scroll.scrollHeight - scroll.clientHeight - at < 60 : true;
-  const top = scroll?.getBoundingClientRect().top, reading = same && !end && [...scroll.querySelectorAll("[data-message]")].find((m) => m.getBoundingClientRect().bottom > top), readAt = reading ? reading.getBoundingClientRect().top : 0;
-  const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
-  const early = earlyPlace(r);
-  const held = onScreen === r.key && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
-  const under = same && $("drop"), low = under && scrolls(under).scrollTop, was = under && placeOf(scrolls(under)), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
-  const boxes = onScreen === r.key ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
-  const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
     if (composingIn(held)) { later = true; drawn = ""; return; } // no place for it in the new screen: that waits, the lists beside are drawn already
-    main.replaceChildren(...parts);
+    if (!(wasEarly && scroll && keepScroll(scroll, parts))) main.replaceChildren(...parts);
   }
+  earlyData = null;
+  fitBoxes(main);
   hangPictures();
   stillCards();
   later = false;
@@ -4119,23 +4454,25 @@ function draw(force = false) {
   refusals.clear();
   const kept = unsentBox();
   if (kept) (main.querySelector(".scroll") || main.lastChild).before(kept);
-  const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message, target = (!same || led) && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target") || main.querySelector(".new-line"));
+  const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message;
+  const forceBottom = r.screen === "chat" && pinBottomFor === r.id;
+  if (forceBottom) pinBottomFor = null;
+  const explicitTarget = (!same || led) && r.message && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
+  const newLine = !same && (!placeToRestore || placeToRestore.kind === "bottom") && !r.message && !forceBottom && main.querySelector(".new-line");
+  const target = explicitTarget || newLine;
   if (led && target) sought = null;
   if (led && target?.matches(".target")) { // read out where it leads, and go on from there by keyboard
     if (!stayed) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
   }
   if (!stayed && target?.id) jump(r.message); // with the keyboard in a box, it stays there
   else if (target) target.scrollIntoView({ block: "center" });
-  else if (r.screen === "chat" && (!same || (end && writing === null))) body.scrollTop = body.scrollHeight;
-  else if (same) {
-    body.scrollTop = at;
-    const there = reading && body.querySelector(`[data-message="${reading.dataset.message}"]`);
-    if (there) body.scrollTop += there.getBoundingClientRect().top - readAt; // a card above it may have become one line
-  }
+  else if (r.screen === "chat") {
+    if (writing !== null && same) body.scrollTop = at;
+    else if (forceBottom) body.scrollTop = body.scrollHeight;
+    else if (placeToRestore) { if (!restoreChatPlace(body, placeToRestore)) body.scrollTop = body.scrollHeight; }
+    else body.scrollTop = body.scrollHeight;
+  } else if (same) body.scrollTop = at;
   else if (r.screen === "chats" && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
-  if (early && !early.length && !r.message) body.scrollTop = 0;
-  const earlier = early?.length && !r.message && body.querySelector(`[data-message="${early[0]}"]`);
-  if (earlier) body.scrollTop += earlier.getBoundingClientRect().top - early[1]; // goes on where the user was reading
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (box) {
@@ -4152,13 +4489,20 @@ function draw(force = false) {
     const sel = listFocus.get(r.key);
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
+  if (r.screen === "chat" && body) {
+    const placed = captureChatPlace(body);
+    chatScroll.set(r.id, placed);
+    watchChatScroll(body, placed?.kind === "bottom");
+  } else {
+    stopChatScrollWatch();
+  }
   shown = onScreen = r.key;
   keepRowMenu();
 }
 
 addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a conversation was opened from
   const from = new URL(e.oldURL).hash, r = route();
-  saveListPlace();
+  saveViewPlace();
   if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = "#chats";
   if (sought !== r.message) sought = null;
   picked = null;
@@ -4195,7 +4539,7 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
-  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && onScreen === route().key) draw();
+  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
   listen();
 }, 500);
 $("give-open").addEventListener("click", giveDialog);
