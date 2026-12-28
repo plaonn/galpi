@@ -128,6 +128,20 @@ class Walk(Page):
                 self.assertTrue(page.evaluate("Boolean(document.activeElement.closest('li.on'))"))
                 page.context.close()
 
+    def test_a_shut_step_still_says_that_its_task_is_late(self):
+        self.c.state()
+        branch = self.grow("여행")["여행"]
+        self.c.say(branch, "할 일")
+        word = self.c.read(branch)["waiting"][-1]["id"]
+        task = self.c.reply("elm", branch, [word], "네", "taking", "합성 작업", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        self.s._run(lambda db, now: db.execute("UPDATE tasks SET next_check=? WHERE id=?", (now - 3600, int(task[2:]))))
+        page = self.open(branch, 390)
+        line = page.locator(".progress-steps > li > details > summary")
+        late = page.evaluate(f"fetch('/api/chats/{branch}').then((r) => r.json()).then((d) => d.tasks['{task}'].stalled)")
+        self.assertTrue(late)
+        self.assertIn(late, line.locator(".badge.bad").all_inner_texts())
+        self.assertEqual(page.locator(".walk-more:visible").count(), 0)
+
     def test_parallel_steps_are_dots_under_one_number_and_a_branch_without_steps_keeps_its_line(self):
         branch = self.branch(many=1, doing=1)
         out = self.c.steps("elm", branch)

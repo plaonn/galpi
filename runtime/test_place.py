@@ -484,8 +484,10 @@ class Screens(Page):
                 page.locator(".decide", has_text="어느 달부터").wait_for()
                 if width < 500:
                     page.locator("#strip").click()
-                page.locator(".progress-steps > li > details > summary").first.wait_for()  # the task is in its step, which is picked to see it
-                page.evaluate("document.querySelectorAll('.progress-steps > li > details').forEach((d) => { d.open = true; })")
+                step = page.locator(".progress-steps > li", has=page.locator(f"#own-{task}"))
+                self.assertIn("가계부 정리", step.locator("> details > summary").inner_text())  # its line says which to pick
+                self.assertFalse(page.locator(f"#own-{task}").is_visible())
+                step.locator("> details > summary").click()
                 self.assertTrue(page.locator(f"#own-{task}").is_visible())
                 there_has = marks if width < 500 else marks[1:]  # a wide screen has no line on top: the task is beside the talk
                 self.assertTrue(all(page.locator(x).count() for x in there_has), there_has)  # they are there to be found

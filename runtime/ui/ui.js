@@ -2575,14 +2575,16 @@ function stepState(x, t) {
 function stepItem(x, data, rank, lead, together) {
   const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
-  const mine = kind !== "mine" && tasks.some((id) => needsMe(data.tasks[id]));
-  return h("li", { value: x.sequence, "data-step": x.step, class: `${together ? "together" : "alone"} ${mine ? "mine" : kind}${lead ? " group-start" : ""}` },
+  // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
+  const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
+  const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
+  return h("li", { value: x.sequence, "data-step": x.step, class: `${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}` },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
       h("summary", {},
         h("span", { class: "walk-no" }, lead && x.sequence),
         h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
         h("span", { class: "step-text" }, x.text),
-        mine && h("span", { class: "badge mine" }, "내 차례"), h("span", { class: `badge ${kind}` }, word)),
+        also && also[0] !== word && h("span", { class: `badge ${also[1]}` }, also[0]), h("span", { class: `badge ${kind}` }, word)),
       h("div", { class: "walk-more" },
         h("p", { class: "step-full" }, x.text),
         x.evidence && h("p", { class: "dim" }, x.evidence),

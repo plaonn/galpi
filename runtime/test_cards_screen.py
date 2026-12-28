@@ -6,7 +6,7 @@ import re
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from test_ui import Page, UNFOLD
+from test_ui import Page
 
 AGAIN, ACCEPT, FIX = "새 카드로 검수하기", "수락하고 끝내기", "고쳐 달라고 하기"
 
@@ -201,8 +201,11 @@ class Ended(Page):
             page.goto(self.url + f"#chat/{branch}")
             if page.viewport_size["width"] < 500:
                 page.locator("#strip").click()
-            page.locator(".progress-steps > li > details > summary").first.wait_for()  # the tasks are in their steps
-            page.evaluate(UNFOLD)
+            lines = page.locator(".progress-steps > li > details > summary")
+            lines.first.wait_for()
+            self.assertCountEqual(page.locator(".progress-steps > li > details > summary .badge").all_inner_texts(), ["이야기 중", "내 차례", "예정", "예정"])  # read without opening
+            for line in lines.all():
+                line.click()  # its task is in the step
             page.locator(".progress-steps .task").first.wait_for()
             self.assertCountEqual(page.locator(".progress-steps .task .badge").all_inner_texts(), ["이야기 중", "검수 대기"])
             self.assertEqual(page.locator(".steps-count").inner_text(), "내 확인 대기 1 · 이야기 중 1")

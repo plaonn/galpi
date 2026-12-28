@@ -81,6 +81,27 @@ class Early(test_ui.Page):
         self.until(["H-1"], lambda: (page.wait_for_timeout(20), self.seen[:1])[1])
         self.assertTrue(said)
 
+    def test_remembered_screen_asks_for_no_history_and_shows_nothing_not_yet_answered(self):
+        task = self.c.give('elm', '합성 작업')['task']
+        def decide(card, title, choice):
+            self.c.propose('elm', task, title, ['가', '나'], '', '합성 이유', 'choice')
+            self.c.decide(card, choice)
+        decide('D-1', '처음 형식', '가')
+        page = self.open()
+        asked = []
+        page.on('request', lambda r: asked.append(r.url) if '/api/look_back/' in r.url else None)
+        page.get_by_text('처음 형식').first.wait_for()
+        self.away_and_back(page, lambda: decide('D-2', '새 형식', '나'))
+        self.early(page).wait_for()
+        self.assertEqual(page.locator('#context').count(), 0)
+        self.assertNotIn('새 형식', page.locator('#main').inner_text())  # the server has not answered yet
+        self.holding = False
+        for r in self.held:
+            r.continue_()
+        page.get_by_text('새 형식').first.wait_for()
+        self.assertEqual(page.locator('#context').count(), 0)
+        self.assertEqual(asked, [])
+
     def test_c1_a_server_that_does_not_answer_leaves_the_words_and_one_that_refuses_does_not(self):
         page = self.open()
         self.away_and_back(page)
