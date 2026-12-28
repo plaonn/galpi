@@ -2288,32 +2288,64 @@ function goalIcon() {
   return svg;
 }
 const sway = (y) => 6 * Math.sin(y * 2 * Math.PI / 150); // how far the road is off the middle of its lane, y from the top of the list
-/** The one road down the lane of the marks: through each of them, dashed as far as it has been walked, on to the goal below. Drawn again as the list moves under it. */
-function paintRoad(road) {
+const roads = new Map(); // each road that was made -> what watches it, the frame it waits for, where its marks are
+function dropRoads() { // those that left the screen are watched no longer and are not drawn any more
+  for (const [road, it] of roads) if (!road.isConnected) {
+    it.watch.disconnect();
+    cancelAnimationFrame(it.frame);
+    roads.delete(road);
+  }
+}
+/** Once a frame, however often the list moves. moved: the marks are no longer where they were measured. */
+function paintSoon(road, moved) {
+  const it = roads.get(road);
+  if (!it) return;
+  it.spots = moved ? null : it.spots;
+  it.frame ||= requestAnimationFrame(() => {
+    it.frame = 0;
+    if (road.isConnected) paintRoad(road, it);
+  });
+}
+/** Where the marks are, from the top of the list: read when something changed its size, not as it scrolls. */
+function measureRoad(road, steps) {
+  const left = road.getBoundingClientRect().left, top = steps.getBoundingClientRect().top;
+  const marks = [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark")];
+  const spots = marks.map((mark) => {
+    const r = mark.getBoundingClientRect(), icon = mark.firstElementChild;
+    return { icon, y: r.top + r.height / 2 - top, gap: icon.getBoundingClientRect().height / 2 + 2, x: r.left + r.width / 2 - left, past: Boolean(mark.closest("li.way-past")) };
+  });
+  for (const s of spots) s.icon.style.transform = `translateX(${sway(s.y).toFixed(1)}px)`;
+  return spots;
+}
+/** The one road down the lane of the marks: through each of them, dashed as far as it has been walked, on to the goal below. Only what is in view is made. */
+function paintRoad(road, it) {
   const line = road.querySelector(".road-line"), list = road.querySelector(".by-step"), steps = list?.querySelector(".progress-steps");
   const base = road.getBoundingClientRect();
   if (!base.height) return;
-  const marks = steps ? [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark")] : [];
-  if (!marks.length) return line.replaceChildren();
-  const top = steps.getBoundingClientRect().top - base.top, view = list.getBoundingClientRect();
-  const spots = marks.map((mark) => {
-    const r = mark.getBoundingClientRect(), y = r.top + r.height / 2 - base.top, icon = mark.firstElementChild;
-    icon.style.transform = `translateX(${sway(y - top).toFixed(1)}px)`;
-    return { y, gap: icon.getBoundingClientRect().height / 2 + 2, x: r.left + r.width / 2 - base.left, past: Boolean(mark.closest("li.way-past")) };
-  });
-  const x = (y) => (spots[0].x + sway(y - top)).toFixed(1), goal = road.querySelector(".walk-goal")?.getBoundingClientRect();
-  const low = view.bottom - base.top, to = goal ? low - 12 : Math.min(spots.at(-1).y, low), split = spots.find((s) => !s.past)?.y ?? Infinity;
+  const spots = steps ? (it.spots ||= measureRoad(road, steps)) : [];
+  if (!spots.length) return line.replaceChildren();
+  const top = steps.getBoundingClientRect().top - base.top, view = list.getBoundingClientRect(), goal = road.querySelector(".walk-goal")?.getBoundingClientRect();
+  // From here y is from the top of the list; `top` puts it on the road.
+  const x = (y) => (spots[0].x + sway(y)).toFixed(1), low = view.bottom - base.top - top;
+  const from = Math.max(spots[0].y, view.top - base.top - top), to = goal ? low : Math.min(spots.at(-1).y, low), split = spots.find((s) => !s.past)?.y ?? Infinity;
+  let i = 0;
+  for (let end = spots.length; i < end;) { // the first mark that reaches into the view
+    const mid = (i + end) >> 1;
+    if (spots[mid].y + spots[mid].gap < from) i = mid + 1;
+    else end = mid;
+  }
   const d = { past: "", next: "" };
   let pen = null;
-  for (let y = Math.max(spots[0].y, view.top - base.top); y <= to; y = y < to ? Math.min(y + 3, to) : to + 1) {
+  for (let y = from; y <= to; y = y < to ? Math.min(y + 3, to) : to + 1) {
+    while (i < spots.length && spots[i].y + spots[i].gap < y) i += 1;
+    if (i < spots.length && y > spots[i].y - spots[i].gap) { pen = null; continue; } // the mark itself stands there
     const way = y < split ? "past" : "next";
-    if (spots.some((s) => Math.abs(y - s.y) < s.gap)) { pen = null; continue; } // the mark itself stands there
-    d[way] += `${pen === way ? "L" : "M"}${x(y)} ${y.toFixed(1)}`;
+    d[way] += `${pen === way ? "L" : "M"}${x(y)} ${(y + top).toFixed(1)}`;
     pen = way;
   }
-  if (goal) {
-    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, mid = ((to + gy) / 2).toFixed(1);
-    d[split === Infinity ? "past" : "next"] += `M${x(to)} ${to.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
+  if (goal) { // from where the list is cut off, through the clear strip under it
+    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top, mid = ((start + gy) / 2).toFixed(1);
+    d[split === Infinity ? "past" : "next"] += `M${x(to)} ${start.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
   }
   line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
 }
@@ -2322,11 +2354,13 @@ function walkRoad(data) {
   const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data);
   const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
   if (own?.line) road.style.setProperty("--hue", own.line);
-  const again = new ResizeObserver(() => paintRoad(road)); // also when it first comes on the screen, and when a step is opened
-  again.observe(road);
+  const watch = new ResizeObserver(() => paintSoon(road, true)); // also when it first comes on the screen
+  roads.set(road, { watch, frame: 0, spots: null });
+  watch.observe(road);
   const steps = list.querySelector(".progress-steps");
-  if (steps) again.observe(steps);
-  list.addEventListener("scroll", () => paintRoad(road), { passive: true });
+  if (steps) watch.observe(steps);
+  road.addEventListener("toggle", () => paintSoon(road, true), true); // one step opened as another shut moves marks and keeps the height
+  list.addEventListener("scroll", () => paintSoon(road, false), { passive: true });
   return road;
 }
 /** In the header of a branch with steps: how many of them are done, and the way into them. */
@@ -2342,6 +2376,7 @@ function shut() {
   dropped = null;
   if (!$("drop")) return;
   $("drop").remove();
+  dropRoads();
   main.querySelector(".veil").remove();
   $("strip").setAttribute("aria-expanded", "false");
   $("strip").removeAttribute("aria-controls");
@@ -3568,6 +3603,7 @@ function putAround(box, parts) {
 
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
+  queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;

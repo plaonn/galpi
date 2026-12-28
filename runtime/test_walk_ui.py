@@ -1,6 +1,7 @@
 """Synthetic browser checks of the steps of a branch: the header that counts them and the list it opens."""
 from datetime import datetime, timedelta, timezone
 
+from steps import AT_ONCE
 from test_ui import Page
 
 # Contrast of the text of an element against the first painted background under it.
@@ -26,7 +27,9 @@ ROAD = """(road) => {
   const far = [...road.querySelectorAll('.walk-mark > *')].map((m) => m.getBoundingClientRect()).filter((r) => r.top > list.top + 20 && r.bottom < list.bottom - 20)
     .map((r) => Math.min(...points.map(([x, y]) => Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) - r.height / 2)));
   const goal = road.querySelector('.walk-goal')?.getBoundingClientRect(), end = goal && Math.min(...points.map(([x, y]) => Math.hypot(x - (goal.left + goal.width / 2), y - goal.top)));
-  return { words, far: Math.max(0, ...far), marks: far.length, end, past: road.querySelectorAll('.road-past').length, next: road.querySelectorAll('.road-next').length };
+  let covered = 0; // points of the road on a mark, as far as the list shows it
+  for (const m of road.querySelectorAll('.walk-mark > *')) { const r = m.getBoundingClientRect(); covered += inside({ left: r.left, right: r.right, top: Math.max(r.top, list.top), bottom: r.bottom }); }
+  return { covered, words, far: Math.max(0, ...far), marks: far.length, end, past: road.querySelectorAll('.road-past').length, next: road.querySelectorAll('.road-next').length };
 }"""
 
 
@@ -161,7 +164,7 @@ class Walk(Page):
         page.locator(".road-line path").first.wait_for(state="attached")
         page.wait_for_timeout(100)  # a frame after what moved it
         got = page.locator(".walk-road").evaluate(ROAD)
-        self.assertEqual(got["words"], 0, got)
+        self.assertEqual((got["words"], got["covered"]), (0, 0), got)
         self.assertLess(got["far"], 7, got)
         self.assertLess(got["end"], 3, got)
         for key, value in want.items():
@@ -183,6 +186,76 @@ class Walk(Page):
                 self.road(page)
                 page.locator(".by-step").evaluate("(e) => { e.scrollTop = e.scrollHeight; }")
                 self.road(page)
+                page.context.close()
+
+    # How many roads are still watched; and, for one burst of scrolling, how often the road was drawn and the page measured.
+    WATCHED = """(() => { const Real = window.ResizeObserver, live = window.watched = new Set();
+      window.ResizeObserver = class extends Real { observe(el) { if (el.classList.contains('walk-road')) live.add(this); super.observe(el); } disconnect() { live.delete(this); super.disconnect(); } }; })()"""
+    BURST = """(list) => new Promise((done) => {
+      const line = list.closest('.walk-road').querySelector('.road-line'), rect = Element.prototype.getBoundingClientRect;
+      let drawn = 0, read = 0;
+      const seen = new MutationObserver((all) => { drawn += all.length; });
+      seen.observe(line, { childList: true });
+      Element.prototype.getBoundingClientRect = function () { read += 1; return rect.call(this); };
+      list.scrollTop = list.scrollTop > 200 ? 100 : 900;
+      for (let n = 0; n < 60; n++) list.dispatchEvent(new Event('scroll'));
+      requestAnimationFrame(() => requestAnimationFrame(() => { Element.prototype.getBoundingClientRect = rect; seen.disconnect();
+        done({ drawn, read, length: [...line.children].reduce((n, p) => n + p.getAttribute('d').length, 0) }); }));
+    })"""
+
+    def test_a_long_road_is_drawn_once_a_frame_and_one_that_left_is_let_go(self):
+        branch = self.branch(many=AT_ONCE, doing=AT_ONCE // 2)
+        for chunk in range(200 // AT_ONCE):
+            out = self.c.steps("elm", branch)
+            self.c.change_steps("elm", branch, out["version"], "긴 길", [{"do": "add", "text": f"먼 걸음 {chunk}-{n}"} for n in range(AT_ONCE)])
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                page = self.browser.new_context(viewport={"width": width, "height": 800}).new_page()
+                page.set_default_timeout(8000)
+                page.add_init_script(self.WATCHED)
+                page.goto(self.url + f"#chat/{branch}")
+
+                def shown():
+                    if width < 1180:
+                        page.locator("#strip").click()
+                    page.locator(".road-line path").first.wait_for(state="attached")
+
+                def watched(n):
+                    self.until(n, lambda: page.evaluate("window.watched.size"))  # the page forbids a string to be waited on
+                    self.assertEqual(page.evaluate("window.watched.size"), n)
+
+                shown()
+                for n in range(5):
+                    out = self.c.steps("elm", branch)
+                    self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "add", "text": f"갱신 {width} {n}"}])
+                    self.poke(page)
+                    page.get_by_text(f"갱신 {width} {n}").first.wait_for(state="attached")
+                    watched(1)
+                for _ in range(3):
+                    got = page.locator(".by-step").evaluate(self.BURST)
+                    self.assertEqual(got["drawn"], 1, got)
+                    self.assertLessEqual(got["read"], 6, got)  # not one for each of the steps
+                    self.assertLess(got["length"], 6000, got)  # only what is in view
+                for top in (0, 17, 1234, 10 ** 6):
+                    page.locator(".by-step").evaluate(f"(e) => {{ e.scrollTop = {top}; }}")
+                    self.road(page)
+                if width < 1180:
+                    for _ in range(3):
+                        page.keyboard.press("Escape")
+                        watched(0)
+                        shown()
+                        watched(1)
+                    page.keyboard.press("Escape")
+                else:
+                    for _ in range(3):
+                        page.locator("#panel").get_by_role("button", name="접기").click()
+                        watched(0)
+                        page.locator("#strip").click()
+                        watched(1)
+                    page.goto(self.url + "#now")
+                watched(0)
+                if width < 1180:
+                    self.assertLessEqual(page.locator(".head p.path").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                 page.context.close()
 
     def test_all_done_is_walked_to_the_goal_and_no_steps_leave_no_road(self):

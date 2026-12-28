@@ -317,6 +317,7 @@ li.way-past > details > summary .walk-mark { color: var(--passed); } li.way-now 
 .walk-road { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; --passed: #b5aea1; }
 .road-line { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; fill: none; stroke-width: 1.8; stroke-linecap: round; }
 .road-past { stroke: var(--passed); stroke-dasharray: 3 5; } .road-next { stroke: color-mix(in srgb, var(--hue) 65%, var(--surface)); }
+.walk-road:has(.walk-goal) > .by-step { margin-bottom: 16px; } /* the last bend to the goal runs here, under no mark */
 .by-step > :not(.progress-steps) { margin-left: 54px; } /* the lane of the road stays clear of words */
 .progress-steps summary .step-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } li.on > details > summary .step-text { font-weight: 650; }
 .progress-steps summary .badge { flex: none; }
@@ -532,3 +533,7 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 .succeed-group h3, .succeed-stay h3 { font-size: 13.5px; margin-bottom: 4px; }
 .succeed-group ul, .succeed-stay ul { display: grid; gap: 4px; padding-left: 1.2em; list-style: disc; font-size: 13.5px; }
 .succeed-group li, .succeed-stay li { overflow-wrap: anywhere; }
+@media (max-width: 760px) { /* room for the steps button: the arrow and the name still say whose branch it is */
+  .head:has(.walk-btn) { gap: 6px; }
+  .head:has(.walk-btn) .path .of { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
