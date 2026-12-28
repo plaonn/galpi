@@ -375,7 +375,7 @@ a.fate:hover { text-decoration: underline; }
 .progress-steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; list-style: none; }
 .progress-steps > li { display: block; min-width: 0; border-radius: 10px; } .progress-steps > li.group-start:not(:first-child) { margin-top: 6px; }
 .progress-steps > li.on { background: var(--accent-soft); }
-.progress-steps summary { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px 4px 4px; list-style: none; cursor: pointer; } .progress-steps summary::-webkit-details-marker { display: none; }
+.progress-steps > li > details > summary { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px 4px 4px; list-style: none; cursor: pointer; } .progress-steps > li > details > summary::-webkit-details-marker { display: none; }
 .walk-no { flex: none; width: 1.4em; color: var(--dim); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 .walk-mark { display: grid; flex: none; place-items: center; width: 32px; color: var(--hue); } .walk-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 li.way-past > details > summary .walk-mark { color: var(--passed); } li.way-now > details > summary .walk-mark { color: var(--text); }
@@ -386,9 +386,10 @@ li.way-past > details > summary .walk-mark { color: var(--passed); } li.way-now 
 .by-step > :not(.progress-steps) { margin-left: 54px; } /* the lane of the road stays clear of words */
 .progress-steps summary .step-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } li.on > details > summary .step-text { font-weight: 650; }
 .progress-steps summary .badge { flex: none; }
-.walk-more { display: grid; gap: 4px; padding: 0 8px 8px 70px; overflow-wrap: anywhere; } .walk-more > * { min-width: 0; }
+.walk-more { display: grid; gap: 4px; padding: 0 8px 8px 54px; overflow-wrap: anywhere; } .walk-more > * { min-width: 0; }
+.walk-more .task .row-top { flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; } .walk-more .task .row-top strong { flex: 1 0 100%; overflow-wrap: anywhere; } .walk-more .task .inside > * { min-width: 0; overflow-wrap: anywhere; }
 .step-text, .step-full { white-space: pre-wrap; } .off-steps { display: grid; gap: 8px; } .off-steps > * { min-width: 0; } .by-step .fold ul { display: grid; gap: 8px; padding: 0 4px; }
-.walk-purpose { display: flex; flex: none; align-items: center; gap: 10px; margin-top: auto; padding: 11px 16px 10px 49px; border-top: 1px solid var(--line); background: var(--surface); font-size: 13.5px; } .walk-goal { flex: none; color: var(--hue); } .walk-purpose-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .walk-purpose .label { color: var(--dim); font-weight: 600; }
+.walk-purpose { display: flex; flex: none; align-items: flex-start; gap: 10px; margin-top: auto; padding: 11px 16px 10px 49px; border-top: 1px solid var(--line); background: var(--surface); font-size: 13.5px; } .walk-goal { flex: none; color: var(--hue); } .walk-purpose-text { min-width: 0; max-height: 5.8em; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; } .walk-purpose .label { color: var(--dim); font-weight: 600; }
 #drop { position: absolute; top: 100%; right: 0; left: 0; z-index: 1; max-height: min(68dvh, 640px); overflow-y: auto; overscroll-behavior: contain; border-bottom: 1px solid var(--line2); border-radius: 0 0 16px 16px; background: var(--soft); box-shadow: 0 14px 28px rgb(28 27 24 / .2); } #drop .tasks { overflow: visible; }
 #drop.walk { display: flex; flex-direction: column; overflow: hidden; } #drop.walk .tasks { flex: 0 1 auto; overflow-y: auto; overscroll-behavior: contain; }
 .veil { position: absolute; top: 100%; right: 0; left: 0; height: 100dvh; background: rgb(28 27 24 / .28); } main:has(#drop) { overflow: hidden; }

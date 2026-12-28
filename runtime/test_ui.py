@@ -207,7 +207,10 @@ class Tree(Page):
                     self.assertRegex(page.locator("#strip").inner_text(), r"0/2\s+1")
                     page.locator("#strip").click()
                 page.evaluate(UNFOLD)
-                self.assertEqual(page.locator(".task:visible strong").all_inner_texts(), ["일정", "숙소"])
+                # These automatic steps share a sequence and state: retain their source order.
+                steps = self.c.steps("elm", trip)["steps"]
+                self.assertEqual([(s["sequence"], s["status"]) for s in steps], [(1, "doing"), (1, "doing")])
+                self.assertEqual(page.locator(".task:visible strong").all_inner_texts(), ["숙소", "일정"])
                 page.close()
 
     def test_each_parent_folds_what_is_below_it_right_there(self):
@@ -3136,7 +3139,11 @@ class Talking(Page):
                     self.assertIn("이야기 중 1", page.locator("#drop .steps-count").inner_text())
                 page.evaluate(UNFOLD)
                 self.assertEqual({t.locator("strong").inner_text(): t.locator(".badge").inner_text() for t in page.locator(".task:visible").all()}, {"방 고르기": "진행 중", "후기 정리": "이야기 중", "길 찾기": "진행 중"})
-                self.assertEqual(page.locator(".task:visible strong").all_inner_texts()[0], "후기 정리")
+                # The review-awaiting step is todo; the two doing steps keep source order.
+                # The attention grouping above still puts the conversation in its own group.
+                steps = self.c.steps("elm", ids["숙소"])["steps"]
+                self.assertEqual([(s["sequence"], s["status"]) for s in steps], [(1, "doing"), (1, "todo"), (1, "doing")])
+                self.assertEqual(page.locator(".task:visible strong").all_inner_texts(), ["방 고르기", "길 찾기", "후기 정리"])
                 page.locator(f"#ask-{self.c.task(choose)['decisions'][0]['id']} summary", has_text="답 없이 끝남").wait_for()
                 self.assertEqual(page.locator(f"#ask-R-{look} .of-task .badge").inner_text(), "검수 대기")
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)

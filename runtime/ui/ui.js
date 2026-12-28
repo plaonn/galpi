@@ -2553,8 +2553,8 @@ function toCard(t, data) {
 const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
   h("h2", {}, walks(data) ? "걸음" : `이 대화의 작업 ${own(data).busy.length}`),
   h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data) : taskList(data)];
-/** What the branch is after, one line that stays below the steps however far they are scrolled. */
-const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+/** What the branch is after, kept below the steps however far they are scrolled. */
+const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
 function taskList(data) {
   const { busy, done } = own(data), left = loose(data);
   const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
@@ -2666,7 +2666,7 @@ function paintRoad(road, it) {
     pen = way;
   }
   if (goal) { // from where the list is cut off, through the clear strip under it
-    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top, mid = ((start + gy) / 2).toFixed(1);
+    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, start = to + top + 1, mid = ((start + gy) / 2).toFixed(1);
     d[split === Infinity ? "past" : "next"] += `M${x(to)} ${start.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
   }
   line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
@@ -3011,15 +3011,14 @@ function stepCounts(data) {
 }
 function stepList(data) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
-  // Within a parallel group, keep tasks waiting for the user easy to find.
-  const priority = (x) => (x.owned_tasks || []).reduce((n, id) => Math.min(n, rank.get(id)), Infinity);
-  const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || priority(a) - priority(b));
+  // Keep the path chronological within a parallel group, without changing stored order.
+  const order = { done: 0, doing: 1, todo: 2, stopped: 3, dropped: 4 };
+  const rows = [...s.steps].sort((a, b) => a.sequence - b.sequence || (order[a.status] ?? 5) - (order[b.status] ?? 5));
   const size = (n) => rows.filter((x) => x.sequence === n).length, placed = new Set(rows.flatMap((x) => x.owned_tasks || []));
   const out = (list) => list.filter((t) => !placed.has(t.id)), rest = out(busy), past = out(done);
   return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1))),
     rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"), rest.map((t) => taskItem(t, data)),
       past.length > 0 && fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data)))),
-    h("p", { class: "dim" }, "비서가 정리하는 목록이에요. 같은 번호는 함께 진행해요."),
     s.removed.length > 0 && fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))];
 }
 
