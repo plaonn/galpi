@@ -1675,9 +1675,18 @@ function setTree(change) {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
   draw(true);
 }
+/** What a folded branch still lists: what waits for the user or is unread, and what is pinned. Flat, each once: the ones below before
+ * the one they are below, siblings in their order. */
+const listedBelow = (x, current) => [...below(x).filter((y) => inTree(y, current)).flatMap((y) => listedBelow(y, current)), ...(x.turns > 0 || x.unread > 0 || x.pinned ? [x] : [])];
+function pinMark() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
+  svg.append(make("path", { d: "M5 2h6l-1 5 2.5 2.5h-9L6 7z" }), make("path", { d: "M8 9.5V14" }));
+  return h("span", { class: "pin-mark", role: "img", "aria-label": "Pin한 갈래", title: "Pin한 갈래" }, svg);
+}
 /** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
-function inside(kids, current) {
-  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
+function inside(kids, current, shown) {
+  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { if (!shown.has(x.id)) all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
   kids.forEach(add);
   const turns = sum((x) => x.turns), unread = sum((x) => x.unread), over = sum(talksIn), active = sum((x) => x.active);
   return [{ turns, unread, over },
@@ -1691,18 +1700,20 @@ function wayTo(id) {
 }
 /** A node on the line of the one above. Folded, it still shows the way to the open one and nothing else: going somewhere never undoes what the user folded.
  * The first one is the assistant itself: its face is the node, and it leads to the conversation every branch comes from. */
-function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) {
-  const kids = below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
-  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = draftsUnder(c, current), all = [...seen, ...begun], next = all.findIndex((x) => way.has(x.at ? draftKey(x.id) : x.id));
-  const [hidden, count] = inside(rest, current);
+function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, flat = null) { // flat: listed under a folded one, without what is below it
+  const kids = flat ? [] : below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
+  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = flat ? [] : draftsUnder(c, current);
+  const shown = kids.flatMap((x) => (seen.includes(x) ? [{ x }] : listedBelow(x, current).map((y) => ({ x: y, flat: { under: y.parent === c.id ? null : nameOf(chat(y.parent)) } }))));
+  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id)), some = shown.some((y) => y.flat);
+  const [hidden, count] = inside(rest, current, new Set(shown.map((y) => y.x.id)));
   const walk = c.walk && WALK[c.walk];
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, !c.base && ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), flat?.under && h("span", { class: "under", title: `‘${flat.under}’ 아래` }, h("span", { "aria-hidden": "true" }, "‹ "), flat.under, h("span", { class: "sr-only" }, " 아래")), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
@@ -1715,14 +1726,14 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) 
     c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
-  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map((x, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next)))));
+  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x, flat }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, flat)))));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
 function rowActs(c, name) {
   const acts = [movable(c) && sproutButton(c, "sprout"),
     !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
-    (!c.archived || c.points?.now) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
+    (!c.archived || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
       onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, "⋯")].filter(Boolean);
   return acts.length > 0 && h("span", { class: "row-acts" }, acts);
 }
@@ -1739,6 +1750,7 @@ function rowItems(c) {
   const now = c.points?.now;
   return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
     !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
+    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."))],
     now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
 }
 const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));

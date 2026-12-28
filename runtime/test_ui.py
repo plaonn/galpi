@@ -482,14 +482,14 @@ class Rows(Page):
             with self.subTest(width=width):
                 page, names, row = self.list_at(width)
                 self.assertEqual((page.evaluate(self.CUT), [r for r in page.evaluate(LINES) if r["wrong"]]), ([], []))
-                one = 46 if width < 500 else 45
+                one = 56 if width < 500 else 45
                 self.assertEqual((row("짧은 이름").locator(".marks .badge").count(), [row(n).bounding_box()["height"] for n in ("짧은 이름", "숙소", self.LONG)]), (0, [one, one, one + 20]))  # as high with nothing as with something
                 self.assertAlmostEqual(row(self.LONG).locator("strong").bounding_box()["height"], 40, delta=1)
                 self.assertEqual(row("숙소").locator(".walk-ring").get_attribute("data-walk"), "doing")  # its task has a step of its own, taken up
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
-                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기"], False))
+                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False))
                 page.close()
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
@@ -497,7 +497,7 @@ class Rows(Page):
         marked = lambda r: (r.locator(".marks").inner_text().split(), [e.get_attribute("aria-label") for e in r.locator(".marks [role=img]").all()])
         self.assertEqual(marked(row("숙소")), (["내", "차례"], ["내 차례 1", "새 메시지 2"]))
         row(self.LONG).locator(".arrow").click()
-        self.assertEqual(marked(row(self.LONG)), (["내", "차례"], ["하위 내 차례 1", "하위 새 메시지 2"]))
+        self.assertEqual((marked(row(self.LONG)), marked(row("숙소"))), (([], ["읽음"]), (["내", "차례"], ["내 차례 1", "새 메시지 2"])))  # listed, not counted again
         self.assertEqual(page.evaluate(self.CUT), [])
         page.goto(self.url + f"#chat/{deep}")
         page.locator(".path").wait_for()

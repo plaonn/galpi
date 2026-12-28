@@ -168,6 +168,7 @@ SYSTEM = "system"  # the program itself: it speaks to nobody, waits for nothing 
 # same; an assistant is refused. Branches still open below are no reason to ask or refuse: they stay visible in the list.
 HELD = {"words": "답하지 않은 메시지", "tasks": "끝나지 않은 작업", "questions": "답하지 않은 질문", "below": "열려 있는 하위 갈래"}
 ASKS_USER, STOPS_ASSISTANT = ("words", "tasks", "questions"), ("words", "tasks")
+PINNED = "사용자가 Pin한 갈래"
 ANSWERED, ANSWERS = "‘{}’에는 이렇게 답했어: {}", {"grant": "허용", "deny": "허용하지 않음"}  # for the two buttons of a permission question
 USE_BUTTONS = "권한을 묻는 {}에는 버튼으로만 답합니다. 아직 {}하지 않았습니다. 적은 말은 ‘직접 쓰기 · 물어보기’로 보내 주세요."
 STALE_SCREEN = "화면이 바뀌어 아직 정하지 않았습니다. 새로고침해 각 선택이 허용인지 확인하고 다시 골라 주세요."
@@ -245,6 +246,8 @@ CREATE TABLE IF NOT EXISTS placed(
 CREATE INDEX IF NOT EXISTS placed_chat ON placed(chat);
 CREATE INDEX IF NOT EXISTS placed_source ON placed(source);
 CREATE TABLE IF NOT EXISTS hidden_assistants(who TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);
+-- branches the user pinned to keep their context. Nothing else about a branch changes by it: see `pin`.
+CREATE TABLE IF NOT EXISTS pins(chat INTEGER PRIMARY KEY REFERENCES chats(id), at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS assistant_order(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, names TEXT NOT NULL);
 -- how often each name was hidden or shown, so that what was changed and changed back is not what it was (looks.py). Triggers, so that the
 -- count goes with the change itself, also when an earlier version of the program makes it.
@@ -2984,7 +2987,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         mine, users = self._holding(db, c, c["who"]), self._holding(db, c, USER)
         refs = {"words": lambda: {"messages": [m["id"] for m in mine["words"]]},
                 "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]}}
-        blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
+        blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]] + ([{"why": PINNED}] if self._pinned(db, c["id"]) else [])
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
     def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
@@ -3024,6 +3027,8 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             elif waiting:
                 raise Refused("비서가 아직 답하지 않은 메시지가 있어 보관할 수 없습니다.", {"waiting": len(waiting)})
             below = len(held["below"])
+            if me != USER and archived and not c["archived_at"] and self._pinned(db, c["id"]):
+                raise Refused(f"{PINNED}라 보관하지 않았습니다. 이런 갈래는 사용자가 화면에서 직접 보관할 수 있습니다.")
             if archived and not c["archived_at"] and not (anyway and me == USER):
                 counts = {"tasks": len(held["tasks"]), "questions": held["questions"], "below": below}
                 left = [f"{HELD[key]} {counts[key]}개" for key in counts if counts[key] and (me == USER or key != "below")]  # no reason of an assistant's refusal
@@ -3063,7 +3068,7 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
         last, first, now = self._moved(db, c["id"]), self._origin(db, c), self._anchor(db, c)
         return {"chat": f"H-{c['id']}", "title": c["title"], "base": bool(c["base"]), "parent": next(iter(ours("id=?", c["parent"])), None), "children": ours("parent=?", c["id"]),
                 "archived": bool(c["archived_at"]), "starts_from": spot(now), "first_started_from": spot(first), "last_move": last["id"] if last else 0,
-                } | ({"last_moved_by": USER if last["actor"] == USER else "assistant", "taken_back": last["undoes"] is not None} if last else {})
+                } | ({"pinned": True} if self._pinned(db, c["id"]) else {}) | ({"last_moved_by": USER if last["actor"] == USER else "assistant", "taken_back": last["undoes"] is not None} if last else {})
 
     def move(self, ref, to, was, seen, me=USER):
         """Puts a branch, with all below it, under another conversation of the same assistant: the place, the message there that says so, and the record
@@ -3670,11 +3675,12 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
+            pins = {f"H-{r['chat']}" for r in db.execute("SELECT chat FROM pins")}
             return Told(self._holds_until(db, now), {"assistant_order": self._assistant_order(db, chats), "sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
-                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]})
+                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) | ({"pinned": True} if r["id"] in pins else {}) for r in chats]})
 
         return self._read(work)
 
@@ -3859,6 +3865,24 @@ class Chats(Cards, Files, Purposes, Steps, ct.Contracts):
             else:
                 raise Refused("알 수 없는 변경입니다.")
             return {}
+        return self._run(work)
+
+    @staticmethod
+    def _pinned(db, chat):
+        return db.execute("SELECT 1 FROM pins WHERE chat=?", (chat,)).fetchone() is not None
+
+    def pin(self, ref, pinned):
+        """The user's alone. A pinned branch stays where it is, with what is read, asked and owed as it was; a folded one above still shows
+        it, and its assistant cannot put it away. The user can, and the pin stays with it."""
+        def work(db, now):
+            c = self._chat(db, ref)
+            if c["base"]:
+                raise Refused("기본 대화는 Pin하지 않습니다.")
+            if pinned:
+                db.execute("INSERT INTO pins(chat,at) VALUES(?,?) ON CONFLICT(chat) DO NOTHING", (c["id"], now))
+            else:
+                db.execute("DELETE FROM pins WHERE chat=?", (c["id"],))
+            return {"id": f"H-{c['id']}", "pinned": bool(pinned)}
         return self._run(work)
 
     def hide(self, who, hidden):

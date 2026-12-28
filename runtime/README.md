@@ -125,6 +125,10 @@ A branch can also carry an optional purpose (지향점): one line of at most 200
 - The user writes it from the branch menu. It shows under the name only while the branch is open, with the earlier ones folded in the same dialog. A save made over an older version is refused and keeps what was typed.
 - A record counts only while the branch still belongs to the assistant it was written for.
 
+## Pinned branches
+
+The user can pin a branch from its menu to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review or responsibility. The branch's assistant cannot put it away: `change_chat` refuses, and `read_chat` and `my_chats` say so under `archive`. The user can, and the pin stays with it. Under a folded branch the list still shows, flat and once each, what is below that waits for the user, is unread or is pinned.
+
 ## How assistants look
 
 The owner manages assistant visibility, order, colour and picture on the screen (`비서 관리`). Order is kept in the records database; an older database gains an empty `assistant_order` table on upgrade. New assistants follow the saved order, and disconnected assistants with conversations retain their place. A records restore also restores the order from that backup. Older code ignores the table and shows its own default order; returning to this version uses the saved order again. Colours and pictures are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.
