@@ -3952,8 +3952,8 @@ LOOKS = """(e) => {
            hue: s.getPropertyValue("--hue").trim() };
 }"""
 MARKED = {"alpha": "lark", "beta": "chatgpt", "gamma": "claude", "delta": "spruce"}
-# no product has a mark: the initial on the product's colour
-FILL = {"lark": "rgb(255, 255, 255)", "chatgpt": "rgb(31, 111, 214)", "claude": "rgb(217, 119, 87)", "spruce": "rgb(255, 255, 255)"}
+# Product identity remains metadata; the unset colour follows the theme.
+FILL = {kind: "rgb(255, 255, 255)" for kind in MARKED.values()}
 
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
