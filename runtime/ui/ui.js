@@ -4512,14 +4512,24 @@ function earlyComposerForm(c, key) {
   return form;
 }
 
+/** Unseen, in what was read before: the room of what the line under a message holds once the server has answered (bubbles), so that nothing moves then. */
+function rowRoom(m, previous, c, open, end) {
+  const mine = m.from === "user", room = (css, text) => h("span", { class: `room ${css}`, "aria-hidden": "true" }, text);
+  return [mine && (m.waiting ? !m.late && room("", m.read ? "읽음" : "아직 안 읽음") : m.how === "noted" && room("", m.asks_about ? "답을 기다리지 않기로 함" : "확인함")),
+    !mine && m.previews?.length === 1 && m.previews[0].id === previous?.id && room("link short-ref", "↩ 원문"),
+    open && !m.auto && (mine || m.from === c.who) && room("link act", "답장"),
+    open && room(`link act ${m.id === end ? "stays" : ""}`, "갈래로 이어가기"),
+    open && mine && m.how !== "taken" && !m.asks_about && !m.contact && room("link act", "작업으로 맡기기")];
+}
 /** Same outer shell as chatScreen while the server confirms current state: no stale actions, links, cards, files, or mark-read. */
 function earlyScreen(r, data) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = [];
+  const items = [], open = !c.archived && here; // as bubbles() has them
+  const end = data.messages.findLast((m) => m.from !== "system" && !m.threads.length && !(data.questions || []).some((q) => q.id === m.contact))?.id;
   let last = "";
-  for (const m of data.messages) {
+  for (const [i, m] of data.messages.entries()) {
     const label = day(new Date(m.at));
     if (label !== last) items.push(h("li", { class: "day" }, label));
     last = label;
@@ -4528,7 +4538,7 @@ function earlyScreen(r, data) {
       continue;
     }
     items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
-      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
+      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), rowRoom(m, data.messages[i - 1], c, open, end))));
   }
   for (const li of items) { // a link or a button to copy, which the words themselves can hold
     for (const b of li.querySelectorAll("button")) b.remove();

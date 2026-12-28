@@ -327,6 +327,7 @@ textarea, input:not([type]) { display: block; width: 100%; padding: 10px 12px; b
 .meta .link { padding: 2px 0; font-size: 12.5px; }
 /* what can be done with a message: seen when it is pointed at, tapped or reached by keyboard. On the last one a branch can always be begun. */
 .act:not(.stays) { opacity: 0; pointer-events: none; }
+.scroll.early .meta .room { visibility: hidden; }
 .message:focus-within .act, .picked .act { opacity: 1; pointer-events: auto; }
 @media (hover: hover) { .message:hover .act { opacity: 1; pointer-events: auto; } }
 .fate { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; max-width: 100%; padding: 4px 10px; border-radius: 8px; background: #ebe7dd; color: var(--dim); font-size: 13px; }
