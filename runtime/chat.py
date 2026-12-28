@@ -247,6 +247,8 @@ CREATE TABLE IF NOT EXISTS placed(
 CREATE INDEX IF NOT EXISTS placed_chat ON placed(chat);
 CREATE INDEX IF NOT EXISTS placed_source ON placed(source);
 CREATE TABLE IF NOT EXISTS hidden_assistants(who TEXT PRIMARY KEY, hidden_at INTEGER NOT NULL);
+-- branches the user pinned to keep their context. Nothing else about a branch changes by it: see `pin`.
+CREATE TABLE IF NOT EXISTS pins(chat INTEGER PRIMARY KEY REFERENCES chats(id), at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS assistant_order(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, names TEXT NOT NULL);
 -- how often each name was hidden or shown, so that what was changed and changed back is not what it was (looks.py). Triggers, so that the
 -- count goes with the change itself, also when an earlier version of the program makes it.
@@ -2354,7 +2356,25 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             scope = data.get("scope", "task")
             origin = data.get("origin", "assistant_interpreted")
             is_btn = 1 if origin == "user_button" and e["actor"] == USER else 0
-            pos_msg = data.get("boundary_message", 0) if is_btn else data.get("source_message", 0)
+            is_legacy = origin == "legacy_snapshot"
+            if is_legacy:
+                alarm = data.get("alarm")
+                bmsg = data.get("boundary_message")
+                snap_ok = (e["actor"] == "system" and term == "hold" and scope == "task"
+                           and type(bmsg) is int and bmsg >= 0 and type(alarm) is str and bool(alarm)
+                           and bool(db.execute("SELECT 1 FROM review_snapshot WHERE task=? AND basis=? AND position=?",
+                                               (t["id"], alarm, bmsg)).fetchone())
+                           and bool(db.execute("SELECT 1 FROM review_retired WHERE basis=?", (alarm,)).fetchone()))
+                if not snap_ok:
+                    entries.append({
+                        "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
+                        "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
+                        "source": None, "aside_action": data.get("aside_action"),
+                        "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": alarm,
+                        "legacy_source": data.get("legacy_source"), "active": False, "v": data.get("v", 1),
+                    })
+                    continue
+            pos_msg = data.get("boundary_message", 0) if (is_btn or is_legacy) else data.get("source_message", 0)
             pos = (pos_msg, is_btn, e["id"] if is_btn else 0)
             if data.get("source_event"):
                 pos = (data["boundary_message"], 1, data["source_event"])
@@ -2363,19 +2383,19 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 full_text = data.get("source_text")
                 if full_text is None:
                     mrow = db.execute("SELECT text FROM messages WHERE id=?", (data["source_message"],)).fetchone()
-                    full_text = mrow["text"] if mrow else data["quote"]
-                src_view = {"chat": data["chat"], "message": data["source_message"], "quote": data["quote"],
-                            "quote_start": data["quote_start"], "quote_end": data["quote_end"],
+                    full_text = mrow["text"] if mrow else data.get("quote", "")
+                src_view = {"chat": data["chat"], "message": data["source_message"], "quote": data.get("quote", ""),
+                            "quote_start": data.get("quote_start"), "quote_end": data.get("quote_end"),
                             "full_text": full_text, "source_hash": data.get("source_hash") or _text_hash(full_text)}
             elif data.get("source_event"):
-                src_view = {"event": data["source_event"], "quote": data["quote"], "full_text": data["source_text"],
-                            "quote_start": data["quote_start"], "quote_end": data["quote_end"], "source_hash": data["source_hash"]}
+                src_view = {"event": data["source_event"], "quote": data.get("quote", ""), "full_text": data.get("source_text", ""),
+                            "quote_start": data.get("quote_start"), "quote_end": data.get("quote_end"), "source_hash": data["source_hash"]}
             entry = {
                 "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
                 "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
                 "source": src_view, "aside_action": data.get("aside_action"),
                 "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": data.get("alarm"),
-                "active": True, "v": data.get("v", 1),
+                "legacy_source": data.get("legacy_source"), "active": True, "v": data.get("v", 1),
             }
             if term in ("aside", "no_effect"):
                 entry["active"] = False
@@ -3072,7 +3092,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         last, first, now = self._moved(db, c["id"]), self._origin(db, c), self._anchor(db, c)
         return {"chat": f"H-{c['id']}", "title": c["title"], "base": bool(c["base"]), "parent": next(iter(ours("id=?", c["parent"])), None), "children": ours("parent=?", c["id"]),
                 "archived": bool(c["archived_at"]), "starts_from": spot(now), "first_started_from": spot(first), "last_move": last["id"] if last else 0,
-                } | ({"last_moved_by": USER if last["actor"] == USER else "assistant", "taken_back": last["undoes"] is not None} if last else {})
+                } | ({"pinned": True} if self._pinned(db, c["id"]) else {}) | ({"last_moved_by": USER if last["actor"] == USER else "assistant", "taken_back": last["undoes"] is not None} if last else {})
 
     def move(self, ref, to, was, seen, me=USER):
         """Puts a branch, with all below it, under another conversation of the same assistant: the place, the message there that says so, and the record
@@ -3694,13 +3714,14 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             by_time = lambda item: item["at"]
             closed = db.execute("SELECT * FROM tasks WHERE state='closed' AND requester=? AND closed_at>? ORDER BY closed_at DESC", (USER, now - RESULT_WINDOW)).fetchall()
             chats, orders = self._ordered_chats(db)
+            pins = {f"H-{r['chat']}" for r in db.execute("SELECT chat FROM pins")}
             return Told(self._holds_until(db, now), {"assistant_order": self._assistant_order(db, chats), "sibling_order": orders, "now": stamp(now), "assistants": sorted(members), "hidden": [r["who"] for r in db.execute("SELECT who FROM hidden_assistants ORDER BY who")], "mine": sorted(mine, key=by_time), "consents": sorted(consents, key=by_time), "stalled": sorted(stalled, key=by_time),
                     # a key of its own: an older page would read an unknown kind in `stalled` as a message
                     "orphans": self._left_on_screen(db, now),
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
-                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) for r in chats]})
+                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) | ({"pinned": True} if r["id"] in pins else {}) for r in chats]})
 
         return self._read(work)
 
@@ -3885,6 +3906,24 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             else:
                 raise Refused("알 수 없는 변경입니다.")
             return {}
+        return self._run(work)
+
+    @staticmethod
+    def _pinned(db, chat):
+        return db.execute("SELECT 1 FROM pins WHERE chat=?", (chat,)).fetchone() is not None
+
+    def pin(self, ref, pinned):
+        """The user's alone. A pin is a shortcut only: the branch stays where it is with its parent, order, read mark, review,
+        responsibility, and existing archive guards unchanged. Archiving and reopening preserve the pin by default; the user can unpin anytime."""
+        def work(db, now):
+            c = self._chat(db, ref)
+            if c["base"]:
+                raise Refused("기본 대화는 Pin하지 않습니다.")
+            if pinned:
+                db.execute("INSERT INTO pins(chat,at) VALUES(?,?) ON CONFLICT(chat) DO NOTHING", (c["id"], now))
+            else:
+                db.execute("DELETE FROM pins WHERE chat=?", (c["id"],))
+            return {"id": f"H-{c['id']}", "pinned": bool(pinned)}
         return self._run(work)
 
     def hide(self, who, hidden):

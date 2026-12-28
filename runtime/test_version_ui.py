@@ -32,6 +32,7 @@ SHA3 = "3333333333333333333333333333333333333333"
 class VersionScreen(test_looks_ui.Settings):
     engine = "chromium"
     declared = True
+    launch_mode = None  # None uses declared ("declared" if declared else "unknown"), or "starting"
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -48,8 +49,9 @@ class VersionScreen(test_looks_ui.Settings):
         chats.say(home, "지어낸 확인 메시지")
         chats.reply("alpha", home, [chats.read(home)["waiting"][-1]["id"]], "네, 확인했습니다.", "noted")
 
+        mode = self.launch_mode or ("declared" if self.declared else "unknown")
         vfile, hfile = None, None
-        if self.declared:
+        if mode == "declared":
             vfile = self.root / "version.json"
             hfile = self.root / "history.jsonl"
             # Seed 52 older synthetic records (> default page limit 50) + 4 recent records including failed attempt & rollback.
@@ -95,6 +97,23 @@ class VersionScreen(test_looks_ui.Settings):
             vi.append_history_record(hfile, r3_fail)
             vi.append_history_record(hfile, r4_rb)
             vi.write_current_file(vfile, {k: v for k, v in r4_rb.items() if k != "record_id"})
+        elif mode == "starting":
+            vfile = self.root / "starting-version.json"
+            hfile = self.root / "starting-history.jsonl"
+            r1 = vi.build_record(
+                record_id="dep-prev-001", build_id="personal-20261226T100000Z-1111111",
+                full_sha=SHA1, included_prs=[5],
+                deploy_started_at="2026-12-26T09:59:00Z", deploy_succeeded_at="2026-12-26T10:00:00Z",
+            )
+            vi.append_history_record(hfile, r1)
+            starting_launch = vi.build_record(
+                build_id="personal-20261226T110500Z-2222222",
+                full_sha=SHA2, previous_sha=SHA1, included_prs=[6, 7],
+                deploy_started_at="2026-12-26T11:04:10Z",
+                deploy_outcome="starting",
+            )
+            vi.write_current_file(vfile, starting_launch)
+            self.starting_hfile = hfile
 
         key, cert = self.root / "key.pem", self.root / "cert.pem"
         subprocess.run(
@@ -131,21 +150,27 @@ class VersionScreen(test_looks_ui.Settings):
     def open_version_dialog(self, page, width):
         if width == "narrow":
             page.goto(self.url + "/#chats")
-            looks_btn = page.locator("#main .looks-open")
-            btn = page.locator("#main .version-open")
-            btn.wait_for()
-            self.assertEqual(looks_btn.count(), 1)
-            self.assertEqual(btn.count(), 1)
-            self.assertEqual(looks_btn.inner_text().strip(), "비서 관리 ›")
-            self.assertEqual(btn.inner_text().strip(), "실행 버전 ›")
-            self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
+            self.assertEqual(page.locator("#main .records, #main .looks-open, #main .version-open").count(), 0)
+            trigger = page.locator("#main .settings-open")
+            trigger.wait_for()
+            self.assertGreaterEqual(trigger.bounding_box()["height"], 43.5)
+            trigger.tap()
+        else:
+            self.assertEqual(page.locator(".sidebar .records, .sidebar .looks-open, .sidebar .version-open").count(), 0)
+            trigger = page.locator("#settings-open")
+            trigger.wait_for()
+            trigger.click()
+        page.locator("dialog.settings-dialog[open] #dialog-title").wait_for()
+        looks_btn = page.locator("dialog.settings-dialog[open] .looks-open")
+        btn = page.locator("dialog.settings-dialog[open] .version-open")
+        self.assertEqual(looks_btn.count(), 1)
+        self.assertEqual(btn.count(), 1)
+        self.assertIn("비서 관리 ›", looks_btn.inner_text())
+        self.assertIn("실행 버전 ›", btn.inner_text())
+        self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
+        if width == "narrow":
             btn.tap()
         else:
-            self.assertEqual(page.locator(".sidebar .looks-open").count(), 1)
-            self.assertEqual(page.locator(".sidebar .version-open").count(), 1)
-            btn = page.locator("#version-open")
-            btn.wait_for()
-            self.assertGreaterEqual(btn.bounding_box()["height"], 43.5)
             btn.click()
         page.locator("dialog.version[open] #dialog-title").wait_for()
 
@@ -254,6 +279,82 @@ class VersionScreenUnknown(VersionScreen):
 
 
 class VersionScreenUnknownWebkit(VersionScreenUnknown):
+    engine = "webkit"
+
+
+class VersionScreenStarting(VersionScreen):
+    declared = False
+    launch_mode = "starting"
+
+    test_version_dialog_declared_lookup_transition_and_paginated_history = None
+
+    def test_starting_launch_ui_provisional_then_projected_without_restart(self):
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                _ctx, page = self.open(width)
+                self.open_version_dialog(page, width)
+                text = page.locator("dialog.version").inner_text()
+                self.assertIn("personal-20261226T110500Z-2222222", text)
+                self.assertIn("배포 확인 중", text)
+                self.assertIn("시작 중 · 완료 시각 미확정", text)
+                self.assertIn("2026-12-26 20:04:10 KST", text)
+                self.assertNotIn("배포 완료", text)
+                self.check_dialog_fit(page)
+                close = page.locator("dialog.version .buttons button", has_text="닫기")
+                (close.tap() if width == "narrow" else close.click())
+                page.wait_for_selector("dialog", state="hidden")
+
+        # Append matching terminal success record without restarting server; UI now reflects confirmed completion.
+        r2 = vi.build_record(
+            record_id="dep-next-002",
+            build_id="personal-20261226T110500Z-2222222",
+            full_sha=SHA2, previous_sha=SHA1, included_prs=[6, 7],
+            deploy_started_at="2026-12-26T11:04:10Z", deploy_succeeded_at="2026-12-26T11:05:00Z",
+        )
+        vi.append_history_record(self.starting_hfile, r2, idempotent=True)
+
+        for width in WIDTHS:
+            with self.subTest(projected_width=width):
+                _ctx, page = self.open(width)
+                self.open_version_dialog(page, width)
+                text = page.locator("dialog.version").inner_text()
+                self.assertIn("personal-20261226T110500Z-2222222", text)
+                self.assertNotIn("배포 확인 중", text)
+                self.assertNotIn("완료 시각 미확정", text)
+                self.assertIn("배포 완료", text)
+                self.assertIn("2026-12-26 20:05:00 KST", text)
+                self.assertIn("2026-12-26 11:05:00 UTC", text)
+                self.check_dialog_fit(page)
+                self.assertEqual(page.evaluate("__refused"), [])
+                self.assertEqual(self.broken, [])
+
+    def test_starting_launch_ui_failed_projection_never_shows_success(self):
+        r_fail = vi.build_record(
+            record_id="dep-next-fail",
+            build_id="personal-20261226T110500Z-2222222",
+            full_sha=SHA2, previous_sha=SHA1, included_prs=[6, 7],
+            deploy_started_at="2026-12-26T11:04:10Z", deploy_ended_at="2026-12-26T11:04:55Z",
+            deploy_outcome="failed",
+        )
+        vi.append_history_record(self.starting_hfile, r_fail, idempotent=True)
+
+        for width in WIDTHS:
+            with self.subTest(failed_width=width):
+                _ctx, page = self.open(width)
+                self.open_version_dialog(page, width)
+                text = page.locator("dialog.version").inner_text()
+                self.assertIn("personal-20261226T110500Z-2222222", text)
+                self.assertIn("배포 실패", text)
+                self.assertIn("실패 종료", text)
+                self.assertIn("2026-12-26 20:04:55 KST", text)
+                self.assertNotIn("배포 완료", text)
+                self.assertNotIn("배포 확인 중", text)
+                self.check_dialog_fit(page)
+                self.assertEqual(page.evaluate("__refused"), [])
+                self.assertEqual(self.broken, [])
+
+
+class VersionScreenStartingWebkit(VersionScreenStarting):
     engine = "webkit"
 
 
