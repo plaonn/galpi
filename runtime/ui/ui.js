@@ -2895,12 +2895,28 @@ function lookDialog(row) {
     wrong.textContent = "";
     if (file.files[0]) reading = read(++picks);
   } });
-  const custom = h("input", { type: "color", value: color || fallback.hue, "aria-label": "직접 고른 색", oninput: () => {
+  const customId = "look-custom-color";
+  const selectCustom = () => {
     color = own.value = custom.value;
-    ownSample.style.setProperty("--fill", custom.value);
     own.checked = true;
     paint();
-  } });
+  };
+  const openPicker = () => {
+    if (typeof custom.showPicker === "function") {
+      try { custom.showPicker(); return; } catch { /* fall back to native click below */ }
+    }
+    custom.click();
+  };
+  const custom = h("input", {
+    id: customId, type: "color", value: color || fallback.hue, "aria-label": "직접 고른 색",
+    onclick: selectCustom, oninput: selectCustom, onchange: selectCustom,
+    onkeydown: (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      selectCustom();
+      openPicker();
+    },
+  });
   const swatch = (label, value, checked, sample = value) => {
     const input = h("input", { type: "radio", name: "color", value, checked, onchange: () => { color = input.value; paint(); } });
     const swatchSample = h("span", { class: "swatchSample" });
@@ -2908,7 +2924,17 @@ function lookDialog(row) {
     return [h("label", { class: "swatch" }, input, swatchSample, h("span", {}, label)), input, swatchSample];
   };
   const preset = HUES.some(([, value]) => value === color);
-  const [ownLabel, own, ownSample] = swatch("직접", custom.value, Boolean(color) && !preset);
+  const own = h("input", {
+    type: "radio", name: "color", value: custom.value, checked: Boolean(color) && !preset, "aria-label": "직접",
+    onchange: () => { color = own.value; paint(); },
+    onkeydown: (e) => {
+      if (e.key !== " " || !own.checked) return;
+      e.preventDefault();
+      selectCustom();
+      openPicker();
+    },
+  });
+  const customSwatch = h("span", { class: "swatch custom-swatch" }, own, custom, h("label", { class: "custom-label", for: customId }, "직접"));
   const [defaultLabel] = swatch("기본 (테마)", "", !color, fallback.hue);
   defaultLabel.classList.add("theme-swatch");
   const defaultNote = "‘기본’은 화면 테마를 따라 밝고 어두운 무채색으로 표시돼요. 직접 고른 색의 아바타와 갈래 줄기는 대비에 맞춰 자동 조정돼요.";
@@ -2927,7 +2953,7 @@ function lookDialog(row) {
     h("div", { class: "look-row" }, preview, h("div", { class: "look-stem-preview" }, h("span", { class: "dim" }, "갈래 줄기 미리 보기"), previewStem, previewColor), had?.picture && drop),
     field("그림 (PNG·JPEG, 가운데를 정사각형으로 잘라요)", file),
     h("fieldset", { class: "field" }, h("legend", {}, "테마색"),
-      h("div", { class: "swatches" }, defaultLabel, HUES.map(([label, value]) => swatch(label, value, value === color)[0]), h("span", { class: "custom-swatch" }, ownLabel, custom)),
+      h("div", { class: "swatches" }, defaultLabel, HUES.map(([label, value]) => swatch(label, value, value === color)[0]), customSwatch),
       h("p", { class: "dim" }, defaultNote)),
     wrong, reset,
   ], async () => {

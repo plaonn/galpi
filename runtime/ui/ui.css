@@ -64,11 +64,12 @@ main { display: flex; flex-direction: column; min-width: 0; height: 100dvh; }
 .look-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; } .look-preview { width: 64px; height: 64px; flex: none; border: 4px solid var(--line2); border-radius: 50%; }
 .look-stem-preview { flex: 1 1 130px; min-width: 0; display: grid; gap: 6px; } .look-stem { display: block; height: 10px; max-width: 160px; border-radius: 6px; } .look-color-value { font-size: 13px; overflow-wrap: anywhere; }
 .field:has(.look-file) { grid-template-columns: minmax(0, 1fr); } .look-file { width: 100%; min-width: 0; min-height: 44px; } /* its own width is wider than a phone leaves */
-.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .swatch { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; cursor: pointer; }
-.swatch input { position: absolute; opacity: 0; } .swatch .swatchSample { width: 22px; height: 22px; border: 1px solid var(--line2); border-radius: 50%; background: var(--fill, var(--surface)); }
+.swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; } .swatch { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; cursor: pointer; }
+.swatch input[type=radio] { position: absolute; opacity: 0; } .swatch .swatchSample { width: 22px; height: 22px; border: 1px solid var(--line2); border-radius: 50%; background: var(--fill, var(--surface)); }
 .theme-swatch .swatchSample { background-image: linear-gradient(135deg, #fff 50%, #1c1b18 50%); }
-.swatch input:checked + .swatchSample { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); } .swatch input:focus-visible + .swatchSample { outline: 2px solid var(--accent); outline-offset: 5px; }
-.custom-swatch { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.swatch input[type=radio]:checked + :is(.swatchSample, input[type=color]) { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); } .swatch input[type=radio]:focus-visible + :is(.swatchSample, input[type=color]) { outline: 2px solid var(--accent); outline-offset: 5px; }
+.custom-swatch { flex: none; cursor: default; } .custom-swatch input[type=radio] { width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.custom-label { display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; }
 .swatches input[type=color] { width: 44px; height: 44px; padding: 2px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); cursor: pointer; }
 .btn.reset { justify-self: start; }
 /* a row is as high as its name, one line or two, and the line of the time below it; the places for what state it is in are at the right of those lines */

@@ -520,10 +520,9 @@ class Settings(unittest.TestCase):
                             split: getComputedStyle(defSw.querySelector(".swatchSample")).backgroundImage.includes("linear-gradient"),
                             stemPreview: getComputedStyle(document.querySelector(".look-stem")).backgroundColor,
                             stemHeight: document.querySelector(".look-stem").getBoundingClientRect().height,
-                            adjacent: ownSw.parentElement.contains(picker),
+                            adjacent: ownSw.contains(picker) && !ownSw.querySelector(".swatchSample") && ownSw.querySelector("label")?.htmlFor === picker.id,
                             borderWidth: parseFloat(getComputedStyle(cv).borderTopWidth),
-                            ownChecked: ownSw.querySelector("input").checked,
-                            ownSample: getComputedStyle(ownSw.querySelector(".swatchSample")).backgroundColor,
+                            ownChecked: ownSw.querySelector("input[type=radio]").checked,
                             picker: picker.value,
                             border: getComputedStyle(cv).borderTopColor,
                             corner: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
@@ -591,8 +590,8 @@ class Settings(unittest.TestCase):
                         self.assertEqual(side["stem"], "rgb(28, 27, 24)")
                     self.settings(page, width, "beta")
                     ed = read_editor()
-                    self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["ownSample"], ed["picker"], ed["border"], ed["corner"]),
-                                     (True, "rgb(28, 27, 24)", "rgb(28, 27, 24)", "#1c1b18", "rgb(28, 27, 24)", [255, 255, 255]))
+                    self.assertEqual((ed["defaultChecked"], ed["defaultSample"], ed["picker"], ed["border"], ed["corner"]),
+                                     (True, "rgb(28, 27, 24)", "#1c1b18", "rgb(28, 27, 24)", [255, 255, 255]))
                     self.assertIn("화면 테마", ed["note"])
                     self.assertTrue(ed["split"] and ed["adjacent"])
                     self.assertEqual(ed["stemPreview"], ed["border"])
@@ -601,10 +600,10 @@ class Settings(unittest.TestCase):
                     self.fits(page)
                     self.shot(page, f"{width}-{scheme}-default-turn")
 
-                    # Custom color picker updates the "직접" swatch sample and preview; switching back to "기본" restores default preview
+                    # Custom color picker selects custom and updates preview; switching back to "기본" restores default preview
                     page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
                     picked = read_editor()
-                    self.assertEqual((picked["ownChecked"], picked["ownSample"], picked["corner"]), (True, "rgb(34, 136, 68)", [34, 136, 68]))
+                    self.assertEqual((picked["ownChecked"], picked["picker"], picked["corner"]), (True, "#228844", [34, 136, 68]))
                     press(page.locator("dialog .swatch", has_text="기본"))
                     back = read_editor()
                     self.assertEqual((back["defaultChecked"], back["border"], back["corner"]), (True, "rgb(28, 27, 24)", [255, 255, 255]))
@@ -668,15 +667,22 @@ class Settings(unittest.TestCase):
         page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#e8960b'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
         preview = page.evaluate("""() => {
           const ownSw = [...document.querySelectorAll("dialog .swatch")].at(-1);
+          const picker = ownSw.querySelector("input[type=color]");
           const cv = document.querySelector("dialog canvas.look-preview");
           return {
-            ownSample: getComputedStyle(ownSw.querySelector(".swatchSample")).backgroundColor,
+            duplicateSample: Boolean(ownSw.querySelector(".swatchSample")),
+            ownChecked: ownSw.querySelector("input[type=radio]").checked,
+            pickerValue: picker.value,
+            pickerShadow: getComputedStyle(picker).boxShadow,
             previewFill: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
             previewRing: getComputedStyle(cv).borderTopColor,
             note: document.querySelector("dialog fieldset .dim")?.textContent || "",
           };
         }""")
-        self.assertEqual(preview["ownSample"], "rgb(232, 150, 11)")
+        self.assertFalse(preview["duplicateSample"])
+        self.assertTrue(preview["ownChecked"])
+        self.assertEqual(preview["pickerValue"], "#e8960b")
+        self.assertNotEqual(preview["pickerShadow"], "none")
         self.assertEqual(preview["previewFill"], [232, 150, 11])
         self.assertEqual(preview["previewRing"], want_rgb)
         self.assertIn("대비", preview["note"])
@@ -698,6 +704,134 @@ class Settings(unittest.TestCase):
         self.assertEqual(saved, {"hue": want_line, "stem": want_rgb, "ring": want_rgb, "bg": "rgb(232, 150, 11)"})
         self.assertEqual(self.broken, [])
         context.close()
+
+    def test_custom_color_swatch_opens_picker_and_keeps_keyboard_touch_and_cancel(self):
+        want_line = looks.shades("#228844")[1]
+        want_rgb = "rgb(%d, %d, %d)" % tuple(bytes.fromhex(want_line[1:]))
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                context, page = self.open(width)
+                press = (lambda it: it.tap()) if width == "narrow" else (lambda it: it.click())
+                self.assertEqual(context.request.post(self.url + "/api/looks", headers={"Origin": self.url}, data={"who": "beta", "reset": True}).status, 200)
+                self.settings(page, width, "beta")
+
+                # Single square native color input in the swatches list (no circular duplicate sample), 44px touch targets.
+                layout = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const radio = custom.querySelector("input[type=radio]");
+                  const picker = custom.querySelector("input[type=color]");
+                  const label = custom.querySelector("label.custom-label");
+                  const pBox = picker.getBoundingClientRect(), lBox = label.getBoundingClientRect();
+                  return {
+                    inSwatches: custom.parentElement.classList.contains("swatches"),
+                    duplicateSamples: custom.querySelectorAll(".swatchSample").length,
+                    labelFor: label.htmlFor,
+                    pickerId: picker.id,
+                    labelText: label.textContent,
+                    radioLabel: radio.getAttribute("aria-label"),
+                    pickerLabel: picker.getAttribute("aria-label"),
+                    pickerSize: [pBox.width, pBox.height],
+                    labelHeight: lBox.height,
+                  };
+                }""")
+                self.assertTrue(layout["inSwatches"])
+                self.assertEqual((layout["duplicateSamples"], layout["labelFor"], layout["labelText"], layout["radioLabel"], layout["pickerLabel"]),
+                                 (0, layout["pickerId"], "직접", "직접", "직접 고른 색"))
+                self.assertTrue(layout["pickerSize"][0] >= 43.5 and layout["pickerSize"][1] >= 43.5, layout["pickerSize"])
+                self.assertGreaterEqual(layout["labelHeight"], 43.5)
+                self.fits(page)
+
+                # Clicking/tapping the "직접" text label selects custom and natively activates the color input (which opens the picker).
+                page.evaluate("""() => {
+                  window.__pickerClicks = 0;
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.addEventListener("click", (e) => { window.__pickerClicks += 1; e.preventDefault(); });
+                }""")
+                press(page.locator("dialog label.custom-label"))
+                after_label = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const picker = custom.querySelector("input[type=color]");
+                  return {
+                    clicks: window.__pickerClicks,
+                    checked: custom.querySelector("input[type=radio]").checked,
+                    shadow: getComputedStyle(picker).boxShadow,
+                    previewText: document.querySelector("dialog .look-color-value").textContent,
+                  };
+                }""")
+                self.assertEqual((after_label["clicks"], after_label["checked"]), (1, True))
+                self.assertNotEqual(after_label["shadow"], "none")
+                self.assertFalse(after_label["previewText"].startswith("기본"))
+                self.shot(page, f"{width}-custom-selected")
+
+                # Changing colour updates preview immediately; switching back to 기본 restores default; 취소 discards.
+                page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                updated = page.evaluate("""() => {
+                  const cv = document.querySelector("dialog canvas.look-preview");
+                  return {
+                    fill: [...cv.getContext("2d").getImageData(4, 4, 1, 1).data].slice(0, 3),
+                    ring: getComputedStyle(cv).borderTopColor,
+                    stem: getComputedStyle(document.querySelector("dialog .look-stem")).backgroundColor,
+                    text: document.querySelector("dialog .look-color-value").textContent,
+                  };
+                }""")
+                self.assertEqual(updated, {"fill": [34, 136, 68], "ring": want_rgb, "stem": want_rgb, "text": f"줄기 색 {want_line.upper()}"})
+                self.shot(page, f"{width}-custom-picked")
+
+                press(page.locator("dialog .swatch", has_text="기본"))
+                self.assertTrue(page.locator("dialog .look-color-value").inner_text().startswith("기본"))
+                press(page.locator("dialog label.custom-label"))
+                page.locator("dialog input[type=color]").evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                press(page.locator("dialog button", has_text="취소"))
+                page.wait_for_selector("dialog", state="hidden")
+                self.assertEqual(context.request.get(self.url + "/api/state").json()["looks"], {})
+
+                # Keyboard navigation + showPicker/click fallback + Enter on color input (does not submit form).
+                self.settings(page, width, "beta")
+                page.evaluate("""() => {
+                  window.__shown = 0; window.__clicks = 0;
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.addEventListener("click", (e) => { window.__clicks += 1; e.preventDefault(); });
+                  picker.showPicker = () => { window.__shown += 1; };
+                }""")
+                grey_radio = page.locator("dialog .swatch", has_text="회색").locator("input[type=radio]")
+                grey_radio.focus()
+                page.keyboard.press("ArrowRight")
+                nav = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  const radio = custom.querySelector("input[type=radio]");
+                  return { focused: document.activeElement === radio, checked: radio.checked, shown: window.__shown, clicks: window.__clicks };
+                }""")
+                self.assertEqual(nav, {"focused": True, "checked": True, "shown": 0, "clicks": 0})
+                page.keyboard.press(" ")
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 0])
+
+                # When showPicker is unsupported or blocked by a gesture restriction, fall back cleanly to picker.click().
+                page.evaluate("""() => {
+                  const picker = document.querySelector("dialog input[type=color]");
+                  picker.showPicker = () => { throw new DOMException("blocked", "NotAllowedError"); };
+                }""")
+                page.keyboard.press(" ")
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 1])
+
+                picker_el = page.locator("dialog input[type=color]")
+                picker_el.focus()
+                page.keyboard.press("Enter")
+                self.assertTrue(page.locator("dialog").is_visible())  # Enter opens picker instead of submitting the form
+                self.assertEqual(page.evaluate("[window.__shown, window.__clicks]"), [1, 2])
+
+                # Save persists custom colour and re-opening keeps custom checked with the saved colour.
+                picker_el.evaluate("(e) => { e.value = '#228844'; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+                self.save(page)
+                self.assertEqual(context.request.get(self.url + "/api/state").json()["looks"]["beta"]["color"], "#228844")
+                self.settings(page, width, "beta")
+                reopened = page.evaluate("""() => {
+                  const custom = document.querySelector("dialog .custom-swatch");
+                  return [custom.querySelector("input[type=radio]").checked, custom.querySelector("input[type=color]").value];
+                }""")
+                self.assertEqual(reopened, [True, "#228844"])
+                press(page.locator("dialog button", has_text="취소"))
+                self.assertEqual(self.broken, [])
+                context.close()
 
 
 class _nothing:
