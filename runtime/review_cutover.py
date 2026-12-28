@@ -160,6 +160,9 @@ def _restorable(path, backup):
 def form_apply(path, args):
     _apart(path, args.backup)
     rows = _read(args.manifest)
+    if migration.has_non_message(rows) and not getattr(args, "readers_upgraded", False):
+        raise Refused("비원문(작업 칸·결정·사건) 이관은 이전 서버(8c67a236)가 순서 위치를 (0,0,0)으로 다르게 읽습니다. "
+                      "모든 서버를 새 버전으로 교체하고 쓰기를 멈춘 뒤 --readers-upgraded와 함께 실행하세요.")
     with _look(path) as db:
         migration.cut_over(db)
         done = (db.execute("SELECT 1 FROM sqlite_master WHERE name='review_batches'").fetchone()
@@ -225,6 +228,7 @@ def main(argv=None):
     one.add_argument("--decision", required=True, help="D-number of the card the user answered")
     one.add_argument("--backup", type=Path, required=True, help="new file for the database as it is before")
     one.add_argument("--writes-stopped", action="store_true", required=True)
+    one.add_argument("--readers-upgraded", action="store_true", help="confirm no pre-upgrade server (e.g. 8c67a236) will open this file after non-message migration")
     one.set_defaults(run=form_apply)
     one = sub.add_parser("form-restore", help="put that file back, if nothing was written since")
     one.add_argument("--backup", type=Path, required=True)

@@ -211,6 +211,13 @@ class Contracts:
                 return None
             if term["v"] == 1 and actor == USER and term.get("origin") == "user_button" and term.get("term") in ("hold", "release"):
                 continue
+            if (term["v"] == 2 and actor == "system" and term.get("origin") == "legacy_snapshot"
+                    and term.get("term") == "hold" and term.get("scope") == "task"
+                    and type(term.get("alarm")) is str and term["alarm"]
+                    and type(term.get("boundary_message")) is int and term["boundary_message"] >= 0
+                    and db.execute("SELECT 1 FROM review_retired WHERE basis=?", (term["alarm"],)).fetchone()
+                    and db.execute("SELECT 1 FROM review_snapshot WHERE task=? AND basis=?", (t["id"], term["alarm"])).fetchone()):
+                continue
             if not (actor == t["worker"] and term.get("origin") == "assistant_interpreted"
                     and (term.get("term") in ("hold", "release", "aside") or term["v"] == 2 and term.get("term") == "no_effect")
                     and (term.get("source_message") or term["v"] == 2 and term.get("source_event"))):

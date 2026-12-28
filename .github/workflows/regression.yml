@@ -45,7 +45,32 @@ jobs:
       - name: Checkout tested revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Prepare verified legacy 8c67a236 runtime fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          LEGACY_COMMIT=8c67a23626f6ea1903e7b84f66771cc08b232fb2
+          LEGACY_COMMIT_TREE=a8d5db2b72fdf95c3bdfc6be6ee3951972657909
+          LEGACY_RUNTIME_TREE=8ad349c57bdde4b293c8427507f5005463db9636
+          LEGACY_RUNTIME_FILES=117
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --verify "${LEGACY_COMMIT}^{commit}")" = "$LEGACY_COMMIT"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --verify "${LEGACY_COMMIT}^{tree}")" = "$LEGACY_COMMIT_TREE"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --verify "${LEGACY_COMMIT}:runtime")" = "$LEGACY_RUNTIME_TREE"
+          COUNT=0
+          while IFS= read -r -d '' entry; do
+            case "$entry" in
+              "100644 blob "*) COUNT=$((COUNT + 1)) ;;
+              *) echo "unexpected git tree entry: $entry" >&2; exit 1 ;;
+            esac
+          done < <(git -C "$GITHUB_WORKSPACE" ls-tree -r -z "$LEGACY_RUNTIME_TREE")
+          test "$COUNT" -eq "$LEGACY_RUNTIME_FILES"
+          FIXTURE_DIR="$(mktemp -d "$RUNNER_TEMP/legacy-8c67a236.XXXXXX")"
+          git -C "$GITHUB_WORKSPACE" archive --format=tar "$LEGACY_RUNTIME_TREE" | tar -xf - -C "$FIXTURE_DIR"
+          chmod 0755 "$FIXTURE_DIR"
+          chmod -R a+rX "$FIXTURE_DIR"
+          printf 'LEGACY_8C67A236_RUNTIME=%s\n' "$FIXTURE_DIR" >> "$GITHUB_ENV"
       - name: Build pinned test image
         run: docker build --tag galpi-ci --file .github/ci/Dockerfile runtime
       - name: Run synthetic runtime shard without a network
@@ -54,7 +79,10 @@ jobs:
         run: >-
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
           --tmpfs /tmp:rw,exec,size=2g --shm-size 1g
-          --volume "$GITHUB_WORKSPACE:/source:ro" --workdir /source --env CI=true
+          --volume "$GITHUB_WORKSPACE:/source:ro"
+          --volume "$LEGACY_8C67A236_RUNTIME:/legacy-8c67a236-runtime:ro"
+          --workdir /source --env CI=true --env GITHUB_ACTIONS=true
+          --env GALPI_LEGACY_8C67A236_RUNTIME=/legacy-8c67a236-runtime
           galpi-ci sh -c 'python scripts/check.py plan && python scripts/check.py "$1"' shard "$SHARD"
 
   # The required status check. It runs even when a job above fails or is cancelled, so it cannot pass by being skipped.

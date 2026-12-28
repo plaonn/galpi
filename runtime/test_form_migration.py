@@ -1,8 +1,10 @@
 """The one-time change of form of old review records, on synthetic records only."""
 from contextlib import closing
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +22,28 @@ from store import Refused, USER
 from test_cards import CardCase
 
 TOOL = Path(migration.__file__).with_name("review_cutover.py")
+
+
+def _legacy_fixture_module():
+    path = Path(__file__).resolve().parents[1] / "scripts" / "prepare_legacy_fixture.py"
+    spec = importlib.util.spec_from_file_location("prepare_legacy_fixture", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _isolated_python_env(exclude_dir: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if "PYTHONPATH" in env:
+        excluded = exclude_dir.resolve()
+        kept = [p for p in env["PYTHONPATH"].split(os.pathsep) if p and Path(p).resolve() != excluded]
+        if kept:
+            env["PYTHONPATH"] = os.pathsep.join(kept)
+        else:
+            env.pop("PYTHONPATH", None)
+    return env
 
 
 class Forms(CardCase):
@@ -69,7 +93,7 @@ class Forms(CardCase):
         self.assertEqual(before, self.rows())
 
     def mixed(self):
-        """Held by words, held by a field of the work (nothing to quote), released before the cutover, ended, and new work."""
+        """Held by words, held by a field of the work, released before the cutover, ended, consented (stays), and new work."""
         held = self.spoken("표")
         field = self.work("검수 필요", ask="색 정리")
         m, _ = self.words("이것도 검수 필요", task=held)  # two holds on one piece of work
@@ -80,18 +104,20 @@ class Forms(CardCase):
         ended = self.spoken("보고서")
         self.c.done("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
         self.c.act(ended, 2, "accept")
+        consented = self.spoken("동의")
         self.cut()
+        self.s._run(lambda db, now: self.s._log(db, now, USER, consented, "보고 동의 취소", 1, basis="x"))
         new = self.work("새 요청", hold=False)
         self.classify(new, "hold")
-        return held, field, released, ended, new
+        return held, field, released, ended, consented, new
 
     def test_the_list_reads_only_and_says_what_stays_and_why(self):
-        held, field, released, ended, new = self.mixed()
+        held, field, released, ended, consented, new = self.mixed()
         before = self.rows()
         listed = self.listed()
         self.assertEqual(before, self.rows())
-        self.assertEqual({x["task"] for x in listed if x["kind"] != "stays"}, {held, released, ended})
-        self.assertEqual({x["task"]: x["why"] for x in listed if x["kind"] == "stays"}, {field: migration.NO_WORDS})
+        self.assertEqual({x["task"] for x in listed if x["kind"] != "stays"}, {held, field, released, ended})
+        self.assertEqual({x["task"]: x["why"] for x in listed if x["kind"] == "stays"}, {consented: migration.CONSENT})
         self.assertNotIn(new, {x["task"] for x in listed})
         self.assertEqual(len(self.movable(held)), 2)
         one = self.movable(held)[0]
@@ -100,19 +126,19 @@ class Forms(CardCase):
         self.assertIsNotNone(self.movable(ended)[0]["result"])
 
     def test_moved_records_stand_as_before_without_the_old_reader(self):
-        held, field, released, ended, new = self.mixed()
-        every = (held, field, released, ended, new)
+        held, field, released, ended, consented, new = self.mixed()
+        every = (held, field, released, ended, consented, new)
         frozen = self.rows_for("review_snapshot")
         manifest = self.movable()
         approval = self.card(manifest)  # asking for it is new talk, so the states are compared from here
         before = {t: self.state(t) for t in every}
-        self.assertEqual([before[t][0] for t in every], ["held", "held", "released", "held", "held"])
+        self.assertEqual([before[t][0] for t in every], ["held", "held", "released", "held", "held", "held"])
         receipt = migration.apply_forms(self.s, manifest, approval)
         self.assertEqual({t: self.state(t) for t in every}, before)
         self.assertEqual(frozen, self.rows_for("review_snapshot"))  # the frozen words are kept as they were
         with patch.object(review, "snapshots", lambda db, task: []):
-            self.assertEqual({t: self.state(t) for t in (held, released, ended, new)}, {t: before[t] for t in (held, released, ended, new)})
-            self.assertEqual(self.state(field)[0], "default_report")  # why the reader cannot go while that one is there
+            self.assertEqual({t: self.state(t) for t in (held, field, released, ended, new)}, {t: before[t] for t in (held, field, released, ended, new)})
+            self.assertEqual(self.state(consented)[0], "held")  # consented still holds via 보고 동의 취소, but its frozen row remains
         self.assertEqual(self.look(migration.remaining), {"frozen_holds": 1, "tasks": 1, "first_form_receipts": 0})
         written = [json.loads(e["data"]) | {"actor": e["actor"]} for e in self.rows_for("events") if e["id"] in receipt["written"].values()]
         self.assertEqual({(d["actor"], d["origin"], d["term"], d["scope"]) for d in written}, {("system", "legacy_snapshot", "hold", "task")})
@@ -242,16 +268,13 @@ class Forms(CardCase):
 
     def test_records_that_cannot_be_written_exactly_stay(self):
         consented = self.spoken("표")
-        long = self.spoken("목록", "검수 필요 " + "가" * migration.QUOTE)
-        changed, indirect = self.spoken("색인"), self.spoken("달력")
+        changed = self.spoken("색인")
         self.cut()
         with closing(self.s._connect()) as db:  # records that no longer agree with what was frozen
             db.execute("UPDATE messages SET text='다른 글' WHERE text='검수 필요 색인'")
-            db.execute("UPDATE messages SET about='D-1' WHERE text='검수 필요 달력'")
             db.commit()
         self.s._run(lambda db, now: self.s._log(db, now, USER, consented, "보고 동의 취소", 1, basis="x"))
-        self.assertEqual({x["task"]: x["why"] for x in self.listed()}, {consented: migration.CONSENT, long: migration.UNQUOTABLE,
-                                                                      changed: migration.CHANGED, indirect: migration.INDIRECT})
+        self.assertEqual({x["task"]: x["why"] for x in self.listed()}, {consented: migration.CONSENT, changed: migration.CHANGED})
         self.assertFalse(self.movable())
 
     def test_a_move_that_would_change_what_is_held_writes_nothing(self):
@@ -369,48 +392,54 @@ class Forms(CardCase):
         self.assertEqual(changed, dump())
 
     def test_the_card_says_which_records_from_where_and_whether_each_holds(self):
-        held, released, ended = self.spoken("표"), self.spoken("목록"), self.spoken("보고서")
+        held, released, ended, consented = self.spoken("표"), self.spoken("목록"), self.spoken("보고서"), self.spoken("동의")
         field = self.work("검수 필요", ask="색 정리")
         self.c.act(released, 1, "review_term", term="release", **{
             k: v for k, v in self.c.about(released)["review_terms"].items() if k in ("basis", "seen")})
         self.c.done("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
         self.c.act(ended, 2, "accept")
         self.cut()
+        self.s._run(lambda db, now: self.s._log(db, now, USER, consented, "보고 동의 취소", 1, basis="x"))
         listed = self.listed()
         source = {x["task"]: x["source"] for x in listed}
         self.assertEqual({x["task"]: x.get("effect") for x in listed},
-                         {held: "검수 유지 중", released: "해제되어 지금은 막지 않음", ended: "끝난 작업(다시 열면 검수 유지)", field: None})
+                         {held: "검수 유지 중", field: "검수 유지 중", released: "해제되어 지금은 막지 않음",
+                          ended: "끝난 작업(다시 열면 검수 유지)", consented: None})
         reason = migration.form_card(listed)["reason"]
-        for effect, task in (("검수 유지 중", held), ("해제되어 지금은 막지 않음", released), ("끝난 작업(다시 열면 검수 유지)", ended), ("남김", field)):
+        self.assertIn(f"- 검수 유지 중 2건: {held}({source[held]}), {field}({source[field]})", reason)
+        for effect, task in (("해제되어 지금은 막지 않음", released), ("끝난 작업(다시 열면 검수 유지)", ended), ("남김", consented)):
             self.assertIn(f"- {effect} 1건: {task}({source[task]})", reason)
-        self.assertIn("옮길 기록 3건", reason)
+        self.assertIn("옮길 기록 4건", reason)
         self.assertIn("남기는 기록 1건", reason)
         self.assertTrue(source[held].startswith("메시지 ") and source[field].startswith("작업 칸 "))
         self.assertNotIn("검수 필요", reason)  # numbers only, none of the words
         # The whole list, what stays in it too, is approved and only the rest is written.
         receipt = migration.apply_forms(self.s, listed, self.card(listed))
-        self.assertEqual(len(receipt["written"]), 3)
+        self.assertEqual(len(receipt["written"]), 4)
         self.assertEqual(self.look(migration.remaining)["frozen_holds"], 1)
         self.refused("옮길 수 있는 기록이 없", migration.form_card, self.listed())
 
     def test_the_holds_of_one_piece_of_work_move_together_or_not_at_all(self):
         t = self.spoken("표")
-        m, _ = self.words("검수 필요 " + "가" * migration.QUOTE, task=t)
+        m, _ = self.words("검수 필요 둘째", task=t)
         self.answer(m)
         other = self.spoken("목록")
-        self.words("검수 필요 둘째", task=other)
+        self.words("검수 필요 셋째", task=other)
         self.cut()
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET text='바뀐 원문' WHERE id=?", (m,))
+            db.commit()
 
         def cleanable():
             return sum(x["task"] == t for x in self.look(lambda db: list(migration.eligible(db))))
 
         listed = self.listed()
         self.assertEqual(sorted((x["kind"], x.get("why")) for x in listed if x["task"] == t),
-                         sorted([("stays", migration.TOGETHER), ("stays", migration.UNQUOTABLE)]))
-        self.assertEqual(cleanable(), 2)
+                         sorted([("stays", migration.TOGETHER), ("stays", migration.CHANGED)]))
+        self.assertEqual(cleanable(), 1)
         manifest = self.movable()
         migration.apply_forms(self.s, manifest, self.card(manifest))
-        self.assertEqual(cleanable(), 2)  # the ordinary cleanup of both is still open
+        self.assertEqual(cleanable(), 1)  # the ordinary cleanup of the remaining valid hold is still open
         self.assertEqual({x["task"] for x in self.listed()}, {t})
 
     def test_half_of_a_piece_of_work_cannot_be_listed(self):
@@ -604,3 +633,333 @@ class Forms(CardCase):
         later = dump()
         self.assertIn("바뀐 기록", run("form-restore", "--backup", backup, "--writes-stopped", ok=False))
         self.assertEqual(later, dump())
+
+    def test_long_and_secret_shaped_originals_move_without_copying_words_and_keep_redaction(self):
+        secret_token = "Bearer " + "A" * 28
+        sk_token = "sk-" + "B" * 24
+        long_t = self.spoken("긴원문", "CANARY_LONG 검수 필요 " + "가" * (migration.QUOTE + 50))
+        sec_t = self.spoken("시크릿", "임시 검수 필요")
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET text=? WHERE text='임시 검수 필요'",
+                       (f"CANARY_SECRET 검수 필요 {secret_token} {sk_token}",))
+            db.commit()
+        self.cut()
+        manifest = self.movable()
+        self.assertEqual({x["task"] for x in manifest}, {long_t, sec_t})
+        approval = self.card(manifest)
+        before = {t: self.state(t) for t in (long_t, sec_t)}
+        receipt = migration.apply_forms(self.s, manifest, approval)
+        self.assertEqual(self.look(migration.remaining)["frozen_holds"], 0)
+        self.assertEqual({t: self.state(t) for t in (long_t, sec_t)}, before)
+        # No original words or secret-shaped tokens were copied into events.data; SECRET guard in clean() is untouched.
+        written = [e["data"] for e in self.rows_for("events") if e["id"] in receipt["written"].values()]
+        for raw in written:
+            parsed = json.loads(raw)
+            self.assertNotIn("source_text", parsed)
+            self.assertEqual(parsed["quote"], "")
+            self.assertIsNone(parsed["quote_start"])
+            self.assertIsNone(parsed["quote_end"])
+            for leak in ("CANARY_LONG", "CANARY_SECRET", secret_token, sk_token):
+                self.assertNotIn(leak, raw)
+        self.refused("비밀번호나 토큰", migration.clean, "인용 원문", secret_token, limit=migration.QUOTE)
+        # User and owner resolve full text through existing authorized boundaries; successor sees zero words.
+        with patch.object(review, "snapshots", lambda db, task: []):
+            user_long = self.c.about(long_t)["review_terms"]
+            self.assertGreater(len(user_long["source"]["full_text"]), migration.QUOTE)
+            user_sec = self.c.about(sec_t)["review_terms"]
+            self.assertIn("CANARY_SECRET", user_sec["source"]["full_text"])
+            for t, leak in ((long_t, "CANARY_LONG"), (sec_t, "CANARY_SECRET")):
+                self.c.act(t, 1, "move", to="lark")
+                seen = self.c.about(t, "lark")["review_terms"]
+                self.assertEqual((seen["state"], seen["origin"]), ("held", "legacy_snapshot"))
+                self.assertEqual(sorted(seen["source"].keys()), ["chat", "message", "source_hash"])
+                history = self.c.sealed_history(t, "lark", self.s.get(t)["history"])
+                dumped = json.dumps([seen, history], ensure_ascii=False)
+                self.assertNotIn(leak, dumped)
+                self.assertNotIn(secret_token, dumped)
+                self.assertNotIn(sk_token, dumped)
+
+    def test_indirect_and_non_message_holds_move_with_typed_provenance_and_exact_release_order(self):
+        # Indirect message (question answer) + non-message (task field + decision choice + event return)
+        ind_t = self.work("질문답", ask="일반 요청")
+        qref = self.c.contact("elm", "question", "확인", "어떻게 할까요?", ref=ind_t, chat=self.home["elm"], asks="answer")["contact"]
+        self.c.answer(qref, "CANARY_INDIRECT 내가 직접 검수할게")
+        self.answer(self.c.read(self.home["elm"])["waiting"][-1]["id"])
+        field_t = self.work("CANARY_FIELD 검수 필요", ask="색 정리")
+        dec_t = self.work("결정작업", ask="색 고르기")
+        dref = self.c.propose("elm", dec_t, "방식", ["CANARY_DEC 검수 필요", "보류"], "보류", "골라 주세요.", "choice")["decision"]["id"]
+        self.press(dref, "CANARY_DEC 검수 필요")
+        # Task with an earlier user_button release BEFORE a later non-message hold (must stay held after move!)
+        order_t = self.work("순서확인", ask="기본 요청")
+        self.c.act(order_t, 1, "review_term", term="release", **{
+            k: v for k, v in self.c.about(order_t)["review_terms"].items() if k in ("basis", "seen")})
+        dref2 = self.c.propose("elm", order_t, "후속", ["검수 필요", "생략"], "생략", "골라 주세요.", "choice")["decision"]["id"]
+        self.press(dref2, "검수 필요")
+        self.cut()
+
+        manifest = self.movable()
+        self.assertEqual({x["task"] for x in manifest}, {ind_t, field_t, dec_t, order_t})
+        approval = self.card(manifest)
+        before = {t: self.state(t) for t in (ind_t, field_t, dec_t, order_t)}
+        self.assertEqual([before[t][0] for t in (ind_t, field_t, dec_t, order_t)], ["held", "held", "held", "held"])
+        receipt = migration.apply_forms(self.s, manifest, approval)
+        self.assertEqual(self.look(migration.remaining)["frozen_holds"], 0)
+
+        with patch.object(review, "snapshots", lambda db, task: []):
+            self.assertEqual({t: self.state(t) for t in (ind_t, field_t, dec_t, order_t)}, before)
+            # Verify typed legacy_source provenance and zero copied words in events.data
+            written = [json.loads(e["data"]) for e in self.rows_for("events") if e["id"] in receipt["written"].values()]
+            kinds = {d["legacy_source"]["kind"] for d in written}
+            self.assertTrue({"message", "task", "decision", "event"} <= kinds)
+            self.assertTrue(any(d["legacy_source"].get("indirect") for d in written if d["legacy_source"]["kind"] == "message"))
+            for d in written:
+                self.assertNotIn("source_text", d)
+                if d["legacy_source"]["kind"] != "message":
+                    self.assertNotIn("source_message", d)
+                    self.assertNotIn("source_event", d)
+                for leak in ("CANARY_INDIRECT", "CANARY_FIELD", "CANARY_DEC"):
+                    self.assertNotIn(leak, json.dumps(d, ensure_ascii=False))
+            # Same-position / later user_button release beats the migrated (position, 0, 0) hold
+            for t in (ind_t, field_t, dec_t, order_t):
+                rt = self.c.about(t)["review_terms"]
+                self.c.act(t, 1, "review_term", term="release", basis=rt["basis"], seen=rt["seen"])
+                self.assertEqual(self.state(t)[0], "released")
+
+    def test_observation_preserved_across_form_only_migration_without_weakening_real_protections(self):
+        t, ok_t, unret_t = self.spoken("외부조회"), self.spoken("외부성공"), self.spoken("미이관")
+        self.cut()
+        self.cards_on = self.work("이관 승인 받기")
+        self.s.note("elm", t, "외부 상태 조회", evidence=["합성 근거 1"], summary="외부 정상")
+        self.s.note("elm", ok_t, "외부 상태 조회", evidence=["합성 근거 A"], summary="외부 성공 정상")
+        self.s.note("elm", unret_t, "외부 상태 조회", evidence=["합성 근거 B"], summary="미이관 정상")
+        ev_before = self.c.about(t)["late_evidence_event"]
+        ev_ok = self.c.about(ok_t)["late_evidence_event"]
+        manifest = self.movable(t, ok_t)
+        migration.apply_forms(self.s, manifest, self.card(manifest))
+        # Form-only migration must NOT invalidate the existing observation
+        self.assertEqual(self.c.about(t)["late_evidence_event"], ev_before)
+        self.assertEqual(self.c.about(ok_t)["late_evidence_event"], ev_ok)
+        # An unretired real snapshot basis (in review_snapshot, NOT in review_retired) MUST invalidate _observation
+        unret_basis = self.look(lambda db: db.execute("SELECT basis FROM review_snapshot WHERE task=?", (int(unret_t[2:]),)).fetchone()[0])
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,'system',?,'검수 조건',1,?)",
+                       (unret_t, json.dumps(dict(v=2, term="hold", scope="task", origin="legacy_snapshot", source_actor=USER,
+                                                 boundary_message=0, alarm=unret_basis))))
+            db.commit()
+        self.assertNotIn("late_evidence_event", self.c.about(unret_t))
+        # Still refuses external report while held (and refuses implementation even after release)
+        report = lambda task, summary, ev, obj, eid: self.c.done(
+            "elm", task, 1, "completed", summary, ev, report_only=True,
+            contract=self.late(task) | {"scope": "external", "attestation": {"objective": obj, "evidence_event": eid}})
+        self.untouched("허용", report, t, "외부 정상", ["합성 근거 1"], "verification", ev_before)
+        rt = self.c.about(t)["review_terms"]
+        self.c.act(t, 1, "review_term", term="release", basis=rt["basis"], seen=rt["seen"])
+        self.untouched("research", report, t, "외부 정상", ["합성 근거 1"], "implementation", ev_before)
+        # After release, valid verification succeeds using the pre-migration observation without re-running add_note
+        rt_ok = self.c.about(ok_t)["review_terms"]
+        self.c.act(ok_t, 1, "review_term", term="release", basis=rt_ok["basis"], seen=rt_ok["seen"])
+        self.assertEqual(report(ok_t, "외부 성공 정상", ["합성 근거 A"], "verification", ev_ok)["task"]["result"], "completed")
+        # Unbacked / forged system legacy_snapshot event MUST invalidate _observation
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,'system',?,'검수 조건',1,?)",
+                       (t, json.dumps(dict(v=2, term="hold", scope="task", origin="legacy_snapshot", source_actor=USER,
+                                           boundary_message=0, alarm="forged_basis"))))
+            db.commit()
+        self.assertNotIn("late_evidence_event", self.c.about(t))
+        # Fresh note + real later user message still invalidates it
+        self.s.note("elm", t, "재조회", evidence=["합성 근거 2"], summary="외부 정상")
+        ev2 = self.c.about(t)["late_evidence_event"]
+        m_later, _ = self.words("추가 확인해 줘", task=t)
+        self.answer(m_later)
+        self.untouched("사용자가 한 말", report, t, "외부 정상", ["합성 근거 2"], "verification", ev2)
+
+    def test_user_or_assistant_injected_legacy_snapshot_origin_is_strictly_refused(self):
+        t = self.work("주입차단", hold=False)
+        self.classify(t)
+        self.s.note("elm", t, "조회", evidence=["근거"], summary="정상")
+        self.assertIn("late_evidence_event", self.c.about(t))
+        # Inject non-system rows AND unbacked system rows claiming origin="legacy_snapshot"
+        with closing(self.s._connect()) as db:
+            for actor, term in ((USER, "hold"), ("elm", "hold"), ("elm", "release"), ("system", "release"), ("system", "hold")):
+                db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,?,?,?,1,?)",
+                           (actor, t, chat.REVIEW_TERM, json.dumps(dict(v=2, term=term, scope="task", origin="legacy_snapshot",
+                                                                        source_actor=USER, boundary_message=999, alarm="fake"))))
+            db.commit()
+        # None of those injected rows may hold, release, or skip _observation
+        self.assertEqual(self.state(t)[0], "default_report")
+        self.assertNotIn("late_evidence_event", self.c.about(t))
+        # A pre-existing non-system forged legacy_snapshot row on a held task MUST block form migration (CHANGED)
+        held = self.spoken("위조보류")
+        self.cut()
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO events(at,actor,ref,action,turn,data) VALUES(9999,'elm',?,?,1,?)",
+                       (held, chat.REVIEW_TERM, json.dumps(dict(v=2, term="hold", scope="task", origin="legacy_snapshot",
+                                                                source_actor=USER, boundary_message=999, alarm="forged"))))
+            db.commit()
+        self.assertEqual({x["task"]: x.get("why") for x in self.listed() if x["task"] == held}, {held: migration.CHANGED})
+        self.assertFalse(self.movable(held))
+
+    def test_real_8c67a236_reader_compatibility_and_non_message_divergence_fence(self):
+        # Prove actual 8c67a236 _review_terms_eval in an isolated subprocess against a migrated DB:
+        # 1) No-copy message holds (long, secret-shaped, indirect) match 8c67a236 identically.
+        # 2) Non-message holds with an earlier user_button release (0 < M < P) diverge on 8c67a236
+        #    (pos collapses to 0 and flips held->released), proving the --readers-upgraded fence is mandatory.
+        # In official hermetic CI (no git binary, --network none), a provenance- and SHA-256-verified
+        # read-only fixture is mounted via GALPI_LEGACY_8C67A236_RUNTIME; in local git clones, the exact
+        # commit 8c67a236 is verified and archived directly from git. Never skips.
+        repo_root = Path(__file__).resolve().parents[1]
+        legacy_fixture = _legacy_fixture_module()
+        fixture_env = os.environ.get(legacy_fixture.ENV_VAR)
+        long_t = self.spoken("긴원문", "검수 필요 " + "가" * (migration.QUOTE + 10))
+        # Pure non-message hold (task field) AFTER an earlier user_button release at M_rel < P_hold:
+        # create a task with neutral title, release at M_rel, advance messages, then set title to '검수 필요' before freeze
+        # and point snapshot position to a later message P_hold > M_rel.
+        nm_prior = self.work("기본제목", ask="일반 요청")
+        rt_p = self.c.about(nm_prior)["review_terms"]
+        self.c.act(nm_prior, 1, "review_term", term="release", basis=rt_p["basis"], seen=rt_p["seen"])
+        self.words("중간 대화", task=nm_prior)
+        self.answer(self.c.read(self.home["elm"])["waiting"][-1]["id"])
+        nm_same = self.work("검수 필요 동일위치", ask="일반 요청 2")
+        rt_s = self.c.about(nm_same)["review_terms"]
+        self.c.act(nm_same, 1, "review_term", term="release", basis=rt_s["basis"], seen=rt_s["seen"])
+        self.cut()
+        # Add a pure non-message snapshot row on nm_prior at position P_hold > M_rel (e.g. from a later reopen/task-field freeze)
+        with closing(self.s._connect()) as db:
+            p_hold = db.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+            ev_obj = dict(kind="task", id=int(nm_prior[2:]), field="title", text="검수 필요", hash=review.digest("검수 필요"))
+            basis = migration.rv.digest(migration.canonical([2, int(nm_prior[2:]), 1, p_hold, ev_obj]))
+            db.execute("INSERT INTO review_snapshot(task,turn,position,evidence,basis,actor,at) VALUES(?,1,?,?,?,'system',1)",
+                       (int(nm_prior[2:]), p_hold, migration.canonical(ev_obj), basis))
+            db.commit()
+
+        manifest = self.movable()
+        self.assertTrue(migration.has_non_message(manifest))
+        self.assertIn("이전 서버로 코드만 되돌릴 수 없", migration.form_card(manifest)["reason"])
+        approval = self.card(manifest)
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            if fixture_env:
+                old_runtime = Path(fixture_env)
+                self.assertEqual(legacy_fixture.verify_runtime_dir(old_runtime), legacy_fixture.LEGACY_RUNTIME_SHA256)
+            else:
+                old_runtime = legacy_fixture.export_fixture(repo_root, td / "old_8c67a236")
+
+            data = td / "data"
+            data.mkdir()
+            db_file = data / "handoff.sqlite3"
+            with closing(sqlite3.connect(self.s.path)) as one, closing(sqlite3.connect(db_file)) as two:
+                one.backup(two)
+            mpath = td / "manifest.json"
+            mpath.write_text(json.dumps(manifest))
+            backup = td / "before.sqlite3"
+
+            # Operation fence: form-apply with non-message holds MUST refuse without --readers-upgraded
+            refused = subprocess.run([sys.executable, TOOL, "--data", data, "form-apply", "--manifest", mpath,
+                                      "--decision", approval, "--backup", backup, "--writes-stopped"],
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("--readers-upgraded", refused.stderr)
+            self.assertFalse(backup.exists())
+
+            # With --readers-upgraded, form-apply succeeds and creates restorable backup
+            ok = subprocess.run([sys.executable, TOOL, "--data", data, "form-apply", "--manifest", mpath,
+                                 "--decision", approval, "--backup", backup, "--writes-stopped", "--readers-upgraded"],
+                                capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertTrue(json.loads(ok.stdout)["restorable"])
+
+            # Compare current reader vs EXACT 8c67a236 reader in isolated subprocess
+            eval_code = textwrap.dedent("""
+                import json, sys
+                from contextlib import closing
+                from pathlib import Path
+                expected_dir = Path(sys.argv[1]).resolve()
+                sys.path.insert(0, str(expected_dir))
+                import store, chat
+                assert Path(store.__file__).resolve().parent == expected_dir, store.__file__
+                assert Path(chat.__file__).resolve().parent == expected_dir, chat.__file__
+                s = store.Store(sys.argv[2], lambda: {"elm", "lark"}, clock=lambda: 1000)
+                c = chat.Chats(s)
+                out = {}
+                with closing(s._connect()) as db:
+                    for tref in json.loads(sys.argv[3]):
+                        t = db.execute("SELECT * FROM tasks WHERE id=?", (int(tref[2:]),)).fetchone()
+                        ev = c._review_terms_eval(db, t)
+                        out[tref] = [ev["state"], ev["origin"], list(ev.get("_pos")) if ev.get("_pos") else None]
+                print(json.dumps(out))
+            """)
+            check_tasks = [long_t, nm_prior, nm_same]
+            cur_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(TOOL.parent), str(db_file),
+                                                 json.dumps(check_tasks)], capture_output=True, text=True, check=True).stdout)
+            old_out = json.loads(subprocess.run([sys.executable, "-c", eval_code, str(old_runtime), str(db_file),
+                                                 json.dumps(check_tasks)], env=_isolated_python_env(TOOL.parent),
+                                                capture_output=True, text=True, check=True).stdout)
+            # 1. Message-backed no-copy hold: IDENTICAL on 8c67a236 and current
+            self.assertEqual(cur_out[long_t], old_out[long_t])
+            self.assertEqual(cur_out[long_t][0], "held")
+            # 2. Pure non-message hold with prior release (0 < M_rel < P_hold):
+            #    current keeps 'held' at (P_hold, 0, 0), while exact 8c67a236 flips to 'released' (pos collapsed to 0)!
+            self.assertEqual(cur_out[nm_prior][0], "held")
+            self.assertEqual(cur_out[nm_prior][2][0], p_hold)
+            self.assertEqual(old_out[nm_prior][0], "released")
+            # 3. Same-position release beats non-message hold on current code
+            self.assertEqual(cur_out[nm_same][0], "released")
+            # 4. Rollback via form-restore works before any new writes, and refuses after any new write
+            restored = subprocess.run([sys.executable, TOOL, "--data", data, "form-restore", "--backup", backup, "--writes-stopped"],
+                                      capture_output=True, text=True)
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            self.assertTrue(json.loads(restored.stdout)["restored"])
+
+    def test_legacy_8c67a236_fixture_verification_rejects_tampering_and_missing_git(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        legacy_fixture = _legacy_fixture_module()
+        fixture_env = os.environ.get(legacy_fixture.ENV_VAR)
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            if fixture_env:
+                copy_dir = td / "copy_runtime"
+                shutil.copytree(Path(fixture_env), copy_dir)
+                os.chmod(copy_dir, 0o755)
+                os.chmod(copy_dir / "chat.py", 0o644)
+            else:
+                copy_dir = legacy_fixture.export_fixture(repo_root, td / "exported")
+            self.assertEqual(legacy_fixture.verify_runtime_dir(copy_dir), legacy_fixture.LEGACY_RUNTIME_SHA256)
+
+            # Single-byte tamper must fail hash verification
+            target = copy_dir / "chat.py"
+            original = target.read_bytes()
+            target.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+                legacy_fixture.verify_runtime_dir(copy_dir)
+            target.write_bytes(original)
+            self.assertEqual(legacy_fixture.verify_runtime_dir(copy_dir), legacy_fixture.LEGACY_RUNTIME_SHA256)
+
+            # Extra file must fail file-count verification
+            extra = copy_dir / "_unexpected.py"
+            extra.write_text("# stray\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "file count mismatch"):
+                legacy_fixture.verify_runtime_dir(copy_dir)
+            extra.unlink()
+
+            # Missing git when fixture env is absent must fail hard (never skip)
+            with patch.object(legacy_fixture.subprocess, "run", side_effect=FileNotFoundError("git")):
+                with self.assertRaisesRegex(RuntimeError, "git binary not available"):
+                    legacy_fixture.export_fixture(repo_root, td / "no_git")
+
+            # scripts/check.py core requires GALPI_LEGACY_8C67A236_RUNTIME in official CI or when git is unavailable,
+            # while allowing local git clones without setting the CI fixture env var.
+            check_path = repo_root / "scripts" / "check.py"
+            check_spec = importlib.util.spec_from_file_location("galpi_check_script", check_path)
+            assert check_spec and check_spec.loader
+            check_mod = importlib.util.module_from_spec(check_spec)
+            check_spec.loader.exec_module(check_mod)
+            with patch.object(check_mod, "_has_local_legacy_git", return_value=True):
+                self.assertTrue(check_mod._requires_legacy_fixture_env("core", {"GITHUB_ACTIONS": "true"}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env(
+                    "core", {"GITHUB_ACTIONS": "true", legacy_fixture.ENV_VAR: str(copy_dir)}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("core", {}))
+            with patch.object(check_mod, "_has_local_legacy_git", return_value=False):
+                self.assertTrue(check_mod._requires_legacy_fixture_env("core", {}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("core", {legacy_fixture.ENV_VAR: str(copy_dir)}))
+                self.assertFalse(check_mod._requires_legacy_fixture_env("http", {}))
