@@ -54,6 +54,7 @@ INSTRUCTIONS = """\
   사용자가 그 일을 다른 갈래에서 다루길 원하고 그 갈래가 부탁한 말에서 갈라졌으면, 새로 만들 때(create_task의 user_messages, reply의 taking) destination에 그 갈래의 H-번호를 적으세요. 작업 카드와 뒤의 질문·결정·결과는 그 갈래에만 생기고, 부탁한 말과 그 답은 원래 대화에 남습니다. 갈래를 새로 만들지 않으며 이미 만든 작업은 옮기지 않습니다.
   중간 진행은 add_note로만 남기세요. 작업 옆 기록에 보입니다. 갈래(기본 대화에서 나뉜 대화)는 사용자가 원할 때만 여세요.
   갈래 작업은 걸음 하나에 소속됩니다. read_steps로 읽고 change_steps로 실제 진행을 관리하세요. 같은 순번은 병렬, 다음 순번은 앞 순번이 끝나야 진행합니다. 걸음은 새 작업이나 실행 허가를 만들지 않습니다.
+  reply·done·add_note·change_steps 결과의 left는 그 대화에 남은 것입니다(now 지금 순번의 걸음, later 뒤 순번 수, mine 내 차례인 작업, user 사용자가 답하거나 검수할 것, one_step 걸음이 기본 하나뿐이라 나눠 적을 수 있는 작업). mine에 작업이 있고 이미 허락받은 일이면 말만 하고 멈추지 말고 이 차례에 이어 하거나, 나중에 할 것은 작업으로 맡아 next_check를 적으세요. left는 실행 허가가 아닙니다.
 
 소식을 보낼 대화는 다음 기준으로 고르세요.
 - 프로젝트별 결과·질문·장애는 해당 작업의 원래 대화에 남기세요. contact_user를 쓸 때는 내가 맡은 작업의 T-번호를 ref에 적으세요. chat을 따로 적어도 작업의 대화로 갑니다. 추적으로 표시한 작업의 notice만 사용자가 새 소식을 받기로 한 갈래를 chat에 명시할 수 있습니다.
@@ -225,13 +226,14 @@ def build(store, hooks, chats, looks=None):
         description=(
             "내 차례인 일, 맡은 일, 멈춘 요청, 최근 결과, 내가 돌리는 추적, 답을 기다리는 대화와 질문을 봅니다. "
             "먼저 호출하세요. "
+            "orphans는 아무도 이어받지 않은 걸음이 남은 갈래(chat, 걸음 번호 steps)입니다. 실행 허가가 아닙니다. "
             f"{mcp_contract.format_contract_marker()} "
             "(등록된 설명에 이 표식이 없거나 응답의 tool_contract.digest와 다르면 도구 목록 갱신이 필요합니다.)"
         ),
     )
     def inbox(ctx: Context) -> dict:
         return (
-            hooks.read_inbox(me(ctx))
+            chats.with_orphans(me(ctx), hooks.read_inbox(me(ctx)))
             | {"chats": chats.waiting(me(ctx))}
             | {"tool_contract": current_tool_contract()}
         )
@@ -346,8 +348,9 @@ def build(store, hooks, chats, looks=None):
         """사용자에게 답합니다. 새 약속은 taking으로 맡으세요. 검수 중 단순 질문에는 결과를 유지하고 설명하세요. 설명한 뒤에는 request로 다시 요청할 때까지 '이야기 중'입니다.
         이의·확인 또는 수정 요청은 해당 review_messages에만 verify 또는 revise로 답해 검수를 거두고 같은 일을 맡으세요. 불분명하면 먼저 물으세요.
         이미 끝난 작업을 고쳐 달라는 말에는 task와 revise로 같은 작업을 이어 가세요. 새 작업을 만들지 마세요."""
-        return chats.reply(me(ctx), chat, messages, text, result, title, done_when, next_check, next_action, task, nothing_left, report_only, review_action, review_turn,
-                           destination=destination, contract=contract)
+        answer = chats.reply(me(ctx), chat, messages, text, result, title, done_when, next_check, next_action, task, nothing_left, report_only, review_action, review_turn,
+                             destination=destination, contract=contract)
+        return chats.with_left(me(ctx), answer, chat=destination or chat)
 
     @mcp.tool(annotations=ADDS)
     def open_chat(
@@ -365,7 +368,7 @@ def build(store, hooks, chats, looks=None):
         purpose: Annotated[Purpose | None, BeforeValidator(lambda value: None if value == "" else value),
                            Field(description="갈래의 지향점(선택). 바꾸지 않으면 빼세요")] = None,
     ) -> dict:
-        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지나 끝나지 않은 작업(조용히 지켜보는 추적은 제외)이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다.
+        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지, 끝나지 않은 작업(조용히 지켜보는 추적은 제외), 남은 걸음이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다.
         purpose는 이 갈래가 무엇을 향하는지 한 줄로 적는 선택 참고 글입니다. 제목은 주제, 걸음은 진전이고, 지향점은 권한·검수·완료 기준이 아닙니다.
         사용자가 직접 한 말에 근거가 있을 때만 적고, 없으면 지어내거나 채워 달라고 조르지 마세요. text, message, seen을 함께 적습니다.
         message는 그 근거인 사용자 말의 번호(이 갈래의 말이나 이 갈래가 처음 갈라진 말)입니다. seen은 read_chat의 purpose.seen이고, purpose가 없는 갈래에 처음 적을 때는 0입니다.
@@ -377,6 +380,7 @@ def build(store, hooks, chats, looks=None):
         """내 갈래의 걸음 목록 전체를 순서대로 읽습니다. exists가 false면 목록이 없습니다(change_steps에 version 0으로 만듭니다).
         owned_tasks는 소속 작업, task는 별도 참조입니다. automatic과 derived는 status를 직접 정하기 전까지 작업 상태를 보여 줍니다.
         status는 todo, doing, done, dropped 또는 stopped(끝내지 못한 기존 참조)입니다. current_sequence가 지금 진행할 순번입니다.
+        doing의 begun이 false면 차례를 맡기만 했고 실제로 시작한 근거는 아직 없습니다.
         removed는 하지 않기로 해 뺀 걸음과 그 이유입니다. 읽기만 하며 '읽음'으로 표시하지 않습니다."""
         return chats.steps(me(ctx), chat)
 
@@ -393,7 +397,7 @@ def build(store, hooks, chats, looks=None):
         doing·done은 실제 시작·완료 근거를 evidence에 적고 포기는 dropped로 남기세요. 기본 대화 외에는 작업마다 자동 걸음이 생깁니다.
         own(step,task)으로 같은 갈래 작업의 소속을 옮겨 묶습니다. 소속 작업은 remove 전에 옮기세요.
         add의 task나 link(step,task)는 여러 걸음에서 가능한 참조입니다. 빈 문자열로 참조만 풉니다. 걸음 때문에 작업을 만들지 마세요."""
-        return chats.change_steps(me(ctx), chat, version, reason, [one.model_dump() for one in changes])
+        return chats.with_left(me(ctx), chats.change_steps(me(ctx), chat, version, reason, [one.model_dump() for one in changes]), chat=chat)
 
     @mcp.tool(annotations=LOOKS)
     def my_chats(ctx: Context) -> dict:
@@ -610,7 +614,7 @@ def build(store, hooks, chats, looks=None):
         next_action: str = "", next_check: AwareDatetime | None = None,
     ) -> dict:
         """작업에 내용을 남깁니다. summary, next_action, next_check는 지금 맡고 있는 비서만 바꿀 수 있습니다."""
-        return store.note(me(ctx), task, text, evidence, summary, next_action, next_check)
+        return chats.with_left(me(ctx), store.note(me(ctx), task, text, evidence, summary, next_action, next_check), task=task)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def done(
@@ -627,7 +631,8 @@ def build(store, hooks, chats, looks=None):
         contract: ct.Result = None,
     ) -> dict:
         """내 차례를 끝냅니다. 검수가 필요하거나 끝내지 못했으면 요청자 차례가 되고, 아니면 작업이 닫힙니다."""
-        return chats.done(me(ctx), task, turn, outcome, summary, evidence, check, accept_if, report_only, contract=contract)
+        answer = chats.done(me(ctx), task, turn, outcome, summary, evidence, check, accept_if, report_only, contract=contract)
+        return chats.with_left(me(ctx), answer, task=task)
 
     @mcp.tool(annotations=ADDS_ONCE)
     def reassign(ctx: Context, task: str, to: str, reason: str, summary: str) -> dict:

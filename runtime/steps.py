@@ -120,6 +120,14 @@ class Steps:
         begun = t["role"] == "worker" and t["acked_at"] is not None and t["worker"] in self.s.members()
         return ("doing" if begun else "todo"), t["holder"] == USER
 
+    def _begun(self, db, s):
+        """`doing` can mean only that the turn was taken. Begun: recorded on the step, or a note with evidence in this turn."""
+        if s["mode"] != "auto" and (s["task"] is None or s["mode"] == "managed"):
+            return True  # the step's own record of doing, which took evidence
+        t = self.s._task(db, s["owned"][0] if s["mode"] == "auto" else s["task"])
+        return bool(db.execute("SELECT 1 FROM events WHERE ref=? AND turn=? AND actor=? AND action='기록' AND json_extract(data,'$.evidence') IS NOT NULL",
+                               (f"T-{t['id']}", t["turn"], t["worker"])).fetchone())
+
     def _progress_list(self, db, chat):
         rows = self._listed(db, chat)
         for s in rows:
@@ -179,6 +187,8 @@ class Steps:
             out["evidence"] = s["evidence"]
         if s["awaits"]:
             out["awaits"] = USER
+        if s["progress"] == "doing":
+            out["begun"] = self._begun(db, s)
         if s["task"] is None:
             return out
         t = self.s._task(db, s["task"])

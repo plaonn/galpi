@@ -26,7 +26,7 @@ _NORMALIZE_DIGEST_PATTERN = re.compile(
 # registered description. Callers with stale tool registrations (either a mismatched digest or
 # no marker at all) compare it against inbox()["tool_contract"]["digest"] to detect drift.
 # Updating any tool definition requires updating this pin; tests fail otherwise.
-PINNED_TOOL_CONTRACT_DIGEST = "b9d311794741ceb4213e116c11514018b49f8f5d6978745f8a0fcb1f0d2d1632"
+PINNED_TOOL_CONTRACT_DIGEST = "aea57e897e5530d80630d8754f333aa8f3f16a95f38cf49ccb0afc9e053be50d"
 
 
 def format_contract_marker(value=PINNED_TOOL_CONTRACT_DIGEST):
