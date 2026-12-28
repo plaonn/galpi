@@ -89,10 +89,12 @@ class InstantRoute(Page):
                     new_name = f"새소식-{engine}-{width}"
                     self.below("H-1", new_name)
 
-                    dest = "#chats" if width < 500 else "#now"
-                    selector = "main .chats .chat-row" if width < 500 else "main .g-on"
-                    trigger = ".head a.back" if width < 500 else "#nav-now"
-                    page.evaluate(f"() => document.querySelector({trigger!r}).click()")
+                    dest = "#chats"
+                    selector = "main .chats .chat-row" if width < 500 else "main .home-empty"
+                    if width < 500:
+                        page.evaluate("() => document.querySelector('.head a.back').click()")
+                    else:
+                        page.evaluate("() => { location.hash = '#chats'; }")
                     page.wait_for_function(
                         f"() => location.hash === {dest!r} && document.querySelector({selector!r})?.getBoundingClientRect().height > 0"
                     )
@@ -146,14 +148,14 @@ class InstantRoute(Page):
                         # Same DOM node preserved (no full tree re-render on unchanged data)
                         self.assertTrue(page.evaluate("() => window.__rowRef.isConnected && document.querySelector('main .chats .chat-row') === window.__rowRef"))
                     else:
-                        page.locator("#nav-now").click()
-                        page.locator("main .page").wait_for()
-                        page.evaluate("() => { window.__sideRef = document.querySelector('#chats .chat-row'); window.__mainRef = document.querySelector('main .page'); }")
+                        page.evaluate("() => { location.hash = '#chats'; }")
+                        page.locator("main .home-empty").wait_for()
+                        page.evaluate("() => { window.__sideRef = document.querySelector('#chats .chat-row'); window.__mainRef = document.querySelector('main .home-empty'); }")
                         self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
                         page.wait_for_function("() => window.__stateDone === 1")
                         page.wait_for_timeout(50)
                         self.assertTrue(page.evaluate("() => window.__sideRef.isConnected && document.querySelector('#chats .chat-row') === window.__sideRef"))
-                        self.assertTrue(page.evaluate("() => window.__mainRef.isConnected && document.querySelector('main .page') === window.__mainRef"))
+                        self.assertTrue(page.evaluate("() => window.__mainRef.isConnected && document.querySelector('main .home-empty') === window.__mainRef"))
 
                     self.assertEqual(page.evaluate("() => window.__stateCalls"), 1)
                     # Verify no state payload or message text persisted to localStorage/sessionStorage
@@ -485,21 +487,18 @@ class InstantRoute(Page):
                 self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
                 self.assertEqual(errors, [])
 
-                # Verify #task -> #now back on 390px also paints instantly and preserves #now scroll
-                tasks = [self.take(f"작업 목록 {n:02d}") for n in range(16)]
-                mid_task = tasks[7]
+                # Verify #task -> #chats back on 390px also paints instantly and preserves #chats scroll
                 page, errors = self.open_ctx(browser, 390)
-                page.goto(self.url + "#now")
-                page.locator(".g-on .row").first.wait_for()
-                target_row = page.locator(f'main a.row[href="#task/{mid_task}"]')
+                page.goto(self.url + "#chats")
+                page.locator("main .chats .chat-row").first.wait_for()
+                target_row = page.locator(f'main .chats .chat-row[href="#chat/{mid}"]')
                 target_row.scroll_into_view_if_needed()
                 page.evaluate("() => { document.querySelector('main .scroll').scrollTop = 220; }")
-                # Not a plain focus(): it would move the list to the row, in WebKit sometimes only after the position was read below.
                 target_row.evaluate("e => e.focus({ preventScroll: true })")
-                now_scroll = page.evaluate("() => document.querySelector('main .scroll').scrollTop")
-                self.assertGreater(now_scroll, 100)
-                page.keyboard.press("Enter")
-                page.locator(".head h1", has_text="작업 목록 07").wait_for()
+                list_scroll = page.evaluate("() => document.querySelector('main .scroll').scrollTop")
+                self.assertGreater(list_scroll, 100)
+                page.evaluate(f"() => {{ location.hash = '#task/{self.take('작업 복귀 확인')}'; }}")
+                page.locator(".head h1", has_text="작업 복귀 확인").wait_for()
                 page.evaluate(
                     """() => {
                       const real = window.fetch.bind(window);
@@ -512,19 +511,19 @@ class InstantRoute(Page):
                       };
                     }"""
                 )
-                page.locator(".head a.back").click()
-                page.locator("main .g-on").wait_for()
+                page.evaluate("() => document.querySelector('.head a.back').click()")
+                page.locator("main .chats .chat-row").first.wait_for()
                 self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
-                self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), now_scroll, delta=2)
-                self.assertEqual(page.evaluate("() => document.activeElement?.getAttribute('href')"), f"#task/{mid_task}")
+                self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), list_scroll, delta=2)
+                self.assertEqual(page.evaluate("() => document.activeElement?.getAttribute('href')"), f"#chat/{mid}")
                 page.wait_for_function("() => window.__stateDone === 1")
-                self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), now_scroll, delta=2)
+                self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), list_scroll, delta=2)
                 self.assertEqual(errors, [])
 
             # Desktop 1200px: sidebar scroll and collapse preserved across transitions
             with self.subTest(engine=engine, width=1200):
                 page, errors = self.open_ctx(browser, 1200)
-                page.goto(self.url + "#now")
+                page.goto(self.url + "#chats")
                 page.locator("#chats .chat-row").first.wait_for()
                 page.locator(f'#chats .arrow[data-fold="{ids["접을갈래"]}"]').click()
                 link = page.locator(f'#chats .chat-row[href="#chat/{mid}"]')
@@ -538,8 +537,8 @@ class InstantRoute(Page):
                 self.assertAlmostEqual(page.evaluate("() => document.getElementById('chats').scrollTop"), side_scroll, delta=2)
                 self.assertEqual(page.locator(f'#chats .arrow[data-fold="{ids["접을갈래"]}"]').get_attribute("aria-expanded"), "false")
 
-                page.locator("#nav-now").click()
-                page.locator("main .page").wait_for()
+                page.evaluate("() => { location.hash = '#chats'; }")
+                page.locator("main .home-empty").wait_for()
                 self.assertAlmostEqual(page.evaluate("() => document.getElementById('chats').scrollTop"), side_scroll, delta=2)
                 self.assertEqual(page.locator(f'#chats .arrow[data-fold="{ids["접을갈래"]}"]').get_attribute("aria-expanded"), "false")
                 self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
@@ -582,8 +581,8 @@ class InstantRoute(Page):
             with self.subTest(engine=engine):
                 task = self.result(f"수락할 일 {engine}", "결과")
                 page, errors = self.open_ctx(browser, 390)
-                page.goto(self.url + "#now")
-                page.locator("main .g-mine").wait_for()
+                page.goto(self.url + "#chats")
+                page.locator("main .turn-assist .turn-row").wait_for()
                 page.evaluate(f"() => {{ location.hash = '#chat/H-1/R-{task}'; }}")
                 button = page.locator(f"#ask-R-{task} button", has_text="수락하고 끝내기")
                 button.wait_for()
@@ -591,12 +590,12 @@ class InstantRoute(Page):
                 page.evaluate(self.HOLD)
                 button.click()
                 page.locator("#toast", has_text="수락했어요").wait_for()
-                page.evaluate("() => { location.hash = '#now'; }")
+                page.evaluate("() => { location.hash = '#chats'; }")
                 page.wait_for_timeout(120)
-                self.assertEqual(page.locator("main .g-mine").count(), 0)
+                self.assertEqual(page.locator("main .turn-assist").count(), 0)
                 page.evaluate("() => window.__let()")
-                page.locator("main .page").wait_for()
-                self.assertEqual(page.locator("main .g-mine").count(), 0)
+                page.locator("main .chats").wait_for()
+                self.assertEqual(page.locator("main .turn-assist").count(), 0)
                 self.assertEqual(errors, [])
 
 
