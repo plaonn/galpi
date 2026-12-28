@@ -135,6 +135,10 @@ The assistant is told with a `due` event whose `ref` is the branch (`H-n`; a tas
 
 **Restore and rollback.** A restore records the epochs that could be read from the records then there, so their signals are not sent again. A backup keeps `received_at` as recorded. An older program ignores the column and never produces these entries, so rows left in `outbox` or `reminders` are not delivered; what it sends itself leaves no receipt.
 
+## Pinned branches
+
+The user can pin a branch from its menu as a shortcut to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review, responsibility, or archive policy: existing real archive guards (unanswered user words, open tasks, open questions) remain unchanged, and pinning adds no separate assistant archive restriction. Archiving and reopening preserve the pin by default, and the user can unpin at any time (including while archived). Under a folded branch the list surfaces, flat and once each with a parent hint, what is below that waits for the user, is unread or is pinned without duplicating counts or changing read/expanded state. An older database gains an empty `pins` table on upgrade without data loss; older code ignores the table, and backup/restore preserves it with the records database.
+
 ## How assistants look
 
 The owner manages assistant visibility, order, colour and picture on the screen (`비서 관리`). Order is kept in the records database; an older database gains an empty `assistant_order` table on upgrade. New assistants follow the saved order, and disconnected assistants with conversations retain their place. A records restore also restores the order from that backup. Older code ignores the table and shows its own default order; returning to this version uses the saved order again. Colours and pictures are kept in `looks.sqlite3`, which is not backed up. `read_looks` gives every connected assistant the name, colour and picture of each registered assistant the owner has **not** hidden, including pictures set before this tool existed, and nothing else about anyone. A hidden assistant is left out and cannot be proposed for.

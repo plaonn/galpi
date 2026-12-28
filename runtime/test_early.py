@@ -742,7 +742,9 @@ class EarlyLayoutAndScroll(test_ui.Page):
         # 1. Grow composer by two lines (and add another line on top) while pinned at bottom -> new reply must stay pinned at 0px from bottom
         before_foot_h = self.layout_snapshot(page)["foot"][3]
         page.locator(".composer textarea").fill("첫째 줄\n둘째 줄\n셋째 줄")
-        page.locator(".composer textarea").type("\n넷째 줄")
+        page.locator(".composer textarea").press("Shift+Enter")  # Enter alone sends here, and what was sent leaves the box
+        page.locator(".composer textarea").type("넷째 줄")
+        self.assertEqual(page.locator(".composer textarea").input_value(), "첫째 줄\n둘째 줄\n셋째 줄\n넷째 줄")
         after_foot_h = self.layout_snapshot(page)["foot"][3]
         self.assertGreaterEqual(after_foot_h - before_foot_h, 24)
         self.c.say(br, "작성창 확장 뒤 질문", cards=[])

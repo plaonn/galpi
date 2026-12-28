@@ -31,6 +31,198 @@ addEventListener("storage", (e) => {
   folded = next;
   if (state) draw();
 });
+
+/* ---------- desktop left & right sidebar resize ---------- */
+
+const SIDEBAR_LEFT_KEY = "sidebar-left-width", SIDEBAR_RIGHT_KEY = "sidebar-right-width";
+const SIDEBAR_LEFT_DEFAULT = 320, SIDEBAR_LEFT_MIN = 240, SIDEBAR_LEFT_MAX = 560;
+const SIDEBAR_RIGHT_DEFAULT = 360, SIDEBAR_RIGHT_MIN = 260, SIDEBAR_RIGHT_MAX = 640;
+const MAIN_MIN_WIDTH = 380, RESIZE_STEP = 16, RESIZE_STEP_BIG = 48;
+const clampNum = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+function readStoredWidth(key, fallback, min, max) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null || raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? clampNum(n, min, max) : fallback;
+  } catch { return fallback; }
+}
+let savedLeftWidth = readStoredWidth(SIDEBAR_LEFT_KEY, SIDEBAR_LEFT_DEFAULT, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+let savedRightWidth = readStoredWidth(SIDEBAR_RIGHT_KEY, SIDEBAR_RIGHT_DEFAULT, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+let resizing = null; // { side, pointerId, startX, startWidth, prevSaved, handle }
+
+function saveStoredWidth(side, px) {
+  const key = side === "left" ? SIDEBAR_LEFT_KEY : SIDEBAR_RIGHT_KEY;
+  try {
+    if (px === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(Math.round(px)));
+  } catch { /* until the page is closed */ }
+}
+
+function computeSidebarWidths(activeSide = null, candidate = null) {
+  const vw = innerWidth || 1280;
+  const beside = !phone.matches && document.body.classList.contains("beside");
+  let l = clampNum(activeSide === "left" && candidate !== null ? candidate : savedLeftWidth, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+  let r = clampNum(activeSide === "right" && candidate !== null ? candidate : savedRightWidth, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+  if (!beside) {
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, vw - MAIN_MIN_WIDTH));
+    l = clampNum(l, SIDEBAR_LEFT_MIN, maxLeft);
+    return { left: l, right: r, maxLeft, maxRight: SIDEBAR_RIGHT_MAX };
+  }
+  const budget = Math.max(SIDEBAR_LEFT_MIN + SIDEBAR_RIGHT_MIN, vw - MAIN_MIN_WIDTH);
+  if (activeSide === "left") {
+    r = clampNum(r, SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - SIDEBAR_LEFT_MIN));
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+    l = clampNum(l, SIDEBAR_LEFT_MIN, maxLeft);
+    const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+    return { left: l, right: r, maxLeft, maxRight };
+  }
+  if (activeSide === "right") {
+    l = clampNum(l, SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - SIDEBAR_RIGHT_MIN));
+    const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+    r = clampNum(r, SIDEBAR_RIGHT_MIN, maxRight);
+    const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+    return { left: l, right: r, maxLeft, maxRight };
+  }
+  if (l + r > budget) {
+    const excessL = l - SIDEBAR_LEFT_MIN, excessR = r - SIDEBAR_RIGHT_MIN, totalExcess = excessL + excessR;
+    const allowExcess = Math.max(0, budget - SIDEBAR_LEFT_MIN - SIDEBAR_RIGHT_MIN);
+    if (totalExcess > 0) {
+      l = SIDEBAR_LEFT_MIN + Math.round(excessL * (allowExcess / totalExcess));
+      r = Math.max(SIDEBAR_RIGHT_MIN, budget - l);
+    } else {
+      l = SIDEBAR_LEFT_MIN;
+      r = SIDEBAR_RIGHT_MIN;
+    }
+  }
+  const maxLeft = Math.max(SIDEBAR_LEFT_MIN, Math.min(SIDEBAR_LEFT_MAX, budget - r));
+  const maxRight = Math.max(SIDEBAR_RIGHT_MIN, Math.min(SIDEBAR_RIGHT_MAX, budget - l));
+  return { left: l, right: r, maxLeft, maxRight };
+}
+
+function applySidebarWidths(activeSide = null, candidate = null) {
+  const { left, right, maxLeft, maxRight } = computeSidebarWidths(activeSide, candidate);
+  document.documentElement.style.setProperty("--sidebar-w", `${left}px`);
+  document.documentElement.style.setProperty("--panel-w", `${right}px`);
+  const leftEl = $("resize-left"), rightEl = $("resize-right");
+  if (leftEl) {
+    leftEl.setAttribute("aria-valuemin", String(SIDEBAR_LEFT_MIN));
+    leftEl.setAttribute("aria-valuemax", String(maxLeft));
+    leftEl.setAttribute("aria-valuenow", String(left));
+    leftEl.setAttribute("aria-valuetext", `${left}px`);
+  }
+  if (rightEl) {
+    rightEl.setAttribute("aria-valuemin", String(SIDEBAR_RIGHT_MIN));
+    rightEl.setAttribute("aria-valuemax", String(maxRight));
+    rightEl.setAttribute("aria-valuenow", String(right));
+    rightEl.setAttribute("aria-valuetext", `${right}px`);
+  }
+  if (typeof menuFor !== "undefined" && menuFor) placeRowMenu();
+  return { left, right, maxLeft, maxRight };
+}
+
+function finishResize(cancel = false) {
+  if (!resizing) return;
+  const active = resizing;
+  resizing = null;
+  document.body.classList.remove("resizing");
+  active.handle.classList.remove("is-dragging");
+  try { if (active.handle.hasPointerCapture?.(active.pointerId)) active.handle.releasePointerCapture(active.pointerId); } catch { /* already released */ }
+  if (cancel) {
+    if (active.side === "left") savedLeftWidth = active.prevSaved;
+    else savedRightWidth = active.prevSaved;
+    applySidebarWidths();
+  } else {
+    const { left, right } = applySidebarWidths(active.side, active.side === "left" ? savedLeftWidth : savedRightWidth);
+    if (active.side === "left") { savedLeftWidth = left; saveStoredWidth("left", left); }
+    else { savedRightWidth = right; saveStoredWidth("right", right); }
+  }
+  pressed = false;
+  if (typeof resume === "function") resume();
+}
+
+function startResize(side, e) {
+  if (phone.matches) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  if (side === "right" && (!document.body.classList.contains("beside") || $("panel").hidden)) return;
+  e.preventDefault();
+  const handle = e.currentTarget;
+  const cur = applySidebarWidths();
+  const startWidth = side === "left" ? cur.left : cur.right;
+  const prevSaved = side === "left" ? savedLeftWidth : savedRightWidth;
+  resizing = { side, pointerId: e.pointerId, startX: e.clientX, startWidth, prevSaved, handle };
+  document.body.classList.add("resizing");
+  handle.classList.add("is-dragging");
+  try { handle.setPointerCapture?.(e.pointerId); } catch { /* fallback to window events */ }
+}
+
+function moveResize(e) {
+  if (!resizing) return;
+  if (e.pointerId !== undefined && resizing.pointerId !== undefined && e.pointerId !== resizing.pointerId) return;
+  const delta = resizing.side === "left" ? (e.clientX - resizing.startX) : (resizing.startX - e.clientX);
+  const applied = applySidebarWidths(resizing.side, resizing.startWidth + delta);
+  if (resizing.side === "left") savedLeftWidth = applied.left;
+  else savedRightWidth = applied.right;
+}
+
+function resetSidebarWidth(side) {
+  if (phone.matches) return;
+  if (side === "left") { savedLeftWidth = SIDEBAR_LEFT_DEFAULT; saveStoredWidth("left", null); }
+  else { savedRightWidth = SIDEBAR_RIGHT_DEFAULT; saveStoredWidth("right", null); }
+  applySidebarWidths();
+}
+
+function resizeKeydown(side, e) {
+  if (phone.matches) return;
+  if (side === "right" && (!document.body.classList.contains("beside") || $("panel").hidden)) return;
+  const step = e.shiftKey ? RESIZE_STEP_BIG : RESIZE_STEP;
+  const cur = applySidebarWidths();
+  const currentW = side === "left" ? cur.left : cur.right;
+  const minW = side === "left" ? SIDEBAR_LEFT_MIN : SIDEBAR_RIGHT_MIN;
+  const maxW = side === "left" ? cur.maxLeft : cur.maxRight;
+  let next = null;
+  if (e.key === "ArrowLeft") next = side === "left" ? currentW - step : currentW + step;
+  else if (e.key === "ArrowRight") next = side === "left" ? currentW + step : currentW - step;
+  else if (e.key === "Home") next = minW;
+  else if (e.key === "End") next = maxW;
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); resetSidebarWidth(side); return; }
+  else return;
+  e.preventDefault();
+  const applied = applySidebarWidths(side, next);
+  const committed = side === "left" ? applied.left : applied.right;
+  if (side === "left") { savedLeftWidth = committed; saveStoredWidth("left", committed); }
+  else { savedRightWidth = committed; saveStoredWidth("right", committed); }
+}
+
+function bindResizeHandles() {
+  for (const [id, side] of [["resize-left", "left"], ["resize-right", "right"]]) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener("pointerdown", (e) => startResize(side, e));
+    el.addEventListener("pointermove", moveResize);
+    el.addEventListener("pointerup", () => finishResize(false));
+    el.addEventListener("pointercancel", () => finishResize(true));
+    el.addEventListener("lostpointercapture", () => finishResize(false));
+    el.addEventListener("dblclick", () => resetSidebarWidth(side));
+    el.addEventListener("keydown", (e) => resizeKeydown(side, e));
+  }
+  addEventListener("pointermove", moveResize);
+  addEventListener("pointerup", () => finishResize(false));
+  addEventListener("pointercancel", () => finishResize(true));
+  addEventListener("blur", () => finishResize(false));
+  addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && resizing) { e.preventDefault(); e.stopPropagation(); finishResize(true); }
+  }, true);
+  addEventListener("resize", () => { if (phone.matches && resizing) finishResize(false); applySidebarWidths(); });
+  addEventListener("storage", (e) => {
+    if (e.storageArea !== localStorage) return;
+    if (e.key !== SIDEBAR_LEFT_KEY && e.key !== SIDEBAR_RIGHT_KEY && e.key !== null) return;
+    savedLeftWidth = readStoredWidth(SIDEBAR_LEFT_KEY, SIDEBAR_LEFT_DEFAULT, SIDEBAR_LEFT_MIN, SIDEBAR_LEFT_MAX);
+    savedRightWidth = readStoredWidth(SIDEBAR_RIGHT_KEY, SIDEBAR_RIGHT_DEFAULT, SIDEBAR_RIGHT_MIN, SIDEBAR_RIGHT_MAX);
+    applySidebarWidths();
+  });
+  applySidebarWidths();
+}
 let tree = { folds: {}, kept: false }; // kept: are the branches put away shown too; tucked: are the hidden assistants unfolded; folds: from before they were kept in FOLDS, until they are moved there
 try { tree = { ...tree, ...JSON.parse(sessionStorage.getItem("tree")) }; } catch { /* as at the start */ }
 const FOLDS = "branches"; // in this browser: assistant -> branch -> did the user leave it open. Only what the user did with the arrow; the rest is open
@@ -144,6 +336,21 @@ function boxIcon(filled = false) {
   if (!filled) svg.append(make("path", { class: "handle", d: "M6 8.75h4" }));
   return svg;
 }
+function recordsIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M3.5 5.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 6h6.5" }),
+    make("path", { d: "M3.5 10.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 11h6.5" }),
+    make("path", { d: "M3.5 15.5l1.5 1.5 2.5-2.5" }), make("path", { d: "M10 16h6.5" }));
+  return svg;
+}
+function settingsIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("circle", { cx: 10, cy: 10, r: 2.7 }),
+    make("path", { d: "M10 2.6v1.8M10 15.6v1.8M4.8 4.8l1.3 1.3M13.9 13.9l1.3 1.3M2.6 10h1.8M15.6 10h1.8M4.8 15.2l1.3-1.3M13.9 6.1l1.3-1.3" }));
+  return svg;
+}
 const sproutButton = (c, css) => h("button", { class: css, type: "button", title: "여기서 새 갈래 시작", "data-sprout": c.id, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작`, onclick: () => startNew(c.id) }, sprout());
 
 let leftAt = 0; // several answers can say at once that the session ended, and asking to leave again cancels the leaving under way
@@ -154,6 +361,7 @@ function clearAnswers() {
 function toLogin() {
   clearAnswers(); // what was read in that session goes with it
   chatScroll.clear();
+  clearNavPlaces();
   if (Date.now() - leftAt > 5000) { leftAt = Date.now(); location.assign("/login"); } // asked again later if it never happened
   return new Promise(() => {});
 }
@@ -283,6 +491,17 @@ const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`
 const link = (label, href) => h("a", { class: "more", href }, `${label} ›`);
 // Saved colour wins; unset colour follows screen theme. Product and order classes identify the assistant.
 const looksLabel = () => (state?.look_check === "owner" ? "비서 관리 · 복원 확인 필요 ›" : state?.look_proposals ? `비서 관리 · 제안 ${state.look_proposals} ›` : "비서 관리 ›");
+const settingsHasAlert = () => state?.look_check === "owner" || Boolean(state?.look_proposals);
+const settingsLabel = () => (state?.look_check === "owner" ? "설정 · 복원 확인 필요" : state?.look_proposals ? `설정 · 제안 ${state.look_proposals}` : "설정");
+function syncSettingsButton(el) {
+  if (!el) return;
+  const label = settingsLabel(), alert = settingsHasAlert();
+  el.setAttribute("aria-label", label);
+  el.title = label;
+  el.dataset.alert = alert ? "true" : "";
+  const dot = el.querySelector(".icon-dot");
+  if (dot) dot.hidden = !alert;
+}
 const ownOf = (name) => (state?.looks && Object.hasOwn(state.looks, name) ? state.looks[name] : null);
 const brandOf = (name) => (state?.brands && Object.hasOwn(state.brands, name) ? state.brands[name] : null);
 const turnOf = (name) => Math.max(0, state?.assistants?.indexOf(name) ?? 0) % 4;
@@ -733,9 +952,13 @@ addEventListener("pageshow", (e) => { // brought back whole by "back": what was 
   if (!e.persisted) return;
   clearAnswers();
   chatScroll.clear();
+  syncNavFromHistory();
   for (const id of [...smalls.keys(), ...larges.keys()]) forget(id);
   drawn = "";
   refresh();
+});
+addEventListener("pagehide", () => {
+  saveViewPlace();
 });
 /** For good, and said so before it is done, with what it does not reach. */
 function deleteDialog(f) {
@@ -1565,29 +1788,43 @@ function diagSection(inMain = false) {
 
 function homeScreen(items) {
   if (phone.matches) {
+    const alert = settingsHasAlert(), label = settingsLabel();
     return [
-      h("header", { class: "head" }, h("h1", {}, "갈피"), state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small")),
+      h("header", { class: "head home-head" },
+        h("h1", { class: "brand-heading" }, h("a", { class: "brand", href: "#chats", "aria-label": "갈피 홈", "aria-current": "page" }, "갈피")),
+        h("div", { class: "brand-actions" },
+          state.assistants.length > 0 && button("+ 맡기기", () => giveDialog(), "small give-open"),
+          h("a", { class: "brand-icon records-open", href: "/records", "aria-label": "작업 보기", title: "작업 보기" }, recordsIcon()),
+          h("button", {
+            class: "brand-icon settings-open",
+            type: "button",
+            "aria-haspopup": "dialog",
+            "aria-label": label,
+            title: label,
+            "data-alert": alert ? "true" : "",
+            onclick: (e) => settingsDialog(e.currentTarget),
+          }, settingsIcon(), h("span", { class: "icon-dot", "aria-hidden": "true", hidden: !alert })))),
       h("div", { class: "scroll" },
         h("div", { class: "home-wrap" },
           lookCheckCard(),
           items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
           h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)),
-          diagSection(true),
-          h("a", { class: "records", href: "/records" }, "전체 기록 ›"),
-          h("button", { class: "records looks-open", type: "button", "aria-haspopup": "dialog", onclick: looksDialog }, looksLabel()),
-          h("button", { class: "records version-open", type: "button", "aria-haspopup": "dialog", onclick: versionDialog }, "실행 버전 ›"))),
+          diagSection(true))),
     ];
   }
   const restore = lookCheckCard();
   if (restore) return [h("div", { class: "scroll" }, h("div", { class: "page" }, restore))];
   if (!state.assistants.length) return [h("div", { class: "scroll" }, h("p", { class: "calm" }, NOBODY))];
   const stalledCount = (state.stalled || []).length + (state.orphans || []).length;
+  const openBranches = state.chats.filter((c) => !c.base && !c.archived).length;
   return [h("div", { class: "scroll" }, h("div", { class: "calm home-empty" },
+    h("h1", { class: "home-title" }, "갈피"),
     items.length > 0
       ? h("p", {}, "왼쪽 ", h("strong", {}, `내 차례 ${items.length}건`), "에서 바로 이동하거나 대화를 고르세요.")
       : stalledCount > 0
         ? [h("p", {}, "지금 직접 답하거나 정할 일은 없어요."), h("p", { class: "dim" }, "왼쪽 대화에서 이어 가거나, 아래 ‘지연·진단’을 열어 참고 항목을 확인할 수 있어요.")]
-        : h("p", {}, "왼쪽에서 대화를 고르세요.")))];
+        : h("p", {}, "왼쪽에서 대화를 고르세요."),
+    h("p", { class: "home-meta" }, `연결된 비서 ${state.assistants.length}명 · 열린 갈래 ${openBranches}개`)))];
 }
 
 function fold(key, title, ...content) {
@@ -1599,23 +1836,25 @@ function fold(key, title, ...content) {
 const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).length;
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
-/** At the right of every row a place of its own for each kind of state, empty or not, so that nothing moves when one comes or goes:
- * what the user has to do, what there is to read, and what goes on. under: the same of the branches folded away below, after a +.
- * One place holds what goes on: the first of these is shown and all of them are said. */
+/** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
+ * one envelope for what is read or not, and after them what can be done with the row. under: the same of the branches folded away below. */
 function marks(own, under = NONE) {
-  const cell = (slot, kind, text, said) => h("span", { class: "slot", "data-slot": slot }, text && h("span", { class: `badge ${kind}`, role: "img", "aria-label": said, title: said }, text));
-  const both = (name, n, more) => `${name} ${n ? Math.min(n, 99) : ""}${more ? `+${Math.min(more, 99)}` : ""}`;
-  const counted = (slot, kind, name, said, n = 0, more = 0) => (n || more
-    ? cell(slot, `${kind} ${n ? "" : "below"}`, both(name, n, more), [n && `${said} ${n}`, more && `하위 ${said} ${more}`].filter(Boolean).join(", ")) : cell(slot));
-  const s = own.steps, now = [
-    !own.turns && own.over > 0 && ["", "이야기", `이야기 중 ${own.over}`],
-    s?.state === "doing" && ["on step", "진행", "걸음 진행 중"],
-    !own.turns && !own.over && own.active > 0 && ["num work", `진행 ${Math.min(own.active, 99)}`, `진행 중인 작업 ${own.active}개`],
-    s?.state === "remaining" && ["step", `남음 ${Math.min(s.remaining, 99)}`, `남은 걸음 ${s.remaining}`],
-    !under.turns && !under.unread && under.over > 0 && ["below", `이야기 +${Math.min(under.over, 99)}`, `하위 이야기 중 ${under.over}`]].filter(Boolean);
-  return h("span", { class: "marks" }, counted("mine", "mine", "내 차례", "내 차례", own.turns, under.turns), counted("new", "on", "새 글", "새 메시지", own.unread, under.unread),
-    now.length ? cell("now", now[0][0], now[0][1], now.map((x) => x[2]).join(", ")) : cell("now"));
+  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
+  const turns = said("내 차례", own.turns, under.turns), unread = said("새 메시지", own.unread, under.unread) || "읽음";
+  return h("span", { class: "marks" },
+    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: `badge mine ${own.turns ? "" : "below"}`, role: "img", "aria-label": turns, title: turns }, "내 차례")),
+    h("span", { class: "slot", "data-slot": "new" }, mail(own.unread ? "is-new" : under.unread ? "is-new is-below" : "is-read", unread)));
 }
+function mail(state, label) {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true" });
+  svg.append(...(state === "is-read" ? [make("path", { d: "M2 6.5 8 2.5l6 4v7H2z M2 6.5l6 4 6-4" })]
+    : [make("rect", { x: 1.5, y: 3.5, width: 13, height: 9, rx: 1.5 }), make("path", { class: "flap", d: "m2 4.5 6 4.5 6-4.5" })]));
+  return h("span", { class: `mail ${state}`, role: "img", "aria-label": label, title: label }, svg);
+}
+/** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
+const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };
+const ring = (walk) => walk && h("span", { class: "walk-ring", "data-walk": walk, "aria-hidden": "true" });
 /** When something was last said or done there. The words go on with the time, in place: see drawTimes. */
 const lastAt = (c) => h("time", { class: "when", "data-when": c.id, dateTime: c.moved_at, title: `마지막 활동 ${moment(c.moved_at)}` }, h("span", { class: "sr-only" }, "마지막 활동 "), h("span", {}, ago(c.moved_at)));
 /** Only the words that changed, so that time passing draws nothing again and takes no focus, scroll or selection with it. */
@@ -1629,8 +1868,8 @@ function drawTimes() {
     if (el.getAttribute("datetime") !== c.moved_at) el.setAttribute("datetime", c.moved_at);
   }
 }
-/** Beside the time: a small number for what only goes on. It is spelled out for the pointer and for screen readers. */
-const num = (kind, n, text) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, String(n));
+/** A small number for what only goes on. It is spelled out for the pointer and for screen readers. */
+const num = (kind, n, text, shown = String(n)) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, shown);
 const works = (c) => c.active > 0 && !c.turns && !talksIn(c) && `진행 중인 작업 ${c.active}개`;
 const below = (c) => state.chats.filter((x) => x.parent === c.id); // in the order chosen under this parent
 /** A branch put away is shown when the user wants to see those too, while it is open, and for as long as one still in use hangs below it. */
@@ -1674,9 +1913,18 @@ function setTree(change) {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
   draw(true);
 }
-/** What a folded branch does not show: [the counts for its places on the right, the number of branches for beside the time]. */
-function inside(kids, current) {
-  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
+/** What a folded branch still lists: what waits for the user or is unread, and what is pinned. Flat, each once: the ones below before
+ * the one they are below, siblings in their order. */
+const listedBelow = (x, current) => [...below(x).filter((y) => inTree(y, current)).flatMap((y) => listedBelow(y, current)), ...(x.turns > 0 || x.unread > 0 || x.pinned ? [x] : [])];
+function pinMark() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
+  svg.append(make("path", { d: "M5 2h6l-1 5 2.5 2.5h-9L6 7z" }), make("path", { d: "M8 9.5V14" }));
+  return h("span", { class: "pin-mark", role: "img", "aria-label": "Pin한 갈래", title: "Pin한 갈래" }, svg);
+}
+/** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
+function inside(kids, current, shown) {
+  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { if (!shown.has(x.id)) all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
   kids.forEach(add);
   const turns = sum((x) => x.turns), unread = sum((x) => x.unread), over = sum(talksIn), active = sum((x) => x.active);
   return [{ turns, unread, over },
@@ -1690,31 +1938,40 @@ function wayTo(id) {
 }
 /** A node on the line of the one above. Folded, it still shows the way to the open one and nothing else: going somewhere never undoes what the user folded.
  * The first one is the assistant itself: its face is the node, and it leads to the conversation every branch comes from. */
-function branchRow(c, current, way = wayTo(current), depth = 0, passed = false) {
-  const kids = below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
-  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = draftsUnder(c, current), all = [...seen, ...begun], next = all.findIndex((x) => way.has(x.at ? draftKey(x.id) : x.id));
-  const [hidden, count] = inside(rest, current);
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
-    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } });
+function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, flat = null) { // flat: listed under a folded one, without what is below it
+  const kids = flat ? [] : below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
+  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = flat ? [] : draftsUnder(c, current);
+  const shown = kids.flatMap((x) => (seen.includes(x) ? [{ x }] : listedBelow(x, current).map((y) => ({ x: y, flat: { under: y.parent === c.id ? null : nameOf(chat(y.parent)) } }))));
+  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id)), some = shown.some((y) => y.flat);
+  const [hidden, count] = inside(rest, current, new Set(shown.map((y) => y.x.id)));
+  const walk = c.walk && WALK[c.walk];
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, !c.base && ring(c.walk));
+  const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"), count));
-  const places = marks({ turns: c.turns, unread: c.unread, over: talksIn(c), active: c.active, steps: c.steps }, hidden);
+    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), flat?.under && h("span", { class: "under", title: `‘${flat.under}’ 아래` }, h("span", { "aria-hidden": "true" }, "‹ "), flat.under, h("span", { class: "sr-only" }, " 아래")), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+      !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
+      !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
+      work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
+      walk && h("span", { class: "sr-only" }, ` ${walk}`)));
+  const places = marks({ turns: c.turns, unread: c.unread }, hidden);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
-    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true" })),
+    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, ring(c.walk))),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
+    count,
     c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
-  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map((x, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next)))));
+  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x, flat }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, flat)))));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
 function rowActs(c, name) {
   const acts = [movable(c) && sproutButton(c, "sprout"),
     !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
-    (!c.archived || c.points?.now) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
+    (!c.archived || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
       onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, "⋯")].filter(Boolean);
   return acts.length > 0 && h("span", { class: "row-acts" }, acts);
 }
@@ -1731,6 +1988,7 @@ function rowItems(c) {
   const now = c.points?.now;
   return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
     !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
+    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."))],
     now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
 }
 const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));
@@ -1814,6 +2072,13 @@ function spotSelector(el) {
   if (el.matches(".keep input")) return ".keep input";
   if (el.matches("[data-tucked]")) return "[data-tucked]";
   return null;
+}
+/** The title of a fold in a conversation, found again after it was drawn anew: by its card or message, and its place in that. */
+function foldTitle(el) {
+  const at = el?.matches(".scroll summary") && el.closest("[id], [data-message]");
+  if (!at || at === main) return null;
+  const owner = at.id ? `#${CSS.escape(at.id)}` : `[data-message="${CSS.escape(at.dataset.message)}"]`, nth = [...at.querySelectorAll("summary")].indexOf(el);
+  return () => main.querySelector(owner)?.querySelectorAll("summary")[nth];
 }
 /** After the list was drawn again: the same thing on the same branch. */
 function sameIn(box, el) {
@@ -1955,7 +2220,8 @@ function hiddenGroup(names, current, who) {
   return h("div", { class: "tucked" }, h("button", { class: "tucked-head", type: "button", "data-tucked": "", "aria-expanded": String(open),
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ tucked: !open }); (box.isConnected ? box : main).querySelector("[data-tucked]")?.focus({ preventScroll: true }); } },
   h("span", { class: "tucked-name" }, `숨긴 비서 (${names.length})`),
-  marks({ turns, unread, over })),
+  !turns && over > 0 && num("talk", over, `이야기 중 ${over}`, `이야기 ${over}`),
+  marks({ turns, unread })),
   (open ? names : names.filter((n) => n === here)).map(who));
 }
 
@@ -2559,6 +2825,44 @@ function bubbles(data, target) {
 function head(title, sub, back, face, ...tools) {
   return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, h("h1", {}, title), sub), tools);
 }
+function branchHead(title, top, sub, back, face, ...tools) {
+  return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, top, h("h1", {}, title), sub), tools);
+}
+/** Existing assistant avatar linked to that assistant's root conversation. */
+function rootAvatarLink(who, currentId = null) {
+  const root = state?.chats?.find((x) => x.who === who && x.base);
+  if (!root) return avatar(who);
+  const here = root.id === currentId;
+  return h("a", {
+    class: "head-root-link",
+    href: chatHash(root.id),
+    title: here ? `${who} 기본 대화` : `${who} 기본 대화로 이동`,
+    "aria-label": here ? `${who} 기본 대화 (현재 대화)` : `${who} 기본 대화로 이동`,
+    "aria-current": here ? "page" : null,
+  }, avatar(who));
+}
+/** Original fork point when a branch has been moved away from its original parent. */
+function movedOriginOf(c, data = null) {
+  const pt = c?.points?.first || (data?.first ? { chat: data.first.chat, message: data.first.id } : null);
+  if (!pt || !pt.chat || pt.chat === c.parent) return null;
+  const orig = chat(pt.chat);
+  return orig ? { ...pt, orig } : null;
+}
+/** Small lineage row above the branch title: current parent breadcrumb + distinct original origin badge if moved. */
+function headTop(above, origin = null, readonly = false) {
+  const originEl = origin && (() => {
+    const label = `원래 출발: ${nameOf(origin.orig)}${origin.orig.archived ? " (보관됨)" : ""}`;
+    if (readonly) return h("span", { class: "origin-link", title: label }, label);
+    return h("a", {
+      class: "origin-link",
+      href: chatHash(origin.chat, origin.message),
+      title: `${nameOf(origin.orig)} 대화의 처음 갈라진 말로 이동`,
+      "aria-label": `${label} — 처음 갈라진 말로 이동`,
+      onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) sought = String(origin.message); },
+    }, label);
+  })();
+  return h("div", { class: "head-top" }, pathTo(above), originEl);
+}
 
 /** Questions that belong to no task beside this conversation. */
 const loose = (data) => data.questions.filter((q) => !q.asking && !(data.own.includes(q.ref) && data.tasks[q.ref].state === "open"));
@@ -2790,6 +3094,7 @@ function openTask(id) {
   if (dropped) $(`own-${id}`)?.querySelector("summary").focus({ preventScroll: true });
 }
 dialog.addEventListener("close", () => {
+  if (dialog.open) return; // another dialog reopened synchronously before this queued close event fired
   dialog.className = "";
   succeedToken += 1;
   const back = menuReturn;
@@ -2800,6 +3105,12 @@ dialog.addEventListener("close", () => {
   if (backWho) {
     const root = state?.chats?.find((c) => c.who === backWho && c.base);
     const el = root && inList("more", root.id);
+    if (el?.checkVisibility()) el.focus({ preventScroll: true });
+  }
+  const backSettings = settingsReturn;
+  settingsReturn = null;
+  if (backSettings) {
+    const el = backSettings.isConnected ? backSettings : (phone.matches ? main.querySelector(".settings-open") : $("settings-open"));
     if (el?.checkVisibility()) el.focus({ preventScroll: true });
   }
 });
@@ -2816,7 +3127,7 @@ const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세�
 function pathTo(above) {
   const path = [];
   for (let x = above; x; x = chat(x.parent)) path.unshift(x);
-  return h("p", { class: "path" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+  return h("p", { class: "path", "aria-label": "현재 갈래 위치" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
 }
 /** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
 function newScreen({ id }) {
@@ -2840,15 +3151,15 @@ function newScreen({ id }) {
     }
   };
   const go = (to, label, target) => h("p", { class: "foot-note" }, h("span", {}, label), button(drafts.get(key)?.trim() ? `쓰던 글을 가지고 ${to}` : to, target, "small"));
-  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); location.replace(chatHash(there)); })
-    : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); location.replace(newHash(above.id)); })
+  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); replaceRoute(chatHash(there)); })
+    : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); replaceRoute(newHash(above.id)); })
       : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
-        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); location.replace(newHash(root.id)); })
+        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
           : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
             keepFresh(id, "");
-            if (route().key === draftKey(id)) location.replace(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { location.hash = chatHash(out.id); }]);
+            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { navigateTo(chatHash(out.id), { origin: "new" }); }]);
           } }));
-  return [head(newName(o), pathTo(above), cameFrom, avatar(above.who)),
+  return [branchHead(newName(o), headTop(above), null, cameFrom, rootAvatarLink(above.who)),
     h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
       h("div", { "data-drop": true, hidden: !sprouts[id] }, button("쓰던 글 지우기", () => { const { text } = sprouts[id]; keepFresh(id, ""); draw(true); toast("쓰던 글을 지웠어요.", ["되돌리기", () => { keepFresh(id, text, above.id); draw(true); }]); }, "small")),
       o.project && pastOf(o.project))), foot];
@@ -2925,10 +3236,11 @@ function chatScreen(data, route) {
         writeForm({ key, css: "composer", rows: 1, placeholder: `${c.who}에게 메시지`, label: "보내기", work: say, told: aimed.length ? "ends" : null, quick: true, pasteFiles: c.id, after: ({ out, it }) => saved(c.id, out, it, true),
           before: h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", title: `파일 첨부 (하나에 20MB, ${MOST_FILES}개까지)`, onclick: () => pickFiles(c.id) }, "+"),
           empty: staged.length ? () => toast("파일과 함께 보낼 말을 적어 주세요.") : undefined }));
-  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
+  const top = above ? headTop(above, movedOriginOf(c, data), false) : null;
+  const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
     { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [head(nameOf(c), sub, from ? taskHash(from) : cameFrom, avatar(c.who), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+  return [branchHead(nameOf(c), top, sub, from ? taskHash(from) : cameFrom, rootAvatarLink(c.who, c.id), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     standingBox(data),
@@ -3230,6 +3542,21 @@ async function lookCheckDialog(why = "") { // why: what was refused just now, sa
     asked.assistants.length ? asked.assistants.map(one) : h("p", { class: "calm" }, NOBODY),
   ], () => api("look_check", { basis: asked.basis, hidden: said() }).catch((err) => { if (err.told) lookCheckDialog(err.message); throw err; }), // refused: ask about what is there now
   () => toast("숨길 비서를 확인했어요."));
+}
+
+let settingsReturn = null;
+function settingsDialog(trigger = null) {
+  settingsReturn = trigger || (phone.matches ? main.querySelector(".settings-open") : $("settings-open"));
+  if (dialog.open) dialog.close();
+  dialog.className = "settings-dialog";
+  dialog.replaceChildren(h("div", { class: "menu" },
+    h("h2", { id: "dialog-title" }, "설정"),
+    h("button", { class: "looks-open", type: "button", "aria-haspopup": "dialog", onclick: () => looksDialog() },
+      h("b", {}, looksLabel()), h("small", {}, "비서 순서, 숨기기, 그림·테마색과 모양 제안을 관리해요.")),
+    h("button", { class: "version-open", type: "button", "aria-haspopup": "dialog", onclick: () => versionDialog() },
+      h("b", {}, "실행 버전 ›"), h("small", {}, "현재 실행 빌드, 배포 이력과 시각별 버전 조회를 확인해요.")),
+    button("닫기", () => dialog.close())));
+  dialog.showModal();
 }
 
 async function looksDialog() {
@@ -3771,11 +4098,194 @@ function unsentBox() {
 
 /* ---------- drawing ---------- */
 
-function route() {
-  const [screen, id, message, from] = location.hash.slice(1).split("/");
+function routeOfHash(hash) {
+  const [screen, id, message, from] = (hash || "").slice(1).split("/");
   if (screen === "new" && /^[HP]-\d+$/.test(id)) return { screen, id, key: draftKey(id) };
   return ["chat", "task"].includes(screen) && id ? { screen, id, message, from: /^T-\d+$/.test(from) ? from : null, key: `${screen}/${id}` } : { screen: "chats", key: "chats" };
 }
+function route() {
+  return routeOfHash(location.hash);
+}
+
+/* ---------- navigation history & per-entry scroll state ---------- */
+
+const NAV_VERSION = 1;
+const NAV_TAB_KEY = "galpi:nav:tab";
+const NAV_PLACES_KEY = "galpi:nav:places";
+const NAV_MAX_PLACES = 64;
+
+const navTabId = (() => {
+  try {
+    let id = sessionStorage.getItem(NAV_TAB_KEY);
+    if (!id) {
+      id = newOnce().slice(0, 16);
+      sessionStorage.setItem(NAV_TAB_KEY, id);
+    }
+    return id;
+  } catch {
+    return newOnce().slice(0, 16);
+  }
+})();
+
+const entryPlaces = new Map();
+function readNavPlaces() {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(NAV_PLACES_KEY) || "null");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    entryPlaces.clear();
+    for (const [k, v] of Object.entries(raw)) {
+      if (v && typeof v === "object") entryPlaces.set(k, v);
+    }
+  } catch { /* sessionStorage unavailable */ }
+}
+function writeNavPlaces() {
+  while (entryPlaces.size > NAV_MAX_PLACES) entryPlaces.delete(entryPlaces.keys().next().value);
+  try {
+    sessionStorage.setItem(NAV_PLACES_KEY, JSON.stringify(Object.fromEntries(entryPlaces)));
+  } catch { /* sessionStorage unavailable */ }
+}
+function saveNavPlace(entryId, snapshot) {
+  if (!entryId || !snapshot) return;
+  entryPlaces.delete(entryId);
+  entryPlaces.set(entryId, snapshot);
+  writeNavPlaces();
+}
+function clearNavPlaces() {
+  entryPlaces.clear();
+  try { sessionStorage.removeItem(NAV_PLACES_KEY); } catch { /* ignore */ }
+}
+readNavPlaces();
+
+const routeType = (r = route()) => (r.screen === "chats" ? "list" : r.screen);
+const isOwnNavState = (s) => Boolean(s && typeof s === "object" && s.galpiNav === NAV_VERSION && s.tabId === navTabId && typeof s.entryId === "string" && typeof s.seq === "number");
+let navCurrent = null, navSeqCounter = 0, navMode = "initial", navRestoredEntryId = null;
+let pendingNavOrigin = null, lastHandledHash = "", lastHandledEntryId = null;
+
+function newEntryId(seq) {
+  return `${navTabId}:${seq}:${newOnce().slice(0, 8)}`;
+}
+function makeNavState({ seq, entryId, r = route(), hash = location.hash, origin = "direct", parentSeq = null, canPopBack = false }) {
+  return {
+    galpiNav: NAV_VERSION,
+    tabId: navTabId,
+    seq,
+    entryId,
+    routeKey: r.key,
+    hash: hash || "",
+    type: routeType(r),
+    origin,
+    parentSeq,
+    canPopBack: Boolean(canPopBack),
+  };
+}
+function hydrateNavEntry(entry) {
+  if (!entry) return;
+  const snap = entryPlaces.get(entry.entryId);
+  if (!snap || snap.routeKey !== entry.routeKey) return;
+  if (entry.routeKey === "chats") {
+    if (typeof snap.listScrollTop === "number") listScroll.set("chats", snap.listScrollTop);
+    if (typeof snap.listFocus === "string") listFocus.set("chats", snap.listFocus);
+    if (typeof snap.turnExpanded === "boolean") turnExpanded = snap.turnExpanded;
+    if (typeof snap.diagOpen === "boolean") {
+      if (snap.diagOpen) opened.add("diag"); else opened.delete("diag");
+    }
+  } else if (entry.routeKey.startsWith("chat/") && snap.chatPlace) {
+    chatScroll.set(entry.routeKey.slice(5), snap.chatPlace);
+  }
+}
+function initNav() {
+  const r = route();
+  const existing = history.state;
+  if (isOwnNavState(existing) && existing.routeKey === r.key) {
+    navCurrent = existing;
+    navSeqCounter = Math.max(navSeqCounter, existing.seq);
+    navMode = "reload";
+    hydrateNavEntry(navCurrent);
+  } else {
+    navSeqCounter = 0;
+    navCurrent = makeNavState({ seq: 0, entryId: newEntryId(0), r, hash: location.hash, origin: "direct", parentSeq: null, canPopBack: false });
+    navMode = "initial";
+    try { history.replaceState(navCurrent, "", location.href); } catch { /* ignore */ }
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+}
+function syncNavFromHistory() {
+  const r = route();
+  const st = history.state;
+  if (isOwnNavState(st) && st.routeKey === r.key) {
+    navCurrent = st;
+    navSeqCounter = Math.max(navSeqCounter, st.seq);
+    navMode = "pop";
+    navRestoredEntryId = null;
+    hydrateNavEntry(navCurrent);
+  } else {
+    navSeqCounter += 1;
+    navCurrent = makeNavState({ seq: navSeqCounter, entryId: newEntryId(navSeqCounter), r, hash: location.hash, origin: "direct", parentSeq: null, canPopBack: false });
+    navMode = "initial";
+    try { history.replaceState(navCurrent, "", location.href); } catch { /* ignore */ }
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+}
+function isSameDestination(targetHash) {
+  const curHash = location.hash || "";
+  const nextHash = targetHash || "";
+  if (curHash === nextHash) return true;
+  if (routeOfHash(curHash).screen === "chats" && routeOfHash(nextHash).screen === "chats") return true;
+  return false;
+}
+function navigateTo(hash, opts = {}) {
+  const target = hash || "#chats";
+  if (isSameDestination(target)) {
+    const r = routeOfHash(target);
+    if (r.message) { sought = r.message; if (state) draw(true); }
+    else if (opts.refresh) refresh(true);
+    return false;
+  }
+  pendingNavOrigin = opts.origin || (navCurrent ? navCurrent.type : "in-app");
+  location.hash = target;
+  return true;
+}
+function replaceRoute(hash, opts = {}) {
+  const target = hash || "#chats";
+  const r = routeOfHash(target);
+  const prev = navCurrent;
+  const seq = prev ? prev.seq : 0;
+  const next = makeNavState({
+    seq,
+    entryId: newEntryId(seq),
+    r,
+    hash: target,
+    origin: opts.origin || prev?.origin || "direct",
+    parentSeq: prev ? prev.parentSeq : null,
+    canPopBack: Boolean(prev?.canPopBack),
+  });
+  try { history.replaceState(next, "", target); } catch { location.replace(target); return; }
+  navCurrent = next;
+  navMode = "replace";
+  navRestoredEntryId = null;
+  lastHandledHash = location.hash;
+  lastHandledEntryId = next.entryId;
+  applyRouteChange(prev?.hash || "");
+}
+function goBack(fallbackHash = "#chats") {
+  if (navCurrent?.canPopBack && history.length > 1) {
+    history.back();
+    return true;
+  }
+  navigateTo(fallbackHash, { origin: navCurrent ? navCurrent.type : "direct" });
+  return false;
+}
+window.galpiNav = Object.freeze({
+  route,
+  current: () => (navCurrent ? { ...navCurrent } : null),
+  canPopBack: () => Boolean(navCurrent?.canPopBack),
+  navigate: (hash, opts) => navigateTo(hash, opts),
+  replace: (hash, opts) => replaceRoute(hash, opts),
+  goBack: (fallback = "#chats") => goBack(fallback),
+  goHome: (opts) => navigateTo("#chats", { origin: opts?.origin || "home" }),
+});
 
 let current = null; // the answer of the server the screen shows
 const firstRead = new Map(); // chat -> what had been read when it was opened, so the "new" line stays put
@@ -3825,6 +4335,11 @@ function watchChatScroll(sc, pinned) {
         sc._pinned = false;
       }
     }, { passive: true });
+    // Opening or closing a fold changes what is below without a scroll: whether this is still the bottom is looked at again.
+    sc.addEventListener("toggle", () => {
+      sc._pinned = sc.scrollHeight - sc.clientHeight - sc.scrollTop <= BOTTOM_SLOP;
+      sc._pinnedTop = sc.scrollTop;
+    }, true);
   }
   chatScrollWatch = new ResizeObserver(() => syncPinnedBottom(sc));
   chatScrollWatch.observe(sc);
@@ -3898,6 +4413,17 @@ function restoreChatPlace(box, place) {
 }
 
 function saveViewPlace() {
+  for (const box of main.querySelectorAll("textarea[data-key]")) {
+    const k = box.dataset.key;
+    if (!k) continue;
+    if (k.startsWith("new/")) {
+      if (state && box.value !== (drafts.get(k) || "")) keepFresh(k.slice(4), box.value, origin(k.slice(4)).at?.id);
+    } else if (box.value !== (drafts.get(k) || "")) {
+      if (box.value) drafts.set(k, box.value);
+      else drafts.delete(k);
+    }
+  }
+  const entryId = navCurrent?.entryId;
   if (onScreen === "chats") {
     const sc = main.querySelector(".scroll");
     if (sc) listScroll.set(onScreen, sc.scrollTop);
@@ -3905,18 +4431,33 @@ function saveViewPlace() {
     const sel = spotSelector(active);
     if (sel) listFocus.set(onScreen, sel);
     else listFocus.delete(onScreen);
+    if (entryId && navCurrent.routeKey === "chats") {
+      saveNavPlace(entryId, {
+        routeKey: "chats",
+        listScrollTop: sc ? sc.scrollTop : (listScroll.get("chats") ?? 0),
+        listFocus: sel || null,
+        turnExpanded,
+        diagOpen: opened.has("diag"),
+      });
+    }
     return;
   }
   if (onScreen?.startsWith("chat/")) {
     const id = onScreen.slice(5), sc = main.querySelector(".scroll");
-    if (sc && !sc.classList.contains("early") && current?.chat?.id === id) chatScroll.set(id, captureChatPlace(sc));
+    if (sc && !sc.classList.contains("early") && current?.chat?.id === id) {
+      const place = captureChatPlace(sc);
+      chatScroll.set(id, place);
+      if (entryId && navCurrent.routeKey === onScreen) saveNavPlace(entryId, { routeKey: onScreen, chatPlace: place });
+    }
     return;
   }
   if (earlyData && earlyShown({ key: earlyData.key })) {
     const sc = main.querySelector(".scroll.early");
     if (sc) {
       const moved = Math.abs(sc.scrollTop - earlyData.restoredTop) > 2;
-      chatScroll.set(earlyData.id, moved ? captureChatPlace(sc) : earlyData.savedPlace);
+      const place = moved ? captureChatPlace(sc) : earlyData.savedPlace;
+      chatScroll.set(earlyData.id, place);
+      if (entryId && navCurrent.routeKey === earlyData.key) saveNavPlace(entryId, { routeKey: earlyData.key, chatPlace: place });
     }
   }
 }
@@ -3971,27 +4512,41 @@ function earlyComposerForm(c, key) {
   return form;
 }
 
+/** In what was read before: what the line under a message holds once the server has answered (bubbles), so that nothing moves then. Only what is
+ * always to be seen there is seen; the rest keeps its room. None of it can be pressed. */
+function rowRoom(m, adjacent, c, open, end) {
+  const mine = m.from === "user", room = (css, text) => h("span", { class: `room ${css}`, "aria-hidden": "true" }, text);
+  return [mine && (m.waiting ? !m.late && room("", m.read ? "읽음" : "아직 안 읽음") : m.how === "noted" && room("", m.asks_about ? "답을 기다리지 않기로 함" : "확인함")),
+    adjacent && room("link short-ref", "↩ 원문"),
+    open && !m.auto && (mine || m.from === c.who) && room("link act", "답장"),
+    open && room(`link act ${m.id === end ? "stays" : ""}`, "갈래로 이어가기"),
+    open && mine && m.how !== "taken" && !m.asks_about && !m.contact && room("link act", "작업으로 맡기기")];
+}
 /** Same outer shell as chatScreen while the server confirms current state: no stale actions, links, cards, files, or mark-read. */
 function earlyScreen(r, data) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = [];
+  const items = [], open = !c.archived && here; // as bubbles() has them
+  const end = data.messages.findLast((m) => m.from !== "system" && !m.threads.length && !(data.questions || []).some((q) => q.id === m.contact))?.id;
   let last = "";
-  for (const m of data.messages) {
+  for (const [i, m] of data.messages.entries()) {
     const label = day(new Date(m.at));
     if (label !== last) items.push(h("li", { class: "day" }, label));
     last = label;
+    const adjacent = m.from !== "user" && m.previews?.length === 1 && m.previews[0].id === data.messages[i - 1]?.id;
     if (m.from === "system") {
       items.push(h("li", { class: "moved off", "data-early": m.id, "data-message": m.id }, h("p", {}, h("span", { class: "name" }, m.began?.text || m.text)), h("time", {}, clock(new Date(m.at)))));
       continue;
     }
-    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from),
-      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))));
+    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(c.id, p)),
+      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), rowRoom(m, adjacent, c, open, end)), branches(m, data.tasks || {}, c.id)));
   }
   for (const li of items) { // a link or a button to copy, which the words themselves can hold
     for (const b of li.querySelectorAll("button")) b.remove();
-    for (const a of li.querySelectorAll("a")) a.replaceWith(...a.childNodes);
+    for (const a of li.querySelectorAll("a")) { // a quoted message and a way into a branch keep their look and room, and lead nowhere yet
+      a.replaceWith(...(a.matches(".quote, .branch") ? [h("div", { class: a.className }, ...a.childNodes)] : a.childNodes));
+    }
   }
   const startStub = word && (() => {
     const from = chat(word.chat), now = c.parent !== word.chat && chat(c.parent), text = word.text.length > 300 ? `${word.text.slice(0, 300)}…` : word.text;
@@ -4000,7 +4555,8 @@ function earlyScreen(r, data) {
       h("span", {}, text),
       now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
   })();
-  const sub = [above ? pathTo(above) : h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
+  const top = above ? headTop(above, movedOriginOf(c, data), true) : null;
+  const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
     : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", h("button", { class: "btn small", type: "button", disabled: true }, "다시 열기"))
       : h("footer", { class: "foot" },
@@ -4008,7 +4564,7 @@ function earlyScreen(r, data) {
         selected && h("div", { class: "tag replying", role: "status" }, h("span", { class: "quote" }, "↩ " + excerpt(selected)), h("button", { type: "button", disabled: true, "aria-label": "답장 취소" }, "×")),
         earlyComposerForm(c, key));
   return [
-    head(nameOf(c), sub, r.from ? taskHash(r.from) : cameFrom, avatar(c.who),
+    branchHead(nameOf(c), top, sub, r.from ? taskHash(r.from) : cameFrom, rootAvatarLink(c.who, c.id),
       walks(data) && walkButton(data, true),
       here && !c.archived && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작` }, sprout()),
       !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": "갈래 메뉴" }, "⋯")),
@@ -4033,12 +4589,13 @@ function syncEarlyPanel(r) {
   const wasBeside = document.body.classList.contains("beside");
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
+  applySidebarWidths();
   if (beside) {
-    if (!wasBeside || !$("panel").childElementCount) {
-      keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(data, button("접기", () => setFolded(true), "small"), true)));
+    if (!wasBeside || !$("panel-body").childElementCount) {
+      keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(data, button("접기", () => setFolded(true), "small"), true)));
     }
   } else {
-    $("panel").replaceChildren();
+    $("panel-body").replaceChildren();
   }
   if (walks(data)) {
     const btn = $("strip");
@@ -4212,7 +4769,7 @@ let pressed = false, pressedAt = 0; // a pointer is down: what is under it must 
 const composingIn = (box) => Boolean(box) && composing?.box === box && box.isConnected && document.activeElement === box && Date.now() - composing.at < STUCK;
 const calm = (box) => new Promise((go) => { const look = () => (composingIn(box) ? setTimeout(look, 100) : go()); look(); });
 /** What waited is drawn at once, after the last input of the syllable. */
-const resume = () => setTimeout(() => { if (later && !pressed && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
+const resume = () => setTimeout(() => { if (later && !pressed && !resizing && state && (onScreen === route().key || earlyShown(route()))) draw(); }, 50);
 document.addEventListener("selectionchange", () => {
   if (later && !pressed && !composingIn(composing?.box) && !String(getSelection()) && state && (onScreen === route().key || earlyShown(route()))) draw();
 });
@@ -4316,15 +4873,24 @@ function drawSidebarDiag() {
 function draw(force = false) {
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
-  if (same && !force && pressed && Date.now() - pressedAt < PRESS) { later = true; return; } // the click would be lost with what it began on
+  if (same && !force && (resizing || (pressed && Date.now() - pressedAt < PRESS))) { later = true; return; } // the click or resize would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
   const turnItems = myTurnItems(state);
   if (turnItems.length <= TURN_TOP) turnExpanded = false;
   document.title = turnItems.length ? `(${turnItems.length}) 갈피` : "갈피";
   $("give-open").hidden = !state.assistants.length;
+  const brandHome = $("brand-home");
+  if (brandHome) {
+    if (r.screen === "chats") brandHome.setAttribute("aria-current", "page");
+    else brandHome.removeAttribute("aria-current");
+  }
   moveFolds();
   const seat = r.screen === "new" ? r.key : r.id;
-  $("looks-open").textContent = looksLabel();
+  syncSettingsButton($("settings-open"));
+  if (dialog.open && dialog.classList.contains("settings-dialog")) {
+    const looksTitle = dialog.querySelector(".looks-open b");
+    if (looksTitle) looksTitle.textContent = looksLabel();
+  }
   drawSidebarTurn(turnItems);
   const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
@@ -4356,26 +4922,30 @@ function draw(force = false) {
     const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
     document.body.classList.toggle("beside", beside);
     $("panel").hidden = !beside;
+    applySidebarWidths();
     if (beside) {
-      if (before) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(before, button("접기", () => setFolded(true), "small"), true)));
-      else $("panel").replaceChildren(...loadingPanelBody(meta, button("접기", () => setFolded(true), "small")));
+      if (before) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(before, button("접기", () => setFolded(true), "small"), true)));
+      else $("panel-body").replaceChildren(...loadingPanelBody(meta, button("접기", () => setFolded(true), "small")));
     } else {
-      $("panel").replaceChildren();
+      $("panel-body").replaceChildren();
     }
     if (before) {
       main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
       fitBoxes(main);
       const sc = main.querySelector(".scroll.early");
-      const savedPlace = chatScroll.get(r.id) || { kind: "bottom" };
-      if (r.message && sc) {
+      const entrySnap = (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
+      const restoredEntryPlace = entrySnap?.routeKey === r.key ? entrySnap.chatPlace : null;
+      const savedPlace = restoredEntryPlace || chatScroll.get(r.id) || { kind: "bottom" };
+      const useTarget = Boolean(r.message && (!restoredEntryPlace || sought === r.message));
+      if (useTarget && sc) {
         const el = sc.querySelector(`[data-early="${CSS.escape(r.message)}"]`);
         if (el) el.scrollIntoView({ block: "center" });
         else sc.scrollTop = sc.scrollHeight;
       } else if (sc) {
         if (!restoreChatPlace(sc, savedPlace)) sc.scrollTop = sc.scrollHeight;
       }
-      if (sc) watchChatScroll(sc, !r.message && savedPlace.kind === "bottom");
-      earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches };
+      if (sc) watchChatScroll(sc, !useTarget && savedPlace.kind === "bottom");
+      earlyData = { key: r.key, id: r.id, data: before, restoredTop: sc ? sc.scrollTop : 0, savedPlace, wide: wide.matches, useTarget };
     } else {
       earlyData = null;
       main.replaceChildren(...loadingScreen(r));
@@ -4401,27 +4971,34 @@ function draw(force = false) {
   // Capture current scroll & focus BEFORE toggling #panel / body.beside so width changes cannot shift the anchor first.
   const scroll = main.querySelector(".scroll"), at = scroll?.scrollTop ?? 0;
   const wasEarly = earlyShown(r) && earlyData?.key === r.key;
+  const wasEarlyTarget = Boolean(wasEarly && earlyData?.useTarget);
+  const entrySnap = !same && (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
+  const restoredEntryPlace = entrySnap?.routeKey === r.key ? entrySnap.chatPlace : null;
   let placeToRestore = null;
   if (r.screen === "chat") {
     if (same && scroll) placeToRestore = captureChatPlace(scroll);
     else if (wasEarly && scroll) {
       const movedInEarly = Math.abs(scroll.scrollTop - earlyData.restoredTop) > 2;
       placeToRestore = movedInEarly ? captureChatPlace(scroll) : earlyData.savedPlace;
+    } else if (restoredEntryPlace) {
+      placeToRestore = restoredEntryPlace;
     } else if (chatScroll.has(r.id)) {
       placeToRestore = chatScroll.get(r.id);
     }
   }
   const active = main.contains(document.activeElement) ? document.activeElement : null, key = active?.dataset.key, caret = active?.selectionStart, writing = key && active.closest(".scroll") ? active.getBoundingClientRect().top : null; // in a card: it stays where it is, whatever comes above or below
   const held = (onScreen === r.key || wasEarly) && active?.matches("textarea[data-key]") ? active : null; // going elsewhere, nothing is held
+  const onFold = same && r.screen === "chat" ? foldTitle(active) : null;
   const under = same && $("drop"), low = under && (under.querySelector(".by-step") || under).scrollTop, was = under && placeOf(under.querySelector(".by-step") || under), spot = "a, button, summary", nth = active?.closest("#under") ? [...$("under").querySelectorAll(spot)].indexOf(active) : -1;
   const boxes = (onScreen === r.key || wasEarly) ? [...main.querySelectorAll("textarea[data-key]")].filter((b) => b.value.trim() && !b.dataset.key.startsWith("new/")) : []; // also right after something was sent, which may have ended the card a box was in; those of a new branch are kept anyway
   const moved = same ? wides().filter(([, el]) => el.scrollLeft || el === active).map(([key, el]) => [key, el.scrollLeft, el === active]) : [];
 
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
-  if (!same && !wasEarly) $("panel").replaceChildren();
-  if (beside) keepPlace($("panel"), () => $("panel").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
-  else $("panel").replaceChildren();
+  applySidebarWidths();
+  if (!same && !wasEarly) $("panel-body").replaceChildren();
+  if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
+  else $("panel-body").replaceChildren();
 
   const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
@@ -4445,6 +5022,7 @@ function draw(force = false) {
     }
   }
   if (same && active && !key && active.closest(".chats, .page, .home-wrap")) sameIn(main, active)?.focus({ preventScroll: true });
+  onFold?.()?.focus({ preventScroll: true });
   if (low && $("drop")) scrolls($("drop")).scrollTop = low;
   if ($("drop")) placeSteps(scrolls($("drop")), was);
   if (active?.id === "strip") $("strip")?.focus({ preventScroll: true });
@@ -4458,7 +5036,8 @@ function draw(force = false) {
   const body = main.querySelector(".scroll"), led = sought !== null && sought === r.message;
   const forceBottom = r.screen === "chat" && pinBottomFor === r.id;
   if (forceBottom) pinBottomFor = null;
-  const explicitTarget = (!same || led) && r.message && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
+  const suppressTarget = !led && ((wasEarly && !wasEarlyTarget) || Boolean(restoredEntryPlace));
+  const explicitTarget = !suppressTarget && (!same || led) && r.message && ((/^[DCRP]-/.test(r.message) && $(`ask-${r.message}`)) || main.querySelector(".target"));
   const newLine = !same && (!placeToRestore || placeToRestore.kind === "bottom") && !r.message && !forceBottom && main.querySelector(".new-line");
   const target = explicitTarget || newLine;
   if (led && target) sought = null;
@@ -4473,7 +5052,10 @@ function draw(force = false) {
     else if (placeToRestore) { if (!restoreChatPlace(body, placeToRestore)) body.scrollTop = body.scrollHeight; }
     else body.scrollTop = body.scrollHeight;
   } else if (same) body.scrollTop = at;
-  else if (r.screen === "chats" && listScroll.has(r.key)) body.scrollTop = listScroll.get(r.key);
+  else if (r.screen === "chats") {
+    const listTop = entrySnap?.routeKey === "chats" && typeof entrySnap.listScrollTop === "number" ? entrySnap.listScrollTop : listScroll.get(r.key);
+    if (typeof listTop === "number") body.scrollTop = listTop;
+  }
   if (key) {
     const box = main.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (box) {
@@ -4487,7 +5069,7 @@ function draw(force = false) {
       }
     }
   } else if (!same && r.screen === "chats" && (!document.activeElement || document.activeElement === document.body)) {
-    const sel = listFocus.get(r.key);
+    const sel = (entrySnap?.routeKey === "chats" && entrySnap.listFocus) || listFocus.get(r.key);
     if (sel) main.querySelector(sel)?.focus({ preventScroll: true });
   }
   if (r.screen === "chat" && body) {
@@ -4498,12 +5080,12 @@ function draw(force = false) {
     stopChatScrollWatch();
   }
   shown = onScreen = r.key;
+  if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
 }
 
-addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a conversation was opened from
-  const from = new URL(e.oldURL).hash, r = route();
-  saveViewPlace();
+function applyRouteChange(from) {
+  const r = route();
   if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = "#chats";
   if (sought !== r.message) sought = null;
   picked = null;
@@ -4522,6 +5104,65 @@ addEventListener("hashchange", (e) => { // "back" on a phone goes to the list a 
     }
   }
   refresh();
+}
+
+function onRouteTransition(oldHash = null) {
+  const st = history.state;
+  if (location.hash === lastHandledHash && isOwnNavState(st) && st.entryId === lastHandledEntryId) return;
+  const from = oldHash !== null ? oldHash : (navCurrent?.hash || "");
+  saveViewPlace();
+  const r = route();
+  if (isOwnNavState(st) && st.routeKey === r.key) {
+    navCurrent = st;
+    navSeqCounter = Math.max(navSeqCounter, st.seq);
+    navMode = "pop";
+    navRestoredEntryId = null;
+    hydrateNavEntry(navCurrent);
+  } else {
+    const origin = pendingNavOrigin || (navCurrent ? navCurrent.type : "in-app");
+    pendingNavOrigin = null;
+    navSeqCounter += 1;
+    const next = makeNavState({
+      seq: navSeqCounter,
+      entryId: newEntryId(navSeqCounter),
+      r,
+      hash: location.hash,
+      origin,
+      parentSeq: navCurrent ? navCurrent.seq : null,
+      canPopBack: Boolean(navCurrent),
+    });
+    try { history.replaceState(next, "", location.href); } catch { /* ignore */ }
+    navCurrent = next;
+    navMode = "push";
+    navRestoredEntryId = null;
+  }
+  lastHandledHash = location.hash;
+  lastHandledEntryId = navCurrent.entryId;
+  applyRouteChange(from);
+}
+
+// Only between entries of one hash: where the hash changes, "hashchange" follows, after the browser has dropped the focus of what is left.
+addEventListener("popstate", () => { if (location.hash === lastHandledHash) onRouteTransition(); });
+addEventListener("hashchange", (e) => onRouteTransition(new URL(e.oldURL).hash));
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target?.closest?.('a[href^="#"]');
+  if (!a) return;
+  const href = a.getAttribute("href");
+  if (a.classList.contains("back") && phone.matches) {
+    e.preventDefault();
+    goBack(href || "#chats");
+    return;
+  }
+  if (isSameDestination(href)) {
+    e.preventDefault();
+    const r = routeOfHash(href);
+    if (r.message) { sought = r.message; if (state) draw(true); }
+    return;
+  }
+  if (a.classList.contains("brand")) pendingNavOrigin = "home";
+  else if (a.closest(".sidebar, .home-wrap")) pendingNavOrigin = "list";
+  else if (navCurrent) pendingNavOrigin = navCurrent.type;
 });
 for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
@@ -4540,10 +5181,11 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
   else if (!asking && !resting() && Date.now() - askedAt >= (hearing && shownAt ? QUIET : waitingHere() ? SOON : EVERY)) refresh();
   else heed();
   // what waited for a pointer or a syllable that never said it was done is drawn now, without waiting for the next round
-  if (later && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
+  if (later && !resizing && (!pressed || Date.now() - pressedAt >= PRESS) && !composingIn(composing?.box) && state && (onScreen === route().key || earlyShown(route()))) draw();
   listen();
 }, 500);
 $("give-open").addEventListener("click", giveDialog);
-$("looks-open").addEventListener("click", looksDialog);
-$("version-open").addEventListener("click", versionDialog);
+$("settings-open").addEventListener("click", (e) => settingsDialog(e.currentTarget));
+bindResizeHandles();
+initNav();
 refresh();
