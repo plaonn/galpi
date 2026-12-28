@@ -2230,9 +2230,9 @@ function toCard(t, data) {
 }
 const panelBody = (data, closer) => [h("div", { class: "panel-head" }, h("div", {},
   h("h2", {}, walks(data) ? "걸음" : `이 대화의 작업 ${own(data).busy.length}`),
-  h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), taskList(data), purposeFoot(data)];
+  h("p", { class: "dim steps-count" }, walks(data) ? stepCounts(data) : "끝날 때까지 여기서 지켜봐요")), closer), walks(data) ? walkRoad(data) : taskList(data)];
 /** What the branch is after, one line that stays below the steps however far they are scrolled. */
-const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text);
+const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
 function taskList(data) {
   const { busy, done } = own(data), left = loose(data);
   const questions = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
@@ -2269,14 +2269,65 @@ function strip(data) {
     !walk && h("button", { class: `strip ${mine ? "mine" : busy.length ? "" : "still"}`, type: "button", id: "strip", "aria-expanded": String(down), "aria-controls": wide.matches ? "panel" : down ? "drop" : null, onclick: () => ($("drop") ? shut() : openPanel()) },
       h("b", {}, busy.length ? `작업 ${busy.length}` : mine ? "답할 질문" : `완료한 작업 ${done.length}`), mine > 0 && h("span", { class: "badge mine" }, `내 차례 ${mine}`), !mine && over > 0 && h("span", { class: "badge" }, `이야기 중 ${over}`),
       h("span", { class: "open-it" }, wide.matches ? "옆에 펼치기" : down ? "접기" : "펼치기")),
-    down && [h("section", { id: "drop", class: walk && "walk", "aria-label": walk ? "걸음과 작업" : "이 대화의 작업" }, taskList(data), purposeFoot(data)), h("div", { class: "veil", onclick: () => shut() })]);
+    down && [h("section", { id: "drop", class: walk && "walk", "aria-label": walk ? "걸음과 작업" : "이 대화의 작업" }, walk ? walkRoad(data) : taskList(data)), h("div", { class: "veil", onclick: () => shut() })]);
 }
-function footIcon() {
-  const make = (tag, attrs) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
-  const svg = make("svg", { viewBox: "0 0 16 16", width: 16, height: 16, fill: "currentColor", class: "foot-mark", "aria-hidden": "true" });
-  svg.append(make("path", { d: "M5 6.5c0-1.5 1.3-2.4 3.1-2.4s3.1 1 3.1 2.6c0 1.3-.8 2.2-.9 3.4H6c0-1.3-1-2.2-1-3.6Z" }), make("rect", { x: 6, y: 11, width: 4.3, height: 3.8, rx: 1.9 }),
-    make("circle", { cx: 4.3, cy: 3.4, r: 1 }), make("circle", { cx: 6.6, cy: 2, r: 1.1 }), make("circle", { cx: 9.3, cy: 1.9, r: 1.2 }), make("circle", { cx: 11.8, cy: 3, r: 1.2 }));
+const drawing = (tag, attrs) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+/** A pair of shoe prints going down the list: the narrow heel above, the wider forefoot below, one a little ahead of the other. */
+function footIcon(width = 20) {
+  const svg = drawing("svg", { viewBox: "0 0 18 25", width, height: width * 25 / 18, fill: "currentColor", class: "foot-mark", "aria-hidden": "true" });
+  for (const at of ["rotate(7 4 8)", "translate(18 9) scale(-1 1) rotate(7 4 8)"]) {
+    const shoe = drawing("g", { transform: at, class: "shoe" }); // a sole: a short heel cut flat, a long forefoot rounded at the toe
+    shoe.append(drawing("path", { d: "M1.7 4.3V2.4C1.7-.5 6.3-.5 6.3 2.4V4.3Z" }), drawing("path", { d: "M1.8 5.5H6.2C7.3 7.2 7.9 8.8 7.7 10.8C7.4 13.8 6 15.6 4.1 15.6C2 15.6.6 13.4.4 10.6C.3 8.6.8 6.9 1.8 5.5Z" }));
+    svg.append(shoe);
+  }
   return svg;
+}
+function goalIcon() {
+  const svg = drawing("svg", { viewBox: "0 0 18 18", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.6, class: "walk-goal", "aria-hidden": "true" });
+  svg.append(drawing("circle", { cx: 9, cy: 9, r: 7.6 }), drawing("circle", { cx: 9, cy: 9, r: 4 }), drawing("circle", { cx: 9, cy: 9, r: 1.3, fill: "currentColor" }));
+  return svg;
+}
+const sway = (y) => 6 * Math.sin(y * 2 * Math.PI / 150); // how far the road is off the middle of its lane, y from the top of the list
+/** The one road down the lane of the marks: through each of them, dashed as far as it has been walked, on to the goal below. Drawn again as the list moves under it. */
+function paintRoad(road) {
+  const line = road.querySelector(".road-line"), list = road.querySelector(".by-step"), steps = list?.querySelector(".progress-steps");
+  const base = road.getBoundingClientRect();
+  if (!base.height) return;
+  const marks = steps ? [...steps.querySelectorAll(":scope > li > details > summary > .walk-mark")] : [];
+  if (!marks.length) return line.replaceChildren();
+  const top = steps.getBoundingClientRect().top - base.top, view = list.getBoundingClientRect();
+  const spots = marks.map((mark) => {
+    const r = mark.getBoundingClientRect(), y = r.top + r.height / 2 - base.top, icon = mark.firstElementChild;
+    icon.style.transform = `translateX(${sway(y - top).toFixed(1)}px)`;
+    return { y, gap: icon.getBoundingClientRect().height / 2 + 2, x: r.left + r.width / 2 - base.left, past: Boolean(mark.closest("li.way-past")) };
+  });
+  const x = (y) => (spots[0].x + sway(y - top)).toFixed(1), goal = road.querySelector(".walk-goal")?.getBoundingClientRect();
+  const low = view.bottom - base.top, to = goal ? low - 12 : Math.min(spots.at(-1).y, low), split = spots.find((s) => !s.past)?.y ?? Infinity;
+  const d = { past: "", next: "" };
+  let pen = null;
+  for (let y = Math.max(spots[0].y, view.top - base.top); y <= to; y = y < to ? Math.min(y + 3, to) : to + 1) {
+    const way = y < split ? "past" : "next";
+    if (spots.some((s) => Math.abs(y - s.y) < s.gap)) { pen = null; continue; } // the mark itself stands there
+    d[way] += `${pen === way ? "L" : "M"}${x(y)} ${y.toFixed(1)}`;
+    pen = way;
+  }
+  if (goal) {
+    const gx = (goal.left + goal.width / 2 - base.left).toFixed(1), gy = goal.top - base.top - 1, mid = ((to + gy) / 2).toFixed(1);
+    d[split === Infinity ? "past" : "next"] += `M${x(to)} ${to.toFixed(1)}C${x(to)} ${mid} ${gx} ${mid} ${gx} ${gy.toFixed(1)}`;
+  }
+  line.replaceChildren(...Object.entries(d).filter(([, path]) => path).map(([way, path]) => drawing("path", { class: `road-${way}`, d: path })));
+}
+/** The list of steps with what the branch is after below it, and the road that leads there, in the colour of the assistant. */
+function walkRoad(data) {
+  const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data);
+  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
+  if (own?.line) road.style.setProperty("--hue", own.line);
+  const again = new ResizeObserver(() => paintRoad(road)); // also when it first comes on the screen, and when a step is opened
+  again.observe(road);
+  const steps = list.querySelector(".progress-steps");
+  if (steps) again.observe(steps);
+  list.addEventListener("scroll", () => paintRoad(road), { passive: true });
+  return road;
 }
 /** In the header of a branch with steps: how many of them are done, and the way into them. */
 function walkButton(data) {
@@ -2284,7 +2335,7 @@ function walkButton(data) {
   return h("button", { class: "btn walk-btn", type: "button", id: "strip", "aria-expanded": String(open), "aria-controls": panelShown(data) ? "panel" : open ? "drop" : null,
     "aria-label": `걸음 완료 ${said}${mine ? `, 내 차례 ${mine}` : ""}`, title: "걸음",
     onclick: () => (panelShown(data) ? setFolded(true) : $("drop") ? shut() : openPanel()) },
-    footIcon(), h("b", {}, said), mine > 0 && h("span", { class: "badge mine" }, mine));
+    footIcon(15), h("b", {}, said), mine > 0 && h("span", { class: "badge mine" }, mine));
 }
 /** Folds it up where it is. Nothing else is drawn again, so the conversation and the keyboard stay where they were. */
 function shut() {
@@ -2578,7 +2629,7 @@ function stepItem(x, data, rank, lead, together) {
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
   const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
   const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
-  return h("li", { value: x.sequence, "data-step": x.step, class: `${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}` },
+  return h("li", { value: x.sequence, "data-step": x.step, class: `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}` },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
       h("summary", {},
         h("span", { class: "walk-no" }, lead && x.sequence),

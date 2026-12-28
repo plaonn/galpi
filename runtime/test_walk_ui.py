@@ -15,6 +15,21 @@ CONTRAST = """(e) => {
 SHOWN = """(row) => { const list = row.closest('.by-step').getBoundingClientRect(), r = row.getBoundingClientRect(); return r.top >= list.top - 1 && r.bottom <= list.bottom + 1; }"""
 
 
+# The road as drawn: how far its nearest point is from each mark in view, how many of its points lie on words, and how far it ends from the goal.
+ROAD = """(road) => {
+  const base = road.getBoundingClientRect(), list = road.querySelector('.by-step').getBoundingClientRect(), points = [];
+  for (const path of road.querySelectorAll('.road-line path')) for (let n = 0, all = path.getTotalLength(); n <= all; n += 2) { const p = path.getPointAtLength(n); points.push([p.x + base.left, p.y + base.top]); }
+  const inside = (r) => points.filter(([x, y]) => x > r.left && x < r.right && y > r.top && y < r.bottom && y < list.bottom).length;
+  let words = 0;
+  const walk = document.createTreeWalker(road.querySelector('.by-step'), NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) { const t = walk.currentNode, range = document.createRange(); range.selectNodeContents(t); if (t.parentElement.checkVisibility()) for (const r of range.getClientRects()) words += inside({ left: r.left, right: Math.min(r.right, t.parentElement.getBoundingClientRect().right), top: r.top, bottom: r.bottom }); }
+  const far = [...road.querySelectorAll('.walk-mark > *')].map((m) => m.getBoundingClientRect()).filter((r) => r.top > list.top + 20 && r.bottom < list.bottom - 20)
+    .map((r) => Math.min(...points.map(([x, y]) => Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2)) - r.height / 2)));
+  const goal = road.querySelector('.walk-goal')?.getBoundingClientRect(), end = goal && Math.min(...points.map(([x, y]) => Math.hypot(x - (goal.left + goal.width / 2), y - goal.top)));
+  return { words, far: Math.max(0, ...far), marks: far.length, end, past: road.querySelectorAll('.road-past').length, next: road.querySelectorAll('.road-next').length };
+}"""
+
+
 class Walk(Page):
     PURPOSE = "합성 여행을 무리 없이 다녀오기 " * 8
 
@@ -62,7 +77,7 @@ class Walk(Page):
                     self.assertEqual(page.locator(".walk-more:visible").count(), 0)
                     foot = page.locator(".walk-purpose")
                     self.assertLess(foot.bounding_box()["height"], 45)
-                    self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.scrollWidth > e.clientWidth"))
+                    self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.lastChild.scrollWidth > e.lastChild.clientWidth"))
                     self.assertGreater(page.locator(".by-step").evaluate("(e) => e.scrollHeight - e.clientHeight"), 0)
                     self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
@@ -141,6 +156,45 @@ class Walk(Page):
         self.assertTrue(late)
         self.assertIn(late, line.locator(".badge.bad").all_inner_texts())
         self.assertEqual(page.locator(".walk-more:visible").count(), 0)
+
+    def road(self, page, **want):
+        page.locator(".road-line path").first.wait_for(state="attached")
+        page.wait_for_timeout(100)  # a frame after what moved it
+        got = page.locator(".walk-road").evaluate(ROAD)
+        self.assertEqual(got["words"], 0, got)
+        self.assertLess(got["far"], 7, got)
+        self.assertLess(got["end"], 3, got)
+        for key, value in want.items():
+            self.assertEqual(got[key], value, got)
+        return got
+
+    def test_pairs_and_one_road_to_the_goal_that_follows_the_list(self):
+        branch = self.branch()
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "add", "text": "함께 가", "sequence": 31}, {"do": "add", "text": "함께 나", "sequence": 31}])
+        for width in (320, 390, 1280):
+            with self.subTest(width=width):
+                page = self.open(branch, width)
+                self.assertGreater(self.road(page, past=1, next=1)["marks"], 5)
+                shoes = page.locator(".walk-mark .foot-mark").first.locator(".shoe").evaluate_all("(all) => all.map((e) => e.getBoundingClientRect().toJSON())")
+                self.assertEqual(len(shoes), 2)
+                self.assertTrue(shoes[0]["x"] < shoes[1]["x"] and shoes[0]["y"] < shoes[1]["y"])
+                page.locator(".progress-steps li.on summary").click()
+                self.road(page)
+                page.locator(".by-step").evaluate("(e) => { e.scrollTop = e.scrollHeight; }")
+                self.road(page)
+                page.context.close()
+
+    def test_all_done_is_walked_to_the_goal_and_no_steps_leave_no_road(self):
+        branch = self.branch(many=3, doing=3)
+        self.status(branch, 3, "done")
+        page = self.open(branch, 390)
+        self.road(page, past=1, next=0)
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [{"do": "remove", "step": x["step"]} for x in out["steps"]])
+        self.poke(page)
+        page.locator(".road-line path").first.wait_for(state="detached")
+        self.assertEqual(page.locator(".walk-goal").count(), 1)
 
     def test_parallel_steps_are_dots_under_one_number_and_a_branch_without_steps_keeps_its_line(self):
         branch = self.branch(many=1, doing=1)
