@@ -202,6 +202,8 @@ class Tree(Page):
                 self.assertTrue(left[0] + 15 < left[1] and left[1] + 15 < left[2], left)
                 page.goto(self.url + f"#chat/{trip}")
                 page.locator("#ask-D-1").wait_for()
+                # The card may be that of what was read before; a step opened there is closed again when the answer is drawn.
+                page.locator("#main .scroll.early").wait_for(state="detached")
                 self.assertEqual(page.locator("#panel").is_visible(), width == 1440)
                 if width < 1440:
                     self.assertRegex(page.locator("#strip").inner_text(), r"0/2\s+1")
