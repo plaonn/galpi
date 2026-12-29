@@ -658,7 +658,7 @@ class MobileNav(test_ui.Page):
 
         # Trigger live refresh while panel is open -> list shows unread, /api/seen/A MUST NOT be called!
         page.evaluate("() => refresh(true)")
-        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .mail.is-new').wait_for(timeout=5000)
+        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
 
@@ -686,7 +686,7 @@ class MobileNav(test_ui.Page):
         m2 = self.c.read(br_a)["waiting"][-1]["id"]
         self.c.reply("elm", br_a, [m2], "패널 뒤에 도착한 새 답장 2", "answered")
         page.evaluate("() => refresh(true)")
-        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .mail.is-new').wait_for(timeout=5000)
+        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
 
@@ -707,7 +707,7 @@ class MobileNav(test_ui.Page):
         m3 = self.c.read(br_a)["waiting"][-1]["id"]
         self.c.reply("elm", br_a, [m3], "언폴드 전 도착 답장", "answered")
         page.evaluate("() => refresh(true)")
-        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .mail.is-new').wait_for(timeout=5000)
+        page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
 
