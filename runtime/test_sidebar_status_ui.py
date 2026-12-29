@@ -121,13 +121,14 @@ class SidebarStatusInWebKit(SidebarStatus):
 
 
 # A synthetic list far larger than a real one, drawn once: what is on it, and how often a row's `parent` was read while working it out.
-LARGE = """([shape, size]) => {
+LARGE = """([shape, size, kept]) => {
+  tree.kept = Boolean(kept);
   const base = state.chats.find((c) => c.base);
   let reads = 0;
   const made = [base];
   for (let i = 0; i < size; i++) {
     const last = i === size - 1, parent = shape === "wide" || !i ? base.id : made[i].id;
-    const c = { id: `H-${1000 + i}`, who: base.who, base: false, title: `합성 ${i}`, archived: shape !== "wide" && !last, turns: 0, unread: last ? 2 : 0, active: 0, moved_at: base.moved_at, last_word: null };
+    const c = { id: `H-${1000 + i}`, who: base.who, base: false, title: `합성 ${i}`, archived: shape === "wide" ? i % 2 === 0 : !last, turns: 0, unread: last ? 2 : 0, active: 0, moved_at: base.moved_at, last_word: null };
     Object.defineProperty(c, "parent", { enumerable: true, get: () => (reads++, parent) });
     made.push(c);
   }
@@ -144,14 +145,47 @@ LARGE = """([shape, size]) => {
 class LargeSidebar(SidebarBase):
     def test_one_drawing_goes_through_a_deep_or_wide_tree_a_bounded_number_of_times(self):
         page, errors, row = self.open_at(1280)
-        for shape, size in (("deep", 400), ("folded", 400), ("wide", 3000)):
-            with self.subTest(shape=shape, size=size):
-                got = page.evaluate(LARGE, [shape, size])
-                # Every one is on it: a chain stays because its end is in use (and, folded, has something unread).
-                self.assertEqual((got["rows"], got["total"]), (size + 1, f"하위 갈래 {size}개"))
-                self.assertLessEqual(got["reads"], 8 * size, got)
+        # A chain is all on it because its end is in use (and, folded, has something unread), but the ones put away are counted only when asked for.
+        for shape, size, off, rows in (("deep", 400, 1, 401), ("folded", 400, 1, 401), ("wide", 3000, 1500, 1501)):
+            for kept, total, shown in ((False, off, rows), (True, size, size + 1)):
+                with self.subTest(shape=shape, size=size, kept=kept):
+                    got = page.evaluate(LARGE, [shape, size, kept])
+                    self.assertEqual((got["rows"], got["total"]), (shown, f"하위 갈래 {total}개"))
+                    self.assertLessEqual(got["reads"], 8 * size, got)
         self.assertEqual(errors, [])
         page.context.close()
+
+    def test_those_put_away_are_counted_only_while_they_are_asked_to_be_seen(self):
+        ids = self.grow("보관만", ("지난 일", "보관만"), "섞임", ("살아 있음", "섞임"), ("지난 갈래", "섞임"), ("그 아래 활성", "지난 갈래"))
+        for chat in ids.values():
+            self.c.seen(chat, 1 << 40)
+        for name in ("지난 일", "지난 갈래"):
+            self.c.change("user", ids[name], archived=True, anyway=True)
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+
+                def counts(name):
+                    badge = row(name).locator(".num.kids")
+                    return [(badge.inner_text(), badge.get_attribute("aria-label"))] if badge.count() else []
+
+                def both(mixed, only):
+                    self.assertEqual((counts("섞임"), counts("보관만")), (mixed, only))
+                    fold = row("섞임").locator(".arrow")
+                    fold.click()
+                    self.assertEqual((fold.get_attribute("aria-expanded"), counts("섞임")), ("false", mixed))
+                    fold.click()
+                    self.assertEqual((fold.get_attribute("aria-expanded"), counts("섞임")), ("true", mixed))
+
+                both([("2", "하위 갈래 2개")], [])  # the one in use, and the one in use below a branch put away
+                page.locator(".keep input:visible").click()
+                row("지난 일").wait_for()
+                both([("3", "하위 갈래 3개")], [("1", "하위 갈래 1개")])
+                page.locator(".keep input:visible").click()
+                row("지난 일").wait_for(state="detached")
+                both([("2", "하위 갈래 2개")], [])
+                self.assertEqual(errors, [])
+                page.context.close()
 
 
 @unittest.skipUnless(sync_playwright, 'playwright is not installed')

@@ -1939,7 +1939,7 @@ const projectionOpen = new Map();
 /** The tree as one drawing of the list reads it, worked out once: asking all conversations again at every row, and again for all below it, takes too long
  * where there are many. A branch put away is shown (inTree) when the user wants to see those too, while it is open, and for as long as one still in use
  * hangs below it. Branches that are only first words so far (drafts) are there as long as they are written, an empty one only while it is on the screen.
- * needed: what a folded one does not fold away. total: all below, shown or not. */
+ * needed: what a folded one does not fold away. total: all below, folded or not; one put away counts only where those are asked to be seen, those below it count all the same. */
 function treeIndex(current) {
   const byId = new Map(state.chats.map((c) => [c.id, c])), kids = new Map(), drafts = new Map(), total = new Map(), shown = new Set(), needed = new Set(), order = [];
   const add = (map, key, value) => (map.get(key) || map.set(key, []).get(key)).push(value);
@@ -1949,7 +1949,7 @@ function treeIndex(current) {
   for (let i = 0; i < order.length; i++) for (const x of below(order[i])) order.push(x);
   for (let i = order.length - 1; i >= 0; i--) { // the ones below first
     const c = order[i], under = below(c);
-    total.set(c.id, under.reduce((n, x) => n + 1 + total.get(x.id), 0));
+    total.set(c.id, under.reduce((n, x) => n + Number(tree.kept || !x.archived) + total.get(x.id), 0));
     if (!c.archived || tree.kept || c.id === current || drafts.has(c.id) || under.some((x) => shown.has(x.id))) shown.add(c.id);
     if (way.has(c.id) || c.turns > 0 || c.unread > 0 || c.pinned || under.some((x) => shown.has(x.id) && needed.has(x.id))) needed.add(c.id);
   }

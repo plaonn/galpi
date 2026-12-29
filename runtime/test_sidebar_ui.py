@@ -424,7 +424,7 @@ class RecursiveFold(SidebarBase):
         self.assertEqual(row("F").locator(".unread-count.has-unread").count(), 1)
         self.assertEqual(row("H").locator(".action-mark").count(), 1)
         self.assertEqual(page.locator(".chats .under").count(), 0)
-        self.assertEqual(row("A").locator(".num.kids").inner_text(), "8")
+        self.assertEqual(row("A").locator(".num.kids").inner_text(), "7")  # B is put away: on the way, not counted
         after = {c["id"]: (c["unread"], c["archived"]) for c in self.c.state()["chats"] if c["id"] in ids.values()}
         self.assertEqual(after, before)
         self.assertEqual(errors, [])
