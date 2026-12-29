@@ -1945,8 +1945,8 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, 
   const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id)), some = shown.some((y) => y.flat);
   const [hidden, count] = inside(rest, current, new Set(shown.map((y) => y.x.id)));
   const walk = c.walk && WALK[c.walk];
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
-    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, !c.base && ring(c.walk));
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
@@ -1958,10 +1958,10 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, 
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
   const places = marks({ turns: c.turns, unread: c.unread }, hidden);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
-    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, ring(c.walk))),
-    h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
+    arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
+    h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
     count,
-    c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
+    c.base && h("span", { class: "acts" }, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
   all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x, flat }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, flat)))));
