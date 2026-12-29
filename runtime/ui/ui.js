@@ -5571,16 +5571,39 @@ function watchResponsive(nodes) {
   rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
   fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
 }
-new MutationObserver((changes) => {
+// The mobile home list is a direct child of .home-wrap inside the main scroll.
+// Inspect only those direct children when main replaces its screen; a chat's
+// potentially large message subtree is never searched for responsive rows.
+function mobileLists(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  if (node.matches(".chats")) return [node];
+  const homes = node.matches(".home-wrap") ? [node] : node.matches(".scroll")
+    ? [...node.children].filter((el) => el.matches(".home-wrap")) : [];
+  return homes.flatMap((home) => [...home.children].filter((el) => el.matches(".chats")));
+}
+const responsiveMutations = new MutationObserver((changes) => {
   const added = new Set(), removed = new Set();
   for (const change of changes) {
-    for (const node of change.addedNodes) for (const el of responsiveNodes(node)) added.add(el);
-    for (const node of change.removedNodes) for (const el of responsiveNodes(node)) removed.add(el);
+    const target = change.target;
+    const inList = target === $("chats") || Boolean(target.closest(".chats"));
+    const atMobileListParent = target === main || target.matches(".home-wrap") ||
+      (target.matches(".scroll") && target.parentElement === main);
+    if (!inList && !atMobileListParent) continue;
+    const collect = (nodes, out) => {
+      for (const node of nodes) {
+        const roots = inList ? [node] : mobileLists(node);
+        for (const root of roots) for (const el of responsiveNodes(root)) out.add(el);
+      }
+    };
+    collect(change.addedNodes, added);
+    collect(change.removedNodes, removed);
   }
   for (const el of removed) if (!el.isConnected && responsiveRows.delete(el)) responsiveWatch.unobserve(el);
   watchResponsive([...added]);
-}).observe(document.body, { childList: true, subtree: true });
-watchResponsive(responsiveNodes(document.body));
+});
+responsiveMutations.observe($("chats"), { childList: true, subtree: true });
+responsiveMutations.observe(main, { childList: true, subtree: true });
+watchResponsive([...responsiveNodes($("chats")), ...[...main.children].flatMap(mobileLists).flatMap(responsiveNodes)]);
 bindResizeHandles();
 initNav();
 refresh();

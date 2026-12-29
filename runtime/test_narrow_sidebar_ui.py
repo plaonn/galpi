@@ -267,6 +267,62 @@ class NarrowSidebarRows(SidebarBase):
         self.again(page)
         page.wait_for_function("() => window.observedRows.size > 0 && [...window.observedRows].every(e => e.isConnected)")
 
+    def test_responsive_scans_only_lists_on_chat_updates_and_list_replacement(self):
+        ids = self.grow("관찰갈래", ("깊은 관찰갈래", "관찰갈래"))
+        ctx = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True)
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.add_init_script("""(() => {
+          window.chatScans = 0; window.observedRows = new Set();
+          const query = Element.prototype.querySelectorAll;
+          Element.prototype.querySelectorAll = function(selector) {
+            if (selector === '.chats, .branch-row' && (this.matches('.scan-probe') || this.closest('.scan-probe') || this.querySelector('.scan-probe'))) window.chatScans++;
+            return query.call(this, selector);
+          };
+          const observe = ResizeObserver.prototype.observe, unobserve = ResizeObserver.prototype.unobserve;
+          ResizeObserver.prototype.observe = function(el, ...args) { if (el.matches('.branch-row')) window.observedRows.add(el); return observe.call(this, el, ...args); };
+          ResizeObserver.prototype.unobserve = function(el) { window.observedRows.delete(el); return unobserve.call(this, el); };
+        })()""")
+        page.goto(self.url + f"#chat/{ids['관찰갈래']}")
+        page.locator("#main .messages").wait_for()
+        # An ordinary large message subtree is added and then removed on separate turns.
+        page.evaluate("""() => {
+          const el = document.createElement('div'); el.className = 'scan-probe';
+          el.innerHTML = '<span>합성 대화</span>'.repeat(1000);
+          document.querySelector('#main .messages').append(el);
+        }""")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(r))")
+        page.evaluate("() => document.querySelector('.scan-probe').remove()")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(r))")
+        self.assertEqual(page.evaluate("window.chatScans"), 0)
+        page.evaluate("""() => {
+          const el = document.createElement('div'); el.className = 'scan-probe';
+          el.innerHTML = '<span>합성 대화</span>'.repeat(1000);
+          document.querySelector('#main .messages').append(el);
+        }""")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(r))")
+        self.c.say(ids["관찰갈래"], "합성 대화 갱신")
+        self.again(page)
+        page.get_by_text("합성 대화 갱신", exact=True).first.wait_for()
+        self.assertEqual(page.evaluate("window.chatScans"), 0)
+
+        # A real desktop list redraw and mobile home replacement both register new
+        # rows and release the detached rows, without a separate list action.
+        page.evaluate("() => location.hash = '#chats'")
+        page.locator("#main .home-wrap .chats .branch-row").first.wait_for()
+        page.wait_for_function("() => [...document.querySelectorAll('#main .chats .branch-row')].every(e => window.observedRows.has(e))")
+        page.evaluate("() => { window.oldRows = [...document.querySelectorAll('#chats .branch-row, #main .chats .branch-row')]; }")
+        self.c.pin(ids["관찰갈래"], True)
+        self.again(page)
+        page.wait_for_function("""() => window.oldRows.every(e => !e.isConnected && !window.observedRows.has(e)) &&
+          [...document.querySelectorAll('#chats .branch-row, #main .chats .branch-row')].every(e => window.observedRows.has(e))""")
+        self.assertGreater(page.locator("#main .home-wrap .chats .branch-row").count(), 0)
+        page.evaluate("() => { window.mobileRows = [...document.querySelectorAll('#main .chats .branch-row')]; }")
+        page.evaluate("id => location.hash = `#chat/${id}`", ids["관찰갈래"])
+        page.locator("#main .messages").wait_for()
+        page.wait_for_function("() => window.mobileRows.every(e => !e.isConnected && !window.observedRows.has(e))")
+        self.assertEqual(page.evaluate("window.chatScans"), 0)
+
     def test_compact_actions_hover_focus_no_shift_and_menu_actions_preserve_data(self):
         ids = self.grow("상위갈래", ("중간갈래", "상위갈래"), ("깊은갈래", "중간갈래"))
         for name in ("상위갈래", "중간갈래", "깊은갈래"):
