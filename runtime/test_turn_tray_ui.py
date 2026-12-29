@@ -72,7 +72,14 @@ class TurnTray(SidebarBase):
         self.assertEqual(page.evaluate(PLACE), place)
         room = lambda: page.evaluate("parseFloat(document.getElementById('chats').style.getPropertyValue('--hold')) || 0")
         self.assertGreater(room(), 0)
-        self.scroll(page, 0)
+        # scrollTop changes synchronously, but its scroll event (and trimHold) need a rendering turn.
+        page.evaluate("""() => new Promise((resolve, reject) => {
+          const list = document.getElementById('chats');
+          const timer = setTimeout(() => reject(new Error('list did not scroll')), 8000);
+          list.addEventListener('scroll', () => { clearTimeout(timer); resolve(); }, { once: true });
+          list.scrollTop = 0;
+        })""")
+        self.assertEqual(page.evaluate("document.getElementById('chats').scrollTop"), 0)
         self.assertEqual(room(), 0)
         self.ask(3)
         self.again(page)
