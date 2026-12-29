@@ -582,6 +582,8 @@ class ForcedColors(SidebarBase):
         page, errors, row = self.open_at(1200, forced_colors="active")
         self.assertTrue(page.evaluate("matchMedia('(forced-colors: active)').matches"))
         self.assertEqual({b for b in row("여행").locator(".marks .action-mark").evaluate_all("(all) => all.map((e) => getComputedStyle(e).outlineStyle)")}, {"solid"})
+        light = row("여행").locator(".walk-ring").evaluate("(e) => [getComputedStyle(e).backgroundImage, getComputedStyle(e).outlineStyle]")
+        self.assertEqual(light, ["none", "solid"])  # a forced colour says no state, so only that there are steps
         self.assertEqual(errors, [])
 
 

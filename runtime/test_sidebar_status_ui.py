@@ -1,5 +1,9 @@
 """Synthetic sidebar status and conversation read-boundary regressions."""
+import io
+import re
 import unittest
+
+from PIL import Image
 from test_ui import Page, sync_playwright
 from test_sidebar_ui import SidebarBase
 from test_chat import ChatCase
@@ -77,6 +81,70 @@ class SidebarStatus(SidebarBase):
         self.assertIn('하위 새 메시지 10', got[2])
         self.assertIn('미확인', got[2])
         self.assertEqual(got[3], '하위 내 차례 2')
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_what_waits_for_the_user_outweighs_what_is_new_on_every_background(self):
+        ids = self.grow('둘 다')
+        self.c.seen(ids['둘 다'], 1 << 40)
+        self.c.contact('elm', 'question', '합성 확인', '합성 내용', '', chat=ids['둘 다'])
+        for width in (390, 1280):
+            page, errors, row = self.open_at(width)
+            got = row('둘 다').evaluate("""r => { const c = (e, k) => getComputedStyle(e)[k], a = r.querySelector('.action-mark'), u = r.querySelector('.unread-count');
+              const probe = document.createElement('i'); document.body.append(probe);
+              const token = name => { probe.style.color = `var(${name})`; return c(probe, 'color'); };
+              const out = {action: c(a, 'backgroundColor'), glyph: c(a, 'color'), newFill: c(u, 'backgroundColor'), newInk: c(u, 'color'),
+                behind: [token('--soft'), token('--bg'), token('--surface'), 'rgb(240, 236, 227)']};  // the list, the phone's list, the open row, the row pointed at
+              probe.remove(); return out; }""")
+            lum = lambda c: sum(w * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                                for w, v in zip((.2126, .7152, .0722), map(float, re.findall(r'[\d.]+', c)[:3])))
+            ratio = lambda a, b: (max(lum(a), lum(b)) + .05) / (min(lum(a), lum(b)) + .05)
+            for part in ('action', 'glyph', 'newFill', 'newInk'):
+                self.assertRegex(got[part], r'^rgb\(', (part, got))  # opaque: a colour that did not resolve is see-through
+            for behind in got['behind']:
+                with self.subTest(width=width, behind=behind):
+                    self.assertGreaterEqual(ratio(got['action'], behind), 4.5, got)
+                    self.assertGreater(ratio(got['action'], behind), ratio(got['newInk'], behind), got)
+                    self.assertGreater(ratio(got['action'], behind), 4 * ratio(got['newFill'], behind), got)
+            self.assertGreaterEqual(ratio(got['glyph'], got['action']), 4.5, got)
+            self.assertGreaterEqual(ratio(got['newInk'], got['newFill']), 4.5, got)
+            self.assertEqual(errors, [])
+            page.context.close()
+
+    def test_the_walk_is_a_soft_light_behind_the_node_and_its_lines(self):
+        ids = self.grow('할 것', ('할 것 아래', '할 것'), '하는 것', ('하는 것 아래', '하는 것'), '끝난 것', ('끝난 것 아래', '끝난 것'), '없는 것')
+        page, errors, row = self.open_at(1280, device_scale_factor=2)
+        page.evaluate("""() => { for (const [title, walk] of [['할 것', 'todo'], ['하는 것', 'doing'], ['끝난 것', 'done']]) state.chats.find(c => c.title === title).walk = walk;
+          listed = ''; draw(true); }""")
+        colours = []
+        for name, walk in (('할 것', 'todo'), ('하는 것', 'doing'), ('끝난 것', 'done')):
+            glow = row(name).locator('.walk-ring')
+            got = glow.evaluate("""e => { const s = getComputedStyle(e);
+              return [s.borderTopWidth, s.outlineStyle, s.backgroundImage.startsWith('radial-gradient'), s.animationName, s.color, s.zIndex,
+                getComputedStyle(e.parentElement).zIndex, getComputedStyle(e.closest('.chats')).isolation]; }""")
+            self.assertEqual(got[:4], ['0px', 'none', True, 'walk-glow' if walk == 'doing' else 'none'])
+            self.assertEqual(got[5:], ['-1', 'auto', 'isolate'])
+            colours.append(got[4])
+            arrow, light = row(name).locator('.arrow').bounding_box(), glow.bounding_box()
+            for at, size in (('x', 'width'), ('y', 'height')):  # wider than its column, and it moves nothing in it
+                self.assertAlmostEqual(light[at] + light[size] / 2, arrow[at] + arrow[size] / 2, delta=.5)
+        self.assertEqual(len(set(colours)), 3)
+        self.assertEqual(row('없는 것').locator('.walk-ring').count(), 0)
+        circles = page.evaluate("""() => [...document.querySelectorAll('.chats .arrow:not(.root-fold)')].map(a => getComputedStyle(a).gridTemplateColumns)""")
+        self.assertEqual(set(circles), {'30px'}, circles)  # the node stays on its line, with a light or without
+        # Painted: the light is seen beside the line below the node, and the line lies over it.
+        node = row('할 것').locator('.arrow').bounding_box()
+        x, y = node['x'] + node['width'] / 2, node['y'] + node['height'] / 2 + 11
+
+        def dots():
+            picture = Image.open(io.BytesIO(page.screenshot(animations='disabled'))).convert('RGB')
+            return [picture.getpixel((round(at * 2) - (1 if at == x else 0), round(y * 2))) for at in (x, x + 5)]
+
+        lit = dots()
+        page.evaluate("() => { for (const e of document.querySelectorAll('.walk-ring')) e.style.visibility = 'hidden'; }")
+        dark = dots()
+        self.assertEqual(lit[0], dark[0])  # on the line
+        self.assertNotEqual(lit[1], dark[1])  # beside it
         self.assertEqual(errors, [])
         page.context.close()
 
