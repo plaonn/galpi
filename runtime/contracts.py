@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
+import review as rv
 from store import Refused, USER, clean
 
 ID = Annotated[int, Field(strict=True, gt=0, lt=1 << 63)]
@@ -119,6 +120,14 @@ def archive_event(db, chat):
     return db.execute("SELECT * FROM events WHERE ref=? AND action='갈래 보관' ORDER BY id DESC LIMIT 1", (f"H-{chat}",)).fetchone()
 
 
+# Why a moved task is not closed without review. Each names what did not hold; none of them is mended by making a record up.
+UNPROVEN = "대화를 옮긴 기록이 처음 계약한 대화부터 지금 자리까지 빠짐없이 확인되지 않아 검수하세요."
+UNASKED = "누가 옮기게 했는지 남지 않은 이동이 있어 검수하세요."
+UNHEARD = "옮겨 다닌 대화에 이 작업에 대해 확인하지 못한 사용자의 말이 있어 검수하세요."
+MOVED_LATE = "대화를 옮긴 작업의 후행 결과는 검수하세요."
+# What changes who does a task, or whose it is, after it was taken on.
+HANDED = ("다시 맡김", "승계", "내 일로 바꿈", "이전 작업 대체")
+
 # Only structural obligations can affect a report. Legacy hints about new
 # wording do not participate, even indirectly via a typed delivery proof.
 BLOCKING_WARNING = """(m.loose AND (m.id<=(SELECT through_message FROM review_epoch) OR
@@ -196,6 +205,76 @@ class Contracts:
         self.s._log(db, now, me, f"message-{message}", "메시지 계약", **data)
         return {"message": message, "event": receipt(db, message)["event"]}
 
+    def _task_path(self, db, t):
+        """The moves of a task, oldest first, and none for one that was never moved. Refused unless every entry of its history, every
+        row and both messages of the program stand one to one, in an unbroken line that ends where the task is, each made by the user
+        or its assistant, between conversations of that assistant."""
+        ref = f"T-{t['id']}"
+        rows = db.execute("SELECT * FROM task_moves WHERE task=? ORDER BY id", (t["id"],)).fetchall()
+        events = db.execute("SELECT * FROM events WHERE ref=? AND action=? ORDER BY id", (ref, rv.SHIFTED)).fetchall()
+        if not rows and not events:
+            return []
+        borne = db.execute(f"{rv.MOVES} WHERE v.task=?", (t["id"],)).fetchall()
+        require(len(rows) == len(events) == len(borne), UNPROVEN)
+        for i, (v, e) in enumerate(zip(rows, events)):
+            require(v["event"] == e["id"] and v["actor"] in (USER, t["worker"]) and e["turn"] <= t["turn"]
+                    and (not i or v["was"] == rows[i - 1]["chat"] and v["gone"] > rows[i - 1]["come"]
+                         and e["turn"] >= events[i - 1]["turn"]), UNPROVEN)
+        require(rows[-1]["chat"] == t["chat"] and all(self._chat(db, f"H-{c}")["who"] == t["worker"]
+                                                      for c in {x for v in rows for x in (v["was"], v["chat"])}), UNPROVEN)
+        return rows
+
+    def _moved_report(self, db, t, me, plan, path):
+        """What a report of a moved task needs beyond one that never moved, so that it passes only where that one would. Returns every
+        conversation whose words and questions may be about it."""
+        ref = f"T-{t['id']}"
+        require(plan["plan"]["review"] == "report" and not plan["plan"]["warning"] and plan["worker"] == me == t["worker"],
+                "보고로 끝내기로 맡은 작업이 아니라서, 대화를 옮긴 뒤에는 검수하세요.")
+        require(path[0]["was"] == plan["chat"], UNPROVEN)
+        require(not db.execute(f"SELECT 1 FROM events WHERE ref=? AND id>? AND action IN ({','.join('?' * len(HANDED))})",
+                               (ref, plan["event"], *HANDED)).fetchone(), "맡은 뒤 담당이 바뀐 기록이 있어 검수하세요.")
+        born, before = self._born(db, t), 0
+        for v in path:
+            event = db.execute("SELECT * FROM events WHERE id=?", (v["event"],)).fetchone()
+            asked_by = json.loads(event["data"]).get("asked_by")
+            if event["actor"] == USER:
+                require(asked_by == {"actor": USER, "screen": True}, UNASKED)
+            else:
+                require(isinstance(asked_by, dict) and type(asked_by.get("message")) is int, UNASKED)
+                m = db.execute("SELECT m.* FROM messages m JOIN chats c ON c.id=m.chat WHERE m.id=? AND m.sender=? AND c.who=?",
+                               (asked_by["message"], USER, me)).fetchone()
+                require(m and asked_by == {"actor": USER, "message": m["id"], "chat": f"H-{m['chat']}"} and not m["about"]
+                        and not m["contact"] and not self._written(db, m) and max(before, born) < m["id"] < v["gone"], UNASKED)
+            before = v["come"]
+        homes = {*self._homes(db, t), *(x for v in path for x in (v["was"], v["chat"]))}
+        marks = ",".join("?" * len(homes))
+        require(not db.execute(f"SELECT 1 FROM messages WHERE chat IN ({marks}) AND sender=? AND task IS NULL AND handled_at IS NULL",
+                               (*homes, USER)).fetchone(), "옮겨 다닌 대화에 답하지 않은 메시지가 있습니다.")
+        # Every word that could have been about it has to be among its review inputs, where it is classified like any other.
+        # Words routed to other work only were never going to be.
+        missing = """ AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND task=?)
+                      AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND route IN ('direct','reply','command'))"""
+        require(all(self._written(db, m) for m in self._words_in(db, t, homes, born, missing, t["id"])), UNHEARD)
+        return homes
+
+    def _moved_press(self, db, t, pressed, after):
+        """A moved task with no contract is told only on the user's own button, pressed since its last move (event `pressed`), with
+        nothing said after message `after`, and nothing left unanswered, in any place it was."""
+        path = self._task_path(db, t)
+        require(pressed > path[-1]["event"], "대화를 옮기기 전의 허용은 쓰지 않습니다. 검수하세요.")
+        homes = {*self._homes(db, t), *(x for v in path for x in (v["was"], v["chat"]))}
+        marks = ",".join("?" * len(homes))
+        require(not self._words_in(db, t, homes, after) and not db.execute(
+                    f"SELECT 1 FROM messages WHERE chat IN ({marks}) AND sender=? AND task IS NULL AND handled_at IS NULL", (*homes, USER)).fetchone(),
+                "옮겨 다닌 대화에 허용 뒤의 말이나 답하지 않은 말이 있어 검수하세요.")
+
+    def _words_in(self, db, t, homes, after, but="", *args):
+        """The user's words after `after` in these conversations, all but those the user put on other work."""
+        marks = ",".join("?" * len(homes))
+        return db.execute(f"""SELECT m.* FROM messages m WHERE m.chat IN ({marks}) AND m.sender=? AND m.id>?
+                              AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id AND task<>?){but}""",
+                          (*homes, USER, after, t["id"], *args)).fetchall()
+
     def _observation(self, db, t, plan=None):
         """A worker's current evidence, never a certificate of what happened outside.
         Skips legitimate review-terms events while preserving exact note/evidence binding."""
@@ -262,7 +341,7 @@ class Contracts:
             # A registration must actually have been answered for this task. Another
             # registration on the same request could still require a separate decision.
             require(m["sender"] == USER and m["task"] in (None, t["id"])
-                    and (m["chat"] == t["chat"] or origin and m["chat"] == origin["chat"] and m["id"] in origin["messages"])
+                    and (m["chat"] == (plan["chat"] if plan else t["chat"]) or origin and m["chat"] == origin["chat"] and m["id"] in origin["messages"])
                     and m["how"] in ("taken", "answered") and not self._written(db, m)
                     and not db.execute("SELECT 1 FROM asked WHERE message=? AND task<>?", (m["id"], t["id"])).fetchone(),
                     "원문과 연결된 작업과 답장을 확인하세요.")
@@ -345,17 +424,24 @@ class Contracts:
             require(not r.consent and not r.prior_event)
             return
         require(complete and r.follow_up == "none", "현재 일과 후속 책임을 확인하세요.")
+        path = self._task_path(db, t)
+        require(plan or not path, MOVED_LATE)
+        homes = self._moved_report(db, t, me, plan, path) if path else set(self._homes(db, t))
+        require(not path or not grant, "대화를 옮긴 작업에는 앞선 보고 동의를 쓰지 않습니다. 검수하세요.")
         if r.scope == "external":
             require(not grant)
             if not plan:
                 require(self._review_released(db, t, summary, evidence, r),
                         "초기 계약이 없는 외부 조회 보고는 현재 범위에 대한 사용자의 명시적 검수 해제 또는 화면 버튼이 필요합니다.")
             self._external_report(db, now, t, plan, asked, summary, evidence, r.attestation)
+            if path:  # looked into after it came to where it is, and nothing said since in any place it was
+                note = json.loads(db.execute("SELECT data FROM events WHERE id=?", (r.attestation.evidence_event,)).fetchone()[0])
+                require(r.attestation.evidence_event > path[-1]["event"] and type(note.get("messages_through")) is int
+                        and not self._words_in(db, t, homes, note["messages_through"]),
+                        "옮긴 뒤에, 그리고 사용자의 마지막 말 뒤에 확인한 결과를 add_note로 다시 남기세요.")
         if plan:
-            require(t["chat"] == plan["chat"] and plan["worker"] == me and not self._shift(db, t["id"]))
-        else:
-            require(not self._shift(db, t["id"]), "대화를 옮긴 작업의 후행 결과는 검수하세요.")
-        homes = tuple(self._homes(db, t))
+            require(plan["worker"] == me and (path or t["chat"] == plan["chat"]))
+        homes = tuple(homes)
         marks = ",".join("?" * len(homes))
         require(not db.execute(f"SELECT 1 FROM contacts q JOIN messages m ON m.contact=q.id WHERE m.chat IN ({marks}) "
                                "AND q.status='open' AND q.gone_at IS NULL AND q.ref IS NULL", homes).fetchone(),

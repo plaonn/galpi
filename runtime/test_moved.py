@@ -2,12 +2,16 @@
 
 What the user says about it is asked about in every conversation it is or was in; a move grants nothing."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
+import random
 import threading
 import unittest
 
 from store import Refused
 from test_chat import ChatCase
+from test_contracts import ASK, EXTERNAL, FINDING, METRICS, PLAN, PROOF, SUMMARY, attested, result
 
 
 class MovedCase(ChatCase):
@@ -161,6 +165,392 @@ class NoWiderGrant(MovedCase):
         hold = f"{self.task}은 내가 검수할게"
         said = self.word(hold, self.a)
         self.assertEqual(self.c.record_review_term("elm", self.task, 1, "hold", said, hold, 0, len(hold))["review_terms"]["state"], "held")
+
+
+class ReportCase(MovedCase):
+    """A task taken on to be reported, not reviewed: `delivery` (an answer here) or `external` (something looked into)."""
+
+    def setUp(self):
+        super().setUp()
+        for chat in (self.b, self.c_):  # the words each place was opened with are answered, as a report asks of any place of its work
+            self.c.reply("elm", chat, [self.c.read(chat)["waiting"][-1]["id"]], "네.", "answered")
+
+    def taken(self, kind="delivery", **plan_changes):
+        plan = (PLAN if kind == "delivery" else EXTERNAL) | plan_changes
+        self.source = self.word(ASK, self.a)
+        self.kind = kind
+        task = self.c.reply("elm", self.a, [self.source], "확인할게요.", "taking", "설계 검토", "답 전달", self.at(5),
+                            report_only=plan["review"] == "report", contract=dict(v=1, responsibility="take", plan=plan))["task"]["id"]
+        if plan["review"] == "report":
+            self.classify(task)
+        self.task = task
+        return task
+
+    def ask_move(self, to, task=None):
+        """The user asks for it where it is now; the assistant answers, moves it on those words and notes what they were."""
+        task = task or self.task
+        here = self.c.task(task)["chat"]
+        said = self.word(f"{task} 옮겨 줘", here)
+        self.c.reply("elm", here, [said], "옮길게요.", "answered")
+        self.move(to, task=task, user_message=said)
+        self.classify(task)
+        return said
+
+    def statement(self, task=None):
+        task = task or self.task
+        if self.kind == "delivery":
+            return result(self.source), dict(summary=SUMMARY, evidence=PROOF)
+        self.s.note("elm", task, "합성 표본을 대조", METRICS, FINDING)
+        return attested(self.source, self.c.about(task)["work_contract"]["evidence_event"]), dict(summary=FINDING, evidence=METRICS)
+
+    def report(self, statement=None, task=None, **changes):
+        contract, what = statement or self.statement(task)
+        return self.c.done(**(dict(me="elm", task=task or self.task, turn=1, outcome="completed", report_only=True, contract=contract) | what | changes))
+
+    def held_back(self, words="", statement=None, task=None):
+        statement = statement or self.statement(task)
+        before = self.rows()
+        with self.assertRaisesRegex(Refused, words):
+            self.report(statement, task=task)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.s.get(task or self.task)["state"], "open")
+
+    def reviewed(self, task=None):
+        """However a report is refused, the result still goes to the user in the ordinary way."""
+        contract, what = self.statement(task)
+        contract.pop("attestation", None)
+        out = self.c.done("elm", task or self.task, 1, "completed", contract=contract, **what)
+        self.assertEqual((out["task"]["state"], out["task"]["holder"]), ("open", "user"))
+
+    def forge(self, asked_by=None, to=None, row=True, event=True):
+        """A move written beside the program, as nothing here does."""
+        t = int(self.task[2:])
+        with closing(self.s._connect()) as db, db:
+            was, chat = db.execute("SELECT chat FROM tasks WHERE id=?", (t,)).fetchone()[0], int((to or self.b)[2:])
+            gone, come = (db.execute("INSERT INTO messages(chat,sender,text,at,task) VALUES(?,'system','x',?,?)", (c, self.now, t)).lastrowid for c in (was, chat))
+            ident = 1  # without an entry of its own: the row names some other one
+            if event:
+                data = {"from": f"H-{was}", "to": f"H-{chat}"} | ({"asked_by": asked_by} if asked_by else {})
+                ident = db.execute("INSERT INTO events(ref,at,actor,action,turn,data) VALUES(?,?,'elm','대화 옮김',1,?)",
+                                   (self.task, self.now, json.dumps(data))).lastrowid
+            if row:
+                db.execute("INSERT INTO task_moves(task,was,chat,gone,come,decision,event,actor,at) VALUES(?,?,?,?,?,0,?,'elm',?)",
+                           (t, was, chat, gone, come, ident, self.now))
+            db.execute("UPDATE tasks SET chat=? WHERE id=?", (chat, t))
+
+
+KINDS = ("delivery", "external")
+
+
+class NoContract(ReportCase):
+    """Work from before contracts: told without review only on the user's own button."""
+
+    def taken_back(self):
+        """A result the user said they would judge, then taken back by its assistant: the screen offers a button."""
+        self.task = self.take()["id"]
+        hold = f"{self.task}은 내가 검수할게"
+        said = self.word(hold, self.a)
+        self.c.reply("elm", self.a, [said], "네.", "answered")
+        self.c.record_review_term("elm", self.task, 1, "hold", said, hold, 0, len(hold))
+        self.c.done("elm", self.task, 1, "completed", SUMMARY, PROOF)
+        self.c.withdraw_request("elm", self.task, "다시 확인", 2, "확인", self.at(5))
+
+    def press(self):
+        offer = self.c.task(self.task)["report_consent"]
+        self.c.consent_report(self.task, 3, "same", offer["basis"], offer["seen"])
+        chat = self.c.task(self.task)["chat"]
+        self.c.reply("elm", chat, [self.c.read(chat)["waiting"][-1]["id"]], "네.", "answered")
+
+    def told(self):
+        return self.c.done("elm", self.task, 3, "completed", SUMMARY, PROOF, report_only=True)["task"]["result"]
+
+    def not_told(self, words):
+        before = self.rows()
+        self.refused(words, self.told)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_button_pressed_before_the_move_is_not_used_after_it(self):
+        self.taken_back()
+        self.press()
+        self.move(self.b, me="user")
+        self.not_told("옮기기 전의 허용")
+
+    def test_pressed_after_the_move_it_is_told_unless_something_was_said_since(self):
+        self.taken_back()
+        self.move(self.b, me="user")
+        self.press()
+        said = self.word("하나만 더", self.a)
+        self.c.reply("elm", self.a, [said], "네.", "answered")
+        self.not_told("허용 뒤의 말")
+
+    def test_pressed_after_the_move_it_is_told(self):
+        self.taken_back()
+        self.move(self.b, me="user")
+        self.press()
+        self.assertEqual(self.told(), "completed")
+
+
+class Reported(ReportCase):
+    def each(self):
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                self.setUp()
+                yield self.taken(kind)
+
+    def test_moved_on_the_users_words_or_button_it_is_reported_where_it_is(self):
+        for name, ways in (("on", ("b",)), ("on and on", ("b", "c_")), ("and back", ("b", "c_", "a")), ("screen", ("screen",))):
+            for task in self.each():
+                with self.subTest(name):
+                    for way in ways:
+                        if way == "screen":
+                            self.move(self.b, me="user")
+                        else:
+                            self.ask_move(getattr(self, way))
+                    there = self.c.task(task)["chat"]
+                    out = self.report()
+                    self.assertEqual((out["task"]["result"], self.c.show(there)["messages"][-1]["id"]), ("completed", out["message"]))
+                    self.assertTrue(self.report((result(self.source), dict(summary=SUMMARY, evidence=PROOF)) if self.kind == "delivery" else
+                                                (attested(self.source, self.c.task(task)["history"][-1]["contract"]["attestation"]["evidence_event"]),
+                                                 dict(summary=FINDING, evidence=METRICS)))["already_done"])
+
+    def test_one_move_nobody_is_recorded_to_have_asked_for_leaves_it_to_review(self):
+        for task in self.each():
+            self.move(self.b)  # as every move made before this was recorded
+            self.ask_move(self.c_)
+            self.held_back("누가 옮기게 했는지")
+            self.reviewed()
+
+    def test_a_record_that_does_not_stand_one_to_one_leaves_it_to_review(self):
+        cases = (("no entry", dict(event=False)), ("no row", dict(row=False)), ("nobody asked", {}),
+                 ("not their words", dict(asked_by={"actor": "user", "message": 999, "chat": "H-1"})),
+                 ("a button claimed", dict(asked_by={"actor": "user", "screen": True})))
+        for name, how in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.taken()
+                self.forge(**how)
+                self.held_back("확인되지 않아|누가 옮기게")
+
+    def test_the_line_starts_where_it_was_taken_on(self):
+        self.taken()
+        with closing(self.s._connect()) as db, db:  # its place was changed with no move written
+            db.execute("UPDATE tasks SET chat=? WHERE id=?", (int(self.b[2:]), int(self.task[2:])))
+        self.held_back()
+        self.ask_move(self.c_)
+        self.held_back("확인되지 않아")
+
+    def test_a_plan_to_be_reviewed_stays_so(self):
+        for review in ("required", "unknown"):
+            with self.subTest(review=review):
+                self.setUp()
+                self.taken(review=review)
+                self.ask_move(self.b)
+                self.held_back("검수")
+                self.reviewed()
+
+    def test_unanswered_words_in_any_place_it_was_hold_it(self):
+        for task in self.each():
+            self.ask_move(self.b)
+            said = self.word("하나 더 물을게", self.a)
+            self.classify(task)
+            self.held_back("남았습니다|답하지 않은")
+            self.c.reply("elm", self.a, [said], "답해요.", "answered")
+            self.assertEqual(self.report()["task"]["result"], "completed")
+
+    def test_words_in_a_former_place_are_classified_one_by_one(self):
+        for task in self.each():
+            self.ask_move(self.b)
+            said = self.word("그러고 보니 그건 어때", self.a)
+            self.c.reply("elm", self.a, [said], "답해요.", "answered")  # an answer is not a classification
+            self.held_back("처리 대기")
+            self.classify(task)
+            self.assertEqual(self.report()["task"]["result"], "completed")
+
+    def test_a_review_asked_for_in_a_former_place_holds_it(self):
+        for task in self.each():
+            self.ask_move(self.b)
+            hold = f"{task}은 내가 검수할게"
+            said = self.word(hold, self.a)
+            self.c.reply("elm", self.a, [said], "알겠어요.", "answered")
+            self.c.record_review_term("elm", task, 1, "hold", said, hold, 0, len(hold))
+            self.held_back("검수")
+
+    def test_words_from_before_that_were_never_recorded_leave_it_to_review(self):
+        for task in self.each():
+            self.ask_move(self.b)
+            with closing(self.s._connect()) as db, db:  # as an earlier program left them: said in a former place, never routed
+                db.execute("INSERT INTO messages(chat,sender,text,at,handled_at,how) VALUES(?,'user','예전 말',?,?,'answered')",
+                           (int(self.a[2:]), self.now, self.now))
+            self.held_back("확인하지 못한")
+            self.reviewed()
+
+    def test_something_looked_into_is_looked_into_again_after_a_move_and_after_newer_words(self):
+        self.taken("external")
+        self.s.note("elm", self.task, "옮기기 전에 확인", METRICS, FINDING)
+        old = attested(self.source, self.c.about(self.task)["work_contract"]["evidence_event"]), dict(summary=FINDING, evidence=METRICS)
+        self.ask_move(self.b)
+        self.held_back(statement=old)
+        noted = self.statement()
+        said = self.word("덧붙여 둘게", self.a)
+        self.c.reply("elm", self.a, [said], "네.", "answered")
+        self.classify(self.task)
+        self.held_back("add_note로 다시", statement=noted)
+        self.assertEqual(self.report()["task"]["result"], "completed")
+
+    def test_an_earlier_consent_is_not_used_after_a_move(self):
+        task = self.taken()
+        hold = f"{task}은 내가 검수할게"
+        said = self.word(hold, self.a)
+        self.c.reply("elm", self.a, [said], "네.", "answered")
+        self.c.record_review_term("elm", task, 1, "hold", said, hold, 0, len(hold))
+        contract, what = self.statement()
+        self.c.done("elm", task, 1, "completed", contract=contract, **what)
+        self.c.withdraw_request("elm", task, "다시 확인", 2, "확인", self.at(5))
+        offer = self.c.task(task)["report_consent"]
+        self.c.consent_report(task, 3, "same", offer["basis"], offer["seen"])
+        grant = self.c.task(task)["report_consent"]
+        self.assertTrue(grant["granted"])
+        said = self.c.read(self.a)["waiting"][-1]["id"]
+        self.c.reply("elm", self.a, [said], "네.", "answered")
+        self.move(self.b, me="user")
+        before = self.rows()
+        with self.assertRaisesRegex(Refused, "보고 동의"):
+            self.report((contract | dict(consent=grant["granted"]["id"], prior_event=self.c.task(task)["history"][-1].get("event", 1)), what), turn=3)
+        self.assertEqual(self.rows(), before)
+
+    def test_work_that_changed_hands_and_came_back_is_reviewed(self):
+        task = self.taken()
+        self.ask_move(self.b)
+        self.s.reassign("elm", task, "lark", "잠시", "넘김")
+        self.s.reassign("lark", task, "elm", "다시", "돌려줌")
+        self.s.ack("elm", task, 3, self.at(5))
+        self.assertEqual(self.s.get(task)["state"], "open")
+        before = self.rows()
+        with self.assertRaises(Refused):
+            self.report(turn=3)
+        self.assertEqual(self.rows(), before)
+
+    def test_work_below_it_and_other_work_are_as_if_it_had_stayed(self):
+        task = self.taken()
+        child = self.s.create_task("elm", "분석", "g", "d", "lark", parent=task)["task"]["id"]
+        self.ask_move(self.b)
+        self.held_back("하위 작업")
+        self.s.done("lark", child, 1, "completed", "분석")
+        other = self.take("다른 일 해 줘")["id"]
+        self.c.say(self.a, "이건 그 일 얘기", other)
+        said = self.c.read(self.a)["waiting"][-1]["id"]
+        self.c.reply("elm", self.a, [said], "네.", "answered", task=other)
+        self.assertNotIn(said, self.inputs(task))  # put on the other work by the user: not asked about here
+        self.held_back("처리 대기")  # the request for that other work was said in a place this one was, with no work named
+        self.classify(task)
+        self.assertEqual(self.report()["task"]["result"], "completed")
+
+    def test_at_once_it_is_told_once(self):
+        self.taken()
+        self.ask_move(self.b)
+        statement = self.statement()
+        with ThreadPoolExecutor(4) as pool:
+            out = list(pool.map(lambda _: self.report(statement), range(4)))
+        self.assertEqual((len({x["message"] for x in out}), sum(bool(x.get("already_done")) for x in out), self.actions(self.task).count("끝냄")), (1, 3, 1))
+
+
+def program(seed):
+    """Deterministic: what is said, answered, classified, noted and moved. Places are letters: the task is taken on in `a`, may be
+    moved between a, b and c, and is never in d. Words are named by their order, which is the same in both runs. Everything is first
+    dealt with as it should be; then most programs leave out one such step, so that each obligation is missed on its own."""
+    rng = random.Random(seed)
+    steps, said, here = [], 0, "a"
+    for _ in range(rng.randint(2, 6)):
+        kind = rng.choice(("say", "say", "say", "move", "move", "note", "other"))
+        if kind == "move":
+            to = rng.choice([x for x in "abc" if x != here])
+            how = rng.choice(("asked",) * 8 + ("screen", "screen", "unasked"))
+            steps.append(("move", here, to, how, said))
+            if how == "asked":
+                steps.append(("classify", said, "no_effect"))
+                said += 1
+            here = to
+        elif kind == "note":
+            steps.append(("note",))
+        else:
+            words = rng.choice(("plain", "plain", "named", "hold")) if kind == "say" else "other"
+            steps += [("say", rng.choice("abcd"), words), ("answer", said),
+                      ("classify", said, "hold" if words == "hold" and rng.random() < .5 else "no_effect")]
+            said += 1
+    steps.append(("note",))
+    left_out = rng.choice((None, "answer", "classify", "note"))
+    found = [i for i, x in enumerate(steps) if x[0] == left_out]
+    if found:
+        del steps[found[-1] if left_out == "note" else rng.choice(found)]
+    return steps
+
+
+class Property(ReportCase):
+    def play(self, steps, kind, moved):
+        self.setUp()
+        d = self.c.start("elm", "자리", title="넷째")["id"]
+        self.c.reply("elm", d, [self.c.read(d)["waiting"][-1]["id"]], "네.", "answered")
+        task = self.taken(kind)
+        other = self.take("다른 일 해 줘")["id"]
+        self.classify(task)
+        place = {"a": self.a, "b": self.b, "c": self.c_, "d": d}
+        homes = {"a"} | {s[2] for s in steps if s[0] == "move"}  # in the run that never moves, all of these are the one place
+        where = lambda x: place[x] if moved or x not in homes else self.a
+        said = []  # (chat, message)
+
+        def classify(index, term):
+            chat, mid = said[index]
+            self.classify(task, term, message=mid)
+
+        for step in steps:
+            if step[0] == "say":
+                _, x, words = step
+                text = {"plain": "그건 어떻게 됐어", "named": f"{task} 얘기인데", "hold": f"{task}은 내가 검수할게", "other": f"{other} 얘기야"}[words]
+                self.c.say(where(x), text)
+                said.append((where(x), self.c.read(where(x))["waiting"][-1]["id"]))
+            elif step[0] == "answer":
+                chat, mid = said[step[1]]
+                self.c.reply("elm", chat, [mid], "네.", "answered")
+            elif step[0] == "classify":
+                classify(step[1], step[2])
+            elif step[0] == "note":
+                self.s.note("elm", task, "합성 표본을 대조", METRICS, FINDING)
+            else:
+                _, here, to, how, _ = step
+                if how == "asked":
+                    chat = where(here)
+                    mid = self.word(f"{task} 옮겨 줘", chat)
+                    self.c.reply("elm", chat, [mid], "옮길게요.", "answered")
+                    said.append((chat, mid))
+                if moved:
+                    self.move(place[to], me="user" if how == "screen" else "elm", task=task,
+                              **({"user_message": said[-1][1]} if how == "asked" else {}))
+        if kind == "delivery":
+            statement = result(self.source), dict(summary=SUMMARY, evidence=PROOF)
+        else:
+            event = self.c.about(task)["work_contract"].get("evidence_event") or 1
+            statement = attested(self.source, event), dict(summary=FINDING, evidence=METRICS)
+        try:
+            self.report(statement, task=task)
+            return True
+        except Refused:
+            return False
+
+    def test_no_moved_task_is_reported_unless_it_would_have_been_had_it_stayed(self):
+        seen = {}
+        for seed in range(400):
+            steps = program(seed)
+            if not any(s[0] == "move" for s in steps):
+                continue
+            kind = KINDS[seed % 2]
+            with self.subTest(seed=seed, kind=kind):
+                got = self.play(steps, kind, moved=True), self.play(steps, kind, moved=False)
+                self.assertNotEqual(got, (True, False), steps)
+                seen.setdefault((kind, got), []).append(seed)
+        for kind in KINDS:  # not vacuous: some moved reports do go through, and some are held only because of the move
+            self.assertGreaterEqual(len(seen.get((kind, (True, True)), ())), 5, {k: len(v) for k, v in seen.items()})
+            self.assertTrue(seen.get((kind, (False, True))), {k: len(v) for k, v in seen.items()})
+            self.assertTrue(seen.get((kind, (False, False))), {k: len(v) for k, v in seen.items()})
 
 
 if __name__ == "__main__":

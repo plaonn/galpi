@@ -859,6 +859,55 @@ class Live(unittest.TestCase):
         pending = self.ok("elm", "get_record", ref=task)["review_terms"]["pending_inputs"]
         self.assertLessEqual({said, late}, {x.get("source_message") for x in pending})
 
+    def test_a_moved_task_is_reported_over_the_wire_only_with_who_asked_for_each_move(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        home = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
+        other = send("chats", who="elm", text="x", title="모을 곳").json()["id"]
+        read = lambda chat: self.ok("elm", "read_chat", chat=chat)["waiting"][-1]["id"]
+        for chat in (home["elm"], other):  # one server for all tests here: what others left unanswered would hold a report, as it should
+            left = [m["id"] for m in self.ok("elm", "read_chat", chat=chat)["waiting"]]
+            if left:
+                self.ok("elm", "reply", chat=chat, messages=left, result="answered", text="네")
+
+        def take():
+            send("say/" + home["elm"], text="설계 검토해 줘")
+            m = read(home["elm"])
+            plan = dict(v=1, scope="delivery", outside="none", review="report")
+            task = self.ok("elm", "reply", chat=home["elm"], messages=[m], result="taking", text="볼게요", title=f"검토 {m}", done_when="답 전달",
+                           next_check="2099-01-01T00:00:00+09:00", report_only=True, contract=dict(v=1, responsibility="take", plan=plan))["task"]["id"]
+            for item in self.ok("elm", "get_record", ref=task)["review_terms"]["pending_inputs"]:
+                self.ok("elm", "record_review_term", task=task, turn=1, term="no_effect", source_message=item["source_message"],
+                        quote=item["text"], quote_start=0, quote_end=len(item["text"]), reason="합성 원문 대조")
+            got = self.ok("elm", "get_record", ref=task)
+            way = {"task": task, "to": other, "chat": got["chat"], "turn": got["turn"], "chat_move": got["chat_move"]}
+            report = dict(task=task, turn=1, outcome="completed", summary="검토 완료", evidence=["검토표"], report_only=True,
+                          contract=dict(v=1, scope="delivery", outside="none", status="completed", pending=[], follow_up="none", sources=[m]))
+            return task, way, report
+
+        def classify(task):
+            for item in self.ok("elm", "get_record", ref=task)["review_terms"]["pending_inputs"]:
+                self.ok("elm", "record_review_term", task=task, turn=1, term="no_effect", source_message=item["source_message"],
+                        quote=item["text"], quote_start=0, quote_end=len(item["text"]), reason="합성 원문 대조")
+
+        task, way, report = take()  # moved on nobody's recorded words
+        self.ok("elm", "move_task", **way)
+        classify(task)
+        refused = self.call("elm", ("done", report))[0]
+        self.assertTrue(refused.isError)
+        self.assertIn("누가 옮기게", refused.content[0].text)
+        task, way, report = take()  # on the user's words
+        send("say/" + home["elm"], text=f"{task} 모을 곳으로 옮겨 줘")
+        said = read(home["elm"])
+        self.ok("elm", "reply", chat=home["elm"], messages=[said], result="answered", text="옮길게요")
+        self.ok("elm", "move_task", **way, user_message=said)
+        classify(task)
+        self.assertEqual(self.ok("elm", "done", **report)["task"]["result"], "completed")
+        task, way, report = take()  # by the user's own button
+        self.assertEqual(send("place/" + task, to=other, **{"from": way["chat"]}, turn=1, seen=0).status_code, 200)
+        classify(task)
+        self.assertEqual(self.ok("elm", "done", **report)["task"]["result"], "completed")
+
     def test_what_kind_of_work_it_is_is_said_over_the_wire(self):
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})

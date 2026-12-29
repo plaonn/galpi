@@ -2287,6 +2287,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("비서 처리 대기 중입니다. get_record.review_terms.pending_inputs의 원문별로 record_review_term을 기록하세요. 답장만으로는 처리되지 않습니다.")
             if not contract and not (released and terms["scope"] == "result"):
                 raise Refused("보고에 구조화된 완료 계약이 필요합니다. 초기 계약이 없으면 late=true를 사용하세요. 도구를 새로 고치거나 기본 검수를 사용하세요.")
+        if not contract and self._shift(db, t["id"]):
+            self._moved_press(db, t, grant["id"] if grant else release_event, grant["message"] if grant else terms["_pos"][0])
         ct.require(evidence, "완료 근거를 적어 주세요.")
         db.execute("UPDATE messages SET handled_at=?,how='answered' WHERE id=? AND handled_at IS NULL", (now, notice))  # the report is the answer to it
         message = self._post(db, now, self._home(db, t), me, summary, t["id"])

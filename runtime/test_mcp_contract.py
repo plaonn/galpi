@@ -18,7 +18,7 @@ class Contract(unittest.TestCase):
         current = snapshot()
         self.assertEqual(len(current["tools"]), 41)
         self.assertEqual(fingerprints(current), {
-            "tools": "0a02c655529a1055b9aa70f978acc23970571d658bd68c36ef0634142da1c2e7",
+            "tools": "de7b7b805bc05db37d5d7a26669afa7c24af1ae3cb81bb2c6ef7e41cefc5d28b",
             "instructions": "3673f1b2b5649458b818a0f7a162b4011bfd9498e63703cc7aad926f78ac03ec",
         })
 
