@@ -412,6 +412,117 @@ class CacheContract(test_ui.Page):
         page.wait_for_function("() => state.hidden.includes('elm')", timeout=15000)
         self.assertFalse(page.evaluate("id => answers.has(`chats/${id}`)", branch))
 
+    def warmed_beside_a_held_conversation(self):
+        """H-1 open, with a branch of its assistant and another assistant's conversation warmed. From `hold` on, H-1 does not answer."""
+        self.names = {"elm", "lark"}
+        other = next(c["id"] for c in self.c.state()["chats"] if c["who"] == "lark")
+        branch = self.below("H-1", "합성 보류")
+        self.c.say(branch, "합성 비공개 본문", cards=[])
+        self.c.say(other, "다른 비서의 합성 본문", cards=[])
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        hold, pending, background, posts = [False], [], [], []
+        page.route("**/api/chats/H-1", lambda r: pending.append(r) if hold[0] else r.continue_())
+        page.on("request", lambda r: background.append(r.url.rsplit("/", 1)[1]) if r.headers.get("x-background") == "1" else None)
+        page.on("request", lambda r: posts.append(r.url.split("/api/", 1)[1]) if r.method == "POST" else None)
+        page.goto(self.url + "#chat/H-1")
+        page.locator(".composer [type=submit]:not([disabled])").wait_for()
+        page.wait_for_function("ids => ids.every(id => answers.has(`chats/${id}`))", arg=[branch, other])
+        page.wait_for_function("() => !prefetchRunning && !prefetchQueue.size && !asking")
+
+        def release():
+            hold[0] = False
+            while pending:
+                pending.pop().continue_()
+        return page, branch, other, hold, release, background, posts
+
+    def test_a_hidden_actor_is_purged_when_the_list_arrives_not_when_the_open_conversation_answers(self):
+        page, branch, other, hold, release, background, posts = self.warmed_beside_a_held_conversation()
+        hold[0] = True
+        background.clear(), posts.clear()
+        self.c.hide("elm", True)
+        page.wait_for_function("() => state.hidden.includes('elm')", timeout=15000)
+        self.assertEqual(page.evaluate("id => [answers.has(`chats/${id}`), answers.has('chats/H-1'), asking > 0]", branch), [False, False, True])
+        self.assertEqual((background, posts), ([], []))
+        release()
+        page.wait_for_function("id => answers.has(`chats/${id}`)", arg=other, timeout=15000)  # the others are warmed again, as before
+        page.wait_for_function("() => !prefetchRunning && !prefetchQueue.size && !asking")
+        self.assertFalse(page.evaluate("id => answers.has(`chats/${id}`)", branch))
+        self.assertNotIn(branch, background)
+        self.c.hide("elm", False)
+        page.wait_for_function("id => answers.has(`chats/${id}`)", arg=branch, timeout=15000)
+        self.assertEqual(self.c.show(branch)["chat"]["read"], 0)
+
+    def test_a_replaced_registration_is_purged_when_the_list_arrives(self):
+        registrations = {"elm": "synthetic registration one", "lark": "synthetic registration lark"}
+        self.c.registered = registrations.get
+        page, branch, other, hold, release, background, posts = self.warmed_beside_a_held_conversation()
+        before = page.evaluate("() => state.assistant_order.seen")
+        hold[0] = True
+        background.clear(), posts.clear()
+        registrations["elm"] = "synthetic registration two"
+        self.web.list_now.last = None  # the synthetic state cache has reached its normal expiry
+        page.evaluate("() => { refresh(); }")
+        page.wait_for_function("old => state.assistant_order.seen !== old", arg=before)
+        self.assertEqual(page.evaluate("id => [answers.has(`chats/${id}`), asking > 0]", branch), [False, True])
+        self.assertEqual((background, posts), ([], []))
+        release()
+        page.wait_for_function("id => answers.has(`chats/${id}`)", arg=branch, timeout=15000)
+        page.wait_for_function("() => !prefetchRunning && !prefetchQueue.size && !asking")
+        self.assertEqual(background.count(branch), 1)
+        self.assertEqual(self.c.show(branch)["chat"]["read"], 0)
+
+    def test_a_read_under_way_at_the_hiding_is_not_kept(self):
+        page, branch, other, hold, release, background, posts = self.warmed_beside_a_held_conversation()
+        late = []
+        page.route(f"**/api/chats/{branch}", lambda r: late.append((r, r.fetch())))  # answered before the hiding, delivered after it
+        self.c.say(branch, "합성 늦게 오는 본문", cards=[])
+        for _ in range(150):
+            if late:
+                break
+            page.wait_for_timeout(100)
+        self.assertEqual(len(late), 1)
+        hold[0] = True
+        self.c.hide("elm", True)
+        page.wait_for_function("() => state.hidden.includes('elm')", timeout=15000)
+        self.assertFalse(page.evaluate("id => answers.has(`chats/${id}`)", branch))
+        route, response = late[0]
+        try:
+            route.fulfill(response=response)
+        except Exception:
+            pass  # the page has given the request up
+        release()
+        page.wait_for_function("() => !prefetchRunning && !prefetchQueue.size && !asking")
+        self.assertFalse(page.evaluate("id => answers.has(`chats/${id}`)", branch))
+
+    def test_a_list_overtaken_by_a_newer_one_revokes_nothing(self):
+        page, branch, other, hold, release, background, posts = self.warmed_beside_a_held_conversation()
+        old = []
+
+        def first_is_late(route):
+            if old:
+                route.continue_()
+            else:
+                old.append((route, route.fetch()))
+        page.route("**/api/state", first_is_late)
+        page.evaluate("() => { refresh(); }")
+        for _ in range(50):
+            if old:
+                break
+            page.wait_for_timeout(100)
+        self.assertEqual(len(old), 1)
+        self.c.hide("elm", True)
+        page.evaluate("() => { refresh(); }")
+        page.wait_for_function("id => state.hidden.includes('elm') && answers.has(`chats/${id}`)", arg=other, timeout=15000)
+        page.wait_for_function("() => !prefetchRunning && !prefetchQueue.size")
+        generation = page.evaluate("() => cacheGen")
+        route, response = old[0]
+        background.clear()
+        route.fulfill(response=response)
+        page.wait_for_function("() => !asking")
+        self.assertEqual(page.evaluate("id => [cacheGen, answers.has(`chats/${id}`), state.hidden]", other), [generation, True, ["elm"]])
+        self.assertEqual(background, [])
+
     def test_new_registration_invalidates_old_attachment_access(self):
         registrations = {"elm": "synthetic registration one"}
         self.c.registered = registrations.get

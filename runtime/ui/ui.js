@@ -493,13 +493,14 @@ function rankPrefetch() {
   prefetchQueue.clear();
   for (const [path, item] of sorted) prefetchQueue.set(path, item);
 }
-function scheduleBranches(next) {
+/** Registration or visibility changes can invalidate old authorization. Done as soon as a list says so: the conversation asked beside it may be long in coming. */
+function revokeOnChange(next) {
   const identity = JSON.stringify([next.assistants, next.hidden, next.assistant_order?.seen]);
-  if (prefetchIdentity && prefetchIdentity !== identity) {
-    // Registration or visibility changes can invalidate old authorization.
-    clearAnswers();
-  }
+  if (prefetchIdentity && prefetchIdentity !== identity) clearAnswers();
   prefetchIdentity = identity;
+}
+function scheduleBranches(next) {
+  revokeOnChange(next);
   const ids = new Set(next.chats.filter((row) => eligibleBranch(row, next)).map((row) => row.id));
   // One the user opened stays readable when it is put away or its assistant is disconnected. It is not warmed, and hiding it or its end drops it.
   const kept = new Set(next.chats.filter((row) => ids.has(row.id) || visits.has(row.id) && !(next.hidden || []).includes(row.who)).map((row) => row.id));
@@ -5126,7 +5127,9 @@ async function ask(force, heard = false) {
     if (detailReq) {
       // Let /api/state refresh the list and clear stale-action guards independently of slow chat/task detail
       all.then((nextState) => {
-        if (mine !== turn || route().key !== r.key) return;
+        if (mine !== turn) return; // a newer question's list speaks for itself
+        revokeOnChange(nextState);
+        if (route().key !== r.key) return;
         state = nextState;
         known = had;
         drawSidebar();
