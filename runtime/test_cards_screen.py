@@ -227,7 +227,7 @@ class Ended(Page):
                 page.locator("#strip").click()
             lines = page.locator(".progress-steps > li > details > summary")
             lines.first.wait_for()
-            self.assertCountEqual(page.locator(".progress-steps > li > details > summary .badge").all_inner_texts(), ["이야기 중", "내 차례", "예정", "예정"])  # read without opening
+            self.assertCountEqual([w for t in page.locator(".progress-steps > li > details > summary .step-state").all_inner_texts() for w in t.removeprefix("상태: ").split(", ") if w in ("이야기 중", "내 차례", "예정")], ["이야기 중", "내 차례", "예정", "예정"])  # told without opening
             for line in lines.all():
                 line.click()  # its task is in the step
             page.locator(".progress-steps .task").first.wait_for()
