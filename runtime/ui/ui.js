@@ -526,7 +526,9 @@ async function prefetchNext() {
   if (prefetchRunning) return; // one loop, also while it rests between two reads
   prefetchRunning = true;
   try {
-    while (prefetchQueue.size && state && document.visibilityState === "visible" && navigator.onLine) {
+    // Do not gate on navigator.onLine: loopback-only environments (e.g. Linux --network none) report false while HTTP works.
+    // Actual reachability is bounded by successful /api/state, visibilityState, Retry-After busyUntil, and immediate stop on fetch/5xx errors.
+    while (prefetchQueue.size && state && document.visibilityState === "visible") {
       if (Date.now() < busyUntil) { // looked at before every read: any answer meanwhile may have asked to be left alone
         if (!prefetchTimer) prefetchTimer = setTimeout(() => { prefetchTimer = null; void prefetchNext(); }, busyUntil - Date.now());
         return;

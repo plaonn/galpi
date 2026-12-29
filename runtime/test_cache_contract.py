@@ -336,6 +336,40 @@ class CacheContract(test_ui.Page):
         self.assertEqual(self.c.show(branch)["chat"]["read"], read_before)
         self.assertFalse(any(branch in url for url in seen))
 
+    def test_false_navigator_offline_still_warms_and_real_offline_stops_without_tight_retry(self):
+        self.c.state()
+        one, two = self.below("H-1", "합성 거짓 오프라인"), self.below("H-1", "합성 실제 오프라인")
+        context = self.browser.new_context(viewport={"width": 390, "height": 844})
+        self.addCleanup(context.close)
+        # Simulate loopback-only CI (--network none) where navigator.onLine is falsely false while HTTP succeeds.
+        context.add_init_script("Object.defineProperty(Navigator.prototype, 'onLine', {get: () => false});")
+        page = context.new_page()
+        seen, bg_failed = [], []
+        page.on("request", lambda r: seen.append(r.url) if "/api/seen/" in r.url else None)
+        page.on("requestfailed", lambda r: bg_failed.append(r.url) if f"/api/chats/{two}" in r.url else None)
+        page.goto(self.url + "#chat/H-1")
+        page.locator(".composer [type=submit]:not([disabled])").wait_for()
+        self.assertFalse(page.evaluate("() => navigator.onLine"))
+        read_before = {b: self.c.show(b)["chat"]["read"] for b in (one, two)}
+        self.c.say(one, "합성 요청", cards=[])
+        msg = self.c.read(one)["waiting"][-1]["id"]
+        self.c.reply("elm", one, [msg], "거짓 오프라인에서도 캐시됨", "answered")
+        page.wait_for_function("id => answers.get(`chats/${id}`)?.text.includes('거짓 오프라인에서도 캐시됨')", arg=one, timeout=15000)
+        page.wait_for_function("id => answers.has(`chats/${id}`)", arg=two, timeout=15000)
+        # Now go genuinely offline with a queued background read: loop stops after at most one failed attempt (no tight retry).
+        context.set_offline(True)
+        self.c.say(two, "실제 끊김 뒤 새 말", cards=[])
+        page.evaluate("id => { prefetchQueue.set(`chats/${id}`, { id, signal: 'offline-probe', priority: 0 }); void prefetchNext(); }", two)
+        page.wait_for_function("() => !prefetching && !prefetchRunning", timeout=5000)
+        page.wait_for_timeout(400)
+        self.assertLessEqual(len(bg_failed), 1, bg_failed)
+        # Recovering connectivity refreshes the offscreen branch without marking seen.
+        context.set_offline(False)
+        page.evaluate("() => refresh()")
+        page.wait_for_function("id => answers.get(`chats/${id}`)?.text.includes('실제 끊김 뒤 새 말')", arg=two, timeout=15000)
+        self.assertEqual(read_before, {b: self.c.show(b)["chat"]["read"] for b in (one, two)})
+        self.assertFalse(any(b in url for b in (one, two) for url in seen))
+
     def test_permission_card_reserves_space_without_stale_content_or_actions(self):
         self.c.state()
         other = self.below("H-1", "합성 이동")
