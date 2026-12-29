@@ -168,6 +168,11 @@ class Sidebar(SidebarBase):
                 self.c.seen("H-1", 1 << 40)
 
     def test_time_goes_on_in_place(self):
+        real = self.s.clock
+        fixed = int(real())
+        frozen = lambda: fixed
+        self.s.clock = frozen
+        self.addCleanup(setattr, self.s, "clock", real)
         ids = self.grow("여행", ("숙소", "여행"), *(f"옆{n}" for n in range(12)))
         for width in (390, 1200):
             with self.subTest(width=width):
@@ -176,13 +181,13 @@ class Sidebar(SidebarBase):
                     spot = row("숙소").locator(".chat-row")
                     spot.focus()
                     page.evaluate("() => { window.kept = document.activeElement; }")
-                    was, real = spot.locator("time > span:last-child").inner_text(), self.s.clock
-                    self.s.clock = lambda: real() + 600
+                    was = spot.locator("time > span:last-child").inner_text()
+                    self.s.clock = lambda: fixed + 600
                     try:
                         self.again(page)
                         self.until("10분 전", spot.locator("time > span:last-child").inner_text)
                     finally:
-                        self.s.clock = real
+                        self.s.clock = frozen
                     self.assertEqual((was, page.evaluate("() => window.kept.isConnected && document.activeElement === window.kept"), errors), ("방금", True, []))
                     page.context.close()
                     continue
