@@ -1864,6 +1864,8 @@ function statusIcon(kind) {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 20 20", width: 16, height: 16, "aria-hidden": "true" });
   if (kind === "person") svg.append(make("circle", { cx: 10, cy: 5, r: 3.5 }), make("path", { d: "M3 18c0-4.5 2.8-7 7-7s7 2.5 7 7z" }));
+  else if (kind === "late") svg.append(make("path", { d: "M10 2.5L18.5 17.5H1.5z M10 8v4.5 M10 15v.1" }));
+  else if (kind === "talk") svg.append(make("path", { d: "M2.5 3.5h15v10H9l-4.5 4v-4h-2z" }));
   else if (kind === "sending") svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 5v5l3 2" }));
   else if (kind === "ack" || kind === "read") svg.append(make("path", { d: kind === "read" ? "M1 10l4 4 7-8 M8 14l3 0 7-8" : "M3 10l4 4 10-9" }));
   else svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 6v5 M10 14v.1" }));
@@ -3454,9 +3456,15 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
   const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
   // The shut line gives its width to the title: the state is in the colour and shape of the mark, and in words for the tooltip and a screen reader.
   const states = [word, also && also[0] !== word && also[0]].filter(Boolean), tip = `${states.join(", ")} · ${x.text}`;
+  // One small sign on the footprint for what asks for attention, in the same order as above: the user's turn, else late, else talked over.
+  const act = kind === "mine" ? ["mine", word] : also?.[1] === "mine" ? ["mine", also[0]] : late ? ["late", late.stalled]
+    : data.tasks[x.task]?.view === "stalled" && kind === "bad" ? ["late", word] : [word, also?.[0]].includes("이야기 중") ? ["talk", "이야기 중"] : null;
+  const foot = together ? h("i", { class: "walk-dot" }) : footIcon();
   const line = [
     h("span", { class: "walk-no" }, lead && x.sequence),
-    h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
+    h("span", { class: "walk-mark" }, act // the wrapper goes where the road takes the footprint, and the sign with it
+      ? h("span", { class: "walk-at" }, foot, h("span", { class: "walk-act", "data-act": act[0], title: act[1], "aria-hidden": "true" }, statusIcon(act[0] === "mine" ? "person" : act[0])))
+      : foot),
     h("span", { class: "step-text" }, x.text),
     h("span", { class: "sr-only step-state" }, `상태: ${states.join(", ")}`),
   ];

@@ -125,6 +125,73 @@ class Walk(Page):
                 self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                 page.context.close()
 
+    def test_what_waits_or_is_late_is_marked_on_the_footprint_without_taking_room(self):
+        self.c.state()
+        branch = self.grow("합성 표시")["합성 표시"]
+
+        long = " 걸음 그리고 제목이 길어서 줄을 바꿔 가며 적힙니다" + " 더 길게" * 6
+
+        def take(title):
+            self.c.say(branch, title + ". 결과는 내가 검수할게", cards=[])
+            m = self.c.read(branch)["waiting"][-1]["id"]
+            task = self.c.reply("elm", branch, [m], "네", "taking", title + long, "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+            self.classify(task, "hold")
+            return task
+
+        review, late, talked, pair = (take(t) for t in ("내가 볼", "늦은", "이야기", "함께 볼"))
+        for task in (review, pair, talked):
+            self.c.done("elm", task, 1, "completed", "요약", ["근거"])
+        self.s._run(lambda db, now: db.execute("UPDATE tasks SET next_check=? WHERE id=?", (now - 3600, int(late[2:]))))
+        self.c.say(branch, "왜?", talked)
+        out = self.c.steps("elm", branch)  # a step of its own for each task
+        held = {x["owned_tasks"][0]: x["step"] for x in out["steps"]}
+        self.c.change_steps("elm", branch, out["version"], "합성", [
+            *({"do": "move", "step": held[task], "sequence": n} for task, n in ((review, 1), (late, 2), (talked, 3), (pair, 5))),
+            dict(do="add", text="그냥" + long, sequence=4), dict(do="add", text="함께 그냥" + long, sequence=5)])
+        rects = "(all) => all.map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })"
+        for width in (320, 390, 1280):
+            with self.subTest(width=width):
+                page = self.open(branch, width)
+                rows = page.locator(".progress-steps > li")
+                rows.first.wait_for()
+                seen = {}
+                for row in rows.all():
+                    mark = row.locator(".walk-act")
+                    seen[row.locator(".step-text").inner_text().split(" 걸음")[0].split(" 그리고")[0]] = mark.get_attribute("data-act") if mark.count() else None
+                self.assertEqual(seen, {"내가 볼": "mine", "늦은": "late", "이야기": "talk", "그냥": None, "함께 그냥": None, "함께 볼": "mine"})
+                marks = page.locator(".walk-act")
+                self.assertEqual(marks.count(), 4)
+                shapes = set(marks.evaluate_all("(all) => all.map((e) => e.dataset.act + e.querySelector('svg').innerHTML)"))
+                self.assertEqual((len(shapes), len({s[4:] for s in shapes})), (3, 3))  # told apart by shape, not by colour alone
+                for mark in marks.all():
+                    label = mark.get_attribute("title")
+                    summary = mark.locator("xpath=ancestor::summary")
+                    self.assertIn(label, summary.locator(".step-state").text_content())
+                    self.assertIn(label, summary.get_attribute("title"))
+                    self.assertGreaterEqual(mark.evaluate(CONTRAST), 3)
+                    box, title = mark.bounding_box(), summary.locator(".step-text").bounding_box()
+                    self.assertLessEqual(box["x"] + box["width"], title["x"])
+                page.locator(".road-line path").first.wait_for(state="attached")
+                page.wait_for_timeout(100)  # a frame after the marks are measured
+                road = page.locator(".walk-road").evaluate(ROAD)  # this branch has no goal, so only what the road may not lie on
+                self.assertEqual((road["words"], road["covered"]), (0, 0), road)
+                self.assertEqual(page.locator(".walk-road").evaluate("""(road) => { const base = road.getBoundingClientRect(); let on = 0;
+                  for (const path of road.querySelectorAll('.road-line path')) for (let n = 0, all = path.getTotalLength(); n <= all; n += 1) { const p = path.getPointAtLength(n);
+                    for (const m of road.querySelectorAll('.walk-act')) { const r = m.getBoundingClientRect(), x = p.x + base.left, y = p.y + base.top; if (Math.hypot(x - r.x - r.width / 2, y - r.y - r.height / 2) < r.width / 2 - 1) on += 1; } }
+                  return on; }"""), 0)
+                parts = page.locator(".progress-steps > li, .progress-steps .step-text, .progress-steps .walk-no")
+                with_marks = parts.evaluate_all(rects)
+                marks.evaluate_all("(all) => all.forEach((e) => { e.style.display = 'none'; })")
+                self.assertEqual(parts.evaluate_all(rects), with_marks)  # they take no room and move no row
+                page.context.close()
+                page = self.open(branch, width)
+                line = page.locator(".progress-steps > li > details > summary").first
+                line.focus()
+                page.keyboard.press("Enter")
+                page.locator(".walk-more:visible .task").first.wait_for()
+                self.assertEqual((line.locator(".walk-act").count(), page.evaluate("document.activeElement.tagName")), (1, "SUMMARY"))
+                page.context.close()
+
     def test_opens_on_what_is_being_done_and_moves_only_when_that_changes(self):
         branch = self.branch()
         for width in (390, 1280):
