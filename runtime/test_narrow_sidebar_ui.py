@@ -1,0 +1,367 @@
+"""Focused synthetic browser tests for row-width-responsive narrow sidebar layout.
+
+Covers desktop sidebar widths 240/280/320/400 via the actual resize control,
+deep nested rows (up to depth 14), long relative times and Pin badges,
+pending/delivery/unread marks, compact ⋯ menu on hover/focus/keyboard with zero
+layout shift, root and disconnected-root rows, mobile coarse 320/344/390,
+and Chromium + WebKit (using keyboard/tap on WebKit where macOS Playwright
+WebKit's native mouse-click pointer interception applies).
+
+All records and names are synthetic.
+"""
+
+import re
+import unittest
+
+from test_sidebar_ui import BOXES, SidebarBase, WRONG
+from test_ui import LINES, sync_playwright
+
+
+ROW_AUDIT = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r) => r.checkVisibility()).map((r) => {
+  const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; };
+  const cr = box(r.querySelector(".chat-row"));
+  const rs = box(r.querySelector(".row-sub"));
+  const t = box(r.querySelector("time"));
+  const pin = box(r.querySelector(".pin-mark"));
+  const gone = box(r.querySelector(".row-sub > small"));
+  const mk = box(r.querySelector(".marks"));
+  const st = box(r.querySelector("strong"));
+  const acts = [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => getComputedStyle(b).display !== "none");
+  const rootActs = [...r.querySelectorAll(":scope > .acts > button")].filter((b) => getComputedStyle(b).display !== "none");
+  const meet = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5);
+  const issues = [];
+  if (t && (t.width < 10 || t.left < cr.left - 0.5 || t.right > cr.right + 0.5 || t.right > rs.right + 0.5)) issues.push("time-clipped");
+  if (pin && (pin.width < 11 || pin.height < 11 || pin.left < cr.left - 0.5 || pin.right > cr.right + 0.5 || pin.right > rs.right + 0.5)) issues.push("pin-clipped");
+  if (gone && (gone.width < 20 || gone.right > cr.right + 0.5 || gone.right > rs.right + 0.5)) issues.push("gone-clipped");
+  if (mk && (mk.left < cr.left - 0.5 || mk.right > cr.right + 0.5 || mk.bottom > cr.bottom + 0.5)) issues.push("marks-outside");
+  if (meet(rs, mk)) issues.push("sub-overlaps-marks");
+  if (meet(st, mk)) issues.push("title-overlaps-marks");
+  if (meet(st, rs)) issues.push("title-overlaps-sub");
+  for (const b of acts) {
+    const bb = box(b);
+    if (meet(bb, mk)) issues.push("act-overlaps-marks");
+    if (meet(bb, t)) issues.push("act-overlaps-time");
+    if (meet(bb, pin)) issues.push("act-overlaps-pin");
+    if (meet(bb, st)) issues.push("act-overlaps-title");
+    if (bb.right > cr.right + 0.5 || bb.bottom > cr.bottom + 1.5) issues.push("act-outside");
+  }
+  for (const b of rootActs) {
+    const bb = box(b);
+    if (meet(bb, st)) issues.push("root-act-overlaps-title");
+    if (meet(bb, mk)) issues.push("root-act-overlaps-marks");
+  }
+  if (r.scrollWidth > r.clientWidth + 1) issues.push("row-overflow");
+  if (st.height > 41) issues.push("title-over-two-lines");
+  return {
+    name: r.querySelector("strong").textContent,
+    root: r.classList.contains("root"),
+    width: Math.round(box(r).width),
+    height: Math.round(box(r).height),
+    acts: acts.map((b) => b.className),
+    marksPos: mk ? getComputedStyle(r.querySelector(".marks")).position : null,
+    stackedMarks: Boolean(rs && mk && mk.top >= rs.bottom - 0.5),
+    stackedAct: Boolean(mk && acts.length === 1 && mk.bottom <= box(acts[0]).top + 1),
+    subMarginRight: Math.round(parseFloat(getComputedStyle(r.querySelector(".row-sub")).marginRight)),
+    issues,
+  };
+})"""
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class NarrowSidebarRows(SidebarBase):
+    names = {"elm", "lark"}
+
+    def open_entry(self, width, height=850, *, mobile=False):
+        ctx = self.browser.new_context(
+            viewport={"width": width, "height": height},
+            has_touch=mobile or self.engine == "webkit",
+            is_mobile=mobile and self.engine != "webkit",
+        )
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.set_default_timeout(10_000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        page.goto(self.url + "#chats")
+        page.locator(".chat-row:visible").first.wait_for()
+        row = lambda name: page.locator(
+            ".chats .branch-row:visible",
+            has=page.locator("strong", has_text=re.compile(f"^{re.escape(name)}$")),
+        )
+        return page, row
+
+    def resize_left_to(self, page, target):
+        """Move the real #resize-left separator via keyboard to an exact width."""
+        sep = page.locator("#resize-left")
+        sep.focus()
+        if target == 240:
+            page.keyboard.press("Home")
+        elif target == 320:
+            page.keyboard.press("Enter")
+        else:
+            page.keyboard.press("Home")  # 240
+            steps = (target - 240) // 16
+            rem = (target - 240) % 16
+            for _ in range(steps):
+                page.keyboard.press("ArrowRight")
+            if rem:
+                page.evaluate("(w) => document.documentElement.style.setProperty('--sidebar-w', `${w}px`)", target)
+        page.wait_for_function(
+            "(w) => Math.round(document.querySelector('#sidebar').getBoundingClientRect().width) === w",
+            arg=target,
+        )
+
+    def age_all(self, hours=23):
+        delta = hours * 3600
+        self.s._run(
+            lambda db, now: db.execute("UPDATE chats SET created_at = ?", (now - delta,))
+            and db.execute("UPDATE messages SET at = ?", (now - delta,))
+        )
+
+    def seed_marks(self, chat_id, label):
+        self.c.say(chat_id, f"{label} 합성 질문")
+        wm = self.c.read(chat_id)["waiting"][-1]["id"]
+        self.c.reply("elm", chat_id, [wm], f"{label} 합성 답장", "answered")
+        self.c.contact("elm", "question", f"{label} 확인", "합성 확인 항목입니다", "", chat=chat_id)
+        self.c.say(chat_id, f"{label} 후속 사용자 발화")
+
+    def test_desktop_widths_240_280_320_400_deep_nested_long_time_pin_and_marks(self):
+        short_d1 = "짧은갈래"
+        short_d2 = "짧은자식"
+        deep_names = [f"깊이{d:02d} 좁은 폭에서도 시간과 핀이 잘리지 않는 합성 갈래" for d in range(1, 15)]
+        ids = self.grow(
+            short_d1,
+            (short_d2, short_d1),
+            deep_names[0],
+            *[(b, a) for a, b in zip(deep_names, deep_names[1:])],
+        )
+        for name, cid in ids.items():
+            if name is not None:
+                self.c.pin(cid, True)
+        for name in (short_d2, deep_names[0], deep_names[1], deep_names[3], deep_names[7], deep_names[13]):
+            self.seed_marks(ids[name], name[:4])
+        # Mark lark disconnected so root.gone ("연결 끊김") is exercised alongside active root elm.
+        self.names = {"elm"}
+        self.age_all(hours=23)
+
+        before_state = {
+            c["id"]: (c["parent"], c["unread"], bool(c.get("pinned")))
+            for c in self.c.state()["chats"]
+        }
+        # Desktop fine-pointer context (without has_touch on Chromium so hover shortcuts are tested).
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 850})
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.set_default_timeout(10_000)
+        errors, seen_calls = [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("request", lambda req: seen_calls.append(req.url) if "/api/seen/" in req.url else None)
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        page.goto(self.url + "#chats")
+        page.locator(".chat-row:visible").first.wait_for()
+
+        for sw in (240, 280, 320, 400):
+            with self.subTest(sidebar_width=sw):
+                self.resize_left_to(page, sw)
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                rows = {r["name"]: r for r in page.evaluate(ROW_AUDIT)}
+                self.assertEqual([r for r in rows.values() if r["issues"]], [], rows)
+                self.assertEqual(page.evaluate(WRONG), [])
+                self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
+
+                # Root rows (active elm + disconnected lark) stay intact at every sidebar width.
+                self.assertEqual(rows["elm"]["issues"], [])
+                self.assertEqual(rows["lark"]["issues"], [])
+
+                if sw == 320:
+                    # Wide default layout preserved precisely for depths 1 and 2.
+                    self.assertEqual(rows[short_d1]["height"], 45)
+                    self.assertEqual(rows[short_d2]["height"], 45)
+                    self.assertEqual(rows[short_d1]["acts"], ["sprout", "put", "row-more"])
+                    self.assertEqual(rows[short_d2]["acts"], ["sprout", "put", "row-more"])
+                    self.assertEqual(rows[short_d2]["marksPos"], "absolute")
+                    # Deep nested rows at 320px still adapt smoothly by actual row width.
+                    self.assertEqual(rows[deep_names[4]]["acts"], ["row-more"])
+                    self.assertTrue(rows[deep_names[7]]["stackedMarks"])
+                elif sw == 400:
+                    for name in (short_d1, short_d2, deep_names[0], deep_names[1], deep_names[3]):
+                        self.assertEqual(rows[name]["acts"], ["sprout", "put", "row-more"])
+                        self.assertEqual(rows[name]["marksPos"], "absolute")
+                elif sw == 280:
+                    # Depth 2 drops to compact ⋯ menu on one line; depth 4+ stacks marks below time/pin.
+                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d2]["height"], 45)
+                    self.assertEqual(rows[short_d2]["marksPos"], "absolute")
+                    self.assertEqual(rows[deep_names[3]]["acts"], ["row-more"])
+                    self.assertTrue(rows[deep_names[3]]["stackedMarks"])
+                elif sw == 240:
+                    # Depth 1 drops to compact ⋯; depth 2 stacks marks below time/pin; depth 14 stacks marks above ⋯.
+                    self.assertEqual(rows[short_d1]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d1]["height"], 45)
+                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
+                    self.assertTrue(rows[short_d2]["stackedMarks"])
+                    self.assertEqual(rows[short_d2]["subMarginRight"], 0)
+                    self.assertEqual(rows[deep_names[13]]["acts"], ["row-more"])
+                    self.assertTrue(rows[deep_names[13]]["stackedMarks"])
+                    self.assertTrue(rows[deep_names[13]]["stackedAct"])
+
+        after_state = {
+            c["id"]: (c["parent"], c["unread"], bool(c.get("pinned")))
+            for c in self.c.state()["chats"]
+        }
+        self.assertEqual(after_state, before_state)
+        self.assertEqual(seen_calls, [])
+
+    def test_compact_actions_hover_focus_no_shift_and_menu_actions_preserve_data(self):
+        ids = self.grow("상위갈래", ("중간갈래", "상위갈래"), ("깊은갈래", "중간갈래"))
+        for name in ("상위갈래", "중간갈래", "깊은갈래"):
+            self.c.pin(ids[name], True)
+        self.seed_marks(ids["중간갈래"], "중간")
+        self.age_all(hours=23)
+
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 850})
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.set_default_timeout(10_000)
+        errors, seen_calls = [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("request", lambda req: seen_calls.append(req.url) if "/api/seen/" in req.url else None)
+        self.addCleanup(lambda: self.assertEqual(errors, []))
+        page.goto(self.url + "#chats")
+        page.locator(".chat-row:visible").first.wait_for()
+        row = lambda name: page.locator(
+            ".chats .branch-row:visible",
+            has=page.locator("strong", has_text=re.compile(f"^{re.escape(name)}$")),
+        )
+
+        # At 240px: 상위갈래 is Tier 1 compact (single line), 중간갈래 is Tier 2 stacked.
+        self.resize_left_to(page, 240)
+        for target_name in ("상위갈래", "중간갈래"):
+            with self.subTest(row=target_name):
+                r = row(target_name)
+                more = r.locator(".row-more")
+                self.assertEqual(r.locator(".sprout").is_visible(), False)
+                self.assertEqual(r.locator(".put").is_visible(), False)
+
+                # Focus causes zero layout shift and reveals ⋯.
+                before = page.evaluate(BOXES)
+                more.focus()
+                self.assertEqual(page.evaluate(BOXES), before)
+                self.assertEqual(more.evaluate("(e) => getComputedStyle(e).opacity"), "1")
+
+                # On Chromium, verify mouse hover causes zero layout shift and reveals only ⋯.
+                if self.engine == "chromium":
+                    page.mouse.move(1200, 10)
+                    page.evaluate("() => document.activeElement?.blur()")
+                    before_hover = page.evaluate(BOXES)
+                    r.hover()
+                    self.assertEqual(page.evaluate(BOXES), before_hover)
+                    shown = r.evaluate(
+                        """(el) => [...el.querySelectorAll(":scope > .row-acts > button")]
+                        .filter((b) => b.checkVisibility({ opacityProperty: true }))
+                        .map((b) => b.className)"""
+                    )
+                    self.assertEqual(shown, ["row-more"])
+                    more.focus()
+
+                # Open compact ⋯ menu by keyboard: new / archive / pin are all reachable.
+                page.keyboard.press("Enter")
+                menu = page.locator(".row-menu:popover-open")
+                menu.wait_for()
+                self.assertEqual(
+                    menu.get_by_role("menuitem").all_inner_texts(),
+                    ["새 갈래 시작하기", "보관하기", "Pin 해제"],
+                )
+                page.keyboard.press("Escape")
+                menu.wait_for(state="hidden")
+                self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
+
+        # Toggle Pin off and back on via compact ⋯ menu without altering hierarchy or unread.
+        mid_id = ids["중간갈래"]
+        before_mid = next(c for c in self.c.state()["chats"] if c["id"] == mid_id)
+        more = row("중간갈래").locator(".row-more")
+        more.focus()
+        page.keyboard.press("Enter")
+        menu = page.locator(".row-menu:popover-open")
+        menu.wait_for()
+        page.keyboard.press("ArrowDown")  # 보관하기
+        page.keyboard.press("ArrowDown")  # Pin 해제
+        with page.expect_response(lambda res: res.url.endswith(f"/api/pin/{mid_id}")):
+            page.keyboard.press("Enter")
+        row("중간갈래").locator(".pin-mark").wait_for(state="detached")
+        unpinned = next(c for c in self.c.state()["chats"] if c["id"] == mid_id)
+        self.assertEqual((unpinned["parent"], unpinned["unread"], bool(unpinned.get("pinned"))), (before_mid["parent"], before_mid["unread"], False))
+
+        more.focus()
+        page.keyboard.press("Enter")
+        menu.wait_for()
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        with page.expect_response(lambda res: res.url.endswith(f"/api/pin/{mid_id}")):
+            page.keyboard.press("Enter")
+        row("중간갈래").locator(".pin-mark").wait_for()
+        repinned = next(c for c in self.c.state()["chats"] if c["id"] == mid_id)
+        self.assertEqual((repinned["parent"], repinned["unread"], bool(repinned.get("pinned"))), (before_mid["parent"], before_mid["unread"], True))
+        self.assertEqual(seen_calls, [])
+
+    def test_mobile_coarse_320_344_and_390_deep_nested_and_root_rows(self):
+        short_d1 = "모바일갈래"
+        short_d2 = "모바일자식"
+        deep_names = [f"모바일깊이{d:02d} 긴 이름의 합성 갈래 테스트" for d in range(1, 15)]
+        ids = self.grow(
+            short_d1,
+            (short_d2, short_d1),
+            deep_names[0],
+            *[(b, a) for a, b in zip(deep_names, deep_names[1:])],
+        )
+        for name, cid in ids.items():
+            if name is not None:
+                self.c.pin(cid, True)
+        for name in (short_d2, deep_names[5], deep_names[13]):
+            self.seed_marks(ids[name], name[:4])
+        self.names = {"elm"}
+        self.age_all(hours=23)
+
+        for vw in (320, 344, 390):
+            with self.subTest(viewport_width=vw):
+                page, row = self.open_entry(vw, mobile=True)
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                rows = {r["name"]: r for r in page.evaluate(ROW_AUDIT)}
+                self.assertEqual([r for r in rows.values() if r["issues"]], [], rows)
+                self.assertEqual(page.evaluate(WRONG), [])
+                self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
+
+                # Standard mobile rows keep exact 56px height and 44x28 touch menu target.
+                self.assertEqual(rows[short_d1]["height"], 56)
+                self.assertEqual(rows[short_d2]["height"], 56)
+                for check_name in (short_d2, deep_names[13]):
+                    r = row(check_name)
+                    r.scroll_into_view_if_needed()
+                    btn = r.locator(".row-more").bounding_box()
+                    self.assertEqual((round(btn["width"]), round(btn["height"])), (44, 28), check_name)
+
+                # Tapping ⋯ on the deepest mobile row opens the full touch menu inside the viewport.
+                deep_row = row(deep_names[13])
+                deep_row.scroll_into_view_if_needed()
+                deep_row.locator(".row-more").tap()
+                menu = page.locator(".row-menu:popover-open")
+                menu.wait_for()
+                self.assertEqual(
+                    menu.get_by_role("menuitem").all_inner_texts(),
+                    ["새 갈래 시작하기", "보관하기", "Pin 해제"],
+                )
+                self.assertGreaterEqual(menu.get_by_role("menuitem").first.bounding_box()["height"], 44)
+                mb = menu.bounding_box()
+                self.assertTrue(mb["x"] >= 0 and mb["x"] + mb["width"] <= vw and mb["y"] >= 0 and mb["y"] + mb["height"] <= 850, mb)
+                page.keyboard.press("Escape")
+                menu.wait_for(state="hidden")
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class NarrowSidebarRowsInWebKit(NarrowSidebarRows):
+    engine = "webkit"
+
+
+if __name__ == "__main__":
+    unittest.main()

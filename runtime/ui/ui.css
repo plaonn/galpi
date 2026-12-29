@@ -36,7 +36,7 @@ button { cursor: pointer; }
 .chat-row[aria-current] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line2); }
 .count, .unread { display: inline-grid; place-items: center; flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: #c2410c; color: #fff; font-size: 12px; font-weight: 650; line-height: 1; }
 .unread { background: var(--accent); }
-.chats { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 16px; }
+.chats { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 16px; container-type: inline-size; container-name: chats; }
 .records { padding: 12px 22px; color: var(--dim); font-size: 13.5px; }
 
 /* compact "내 차례" navigation helper */
@@ -171,7 +171,7 @@ body.mobile-list-closing #main { pointer-events: none; }
 .hue-0 { --hue: #3b6fd4; } .hue-1 { --hue: #c2622d; } .hue-2 { --hue: #2f8a57; } .hue-3 { --hue: #8a54c4; }
 .look-default { --hue: var(--look-default-hue); }
 .branches { --gut: 30px; --mid: 14px; margin: 0; padding: 0; list-style: none; } .branches .branches { --in: 16px; padding-left: var(--in); } .branches .branches.deep { --in: 10px; } .branches .branches.deepest { --in: 5px; } /* never the same place twice, however deep */
-.branches li, .branch-row { position: relative; } .branch-row { display: flex; align-items: flex-start; }
+.branches li, .branch-row { position: relative; } .branch-row { display: flex; align-items: flex-start; container-type: inline-size; container-name: branch-row; }
 .branches .branches > li:not(:last-child)::before, .branches .branches > li > .branch-row::before, .over::after { content: ""; position: absolute; left: calc(var(--gut) / 2 - var(--in, 0px) - .75px); border: 0 solid var(--line2); border-left-width: 1.5px; pointer-events: none; }
 .branches .branches > li::before { top: 0; bottom: 0; }
 .branches .branches > li > .branch-row::before { top: 0; width: calc(var(--in) + .75px); height: calc(var(--mid) + .75px); border-bottom-width: 1.5px; border-bottom-left-radius: min(var(--in), 13px); }
@@ -197,7 +197,7 @@ body.mobile-list-closing #main { pointer-events: none; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
 /* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, delivery, unread count, and what can be
    done with the row. --mine: the width of the first; --controls: of the last, three buttons under a mouse, the menu alone for a finger */
-.chats { --mine: 46px; --controls: 76px; --foot: 5px; }
+.chats { --mine: 46px; --controls: 76px; --foot: 5px; --row-act-h: 22px; }
 .marks { position: absolute; right: calc(var(--controls) + 4px); bottom: var(--foot); display: flex; gap: 2px; }
 .slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; }
 .slot[data-slot=mine] { width: 20px; justify-content: center; } .slot[data-slot=delivery] { width: 20px; justify-content: center; } .slot[data-slot=new] { width: 22px; justify-content: center; }
@@ -573,10 +573,50 @@ dialog h2 { font-size: 18px; }
 .tucked-head .marks { position: static; flex: none; margin-right: var(--controls); } .tucked-name { flex: 1; min-width: 0; } .tucked-name::before { content: "▸ "; } .tucked-head[aria-expanded="true"] .tucked-name::before { content: "▾ "; }
 .draft strong { color: var(--dim); font-style: italic; font-weight: 500; } .draft > .node::before { background: var(--surface); border-style: dashed; }
 .project { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; } .project > .fold { grid-column: 1 / -1; } .project b { overflow-wrap: anywhere; } .menu .project > .edit { display: grid; place-items: center; padding: 0 14px; color: var(--dim); }
-@media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; opacity: 1; } .chats { --controls: 44px; --foot: 2px; }
+/* Row-width responsive layout: preserve the wide layout, drop desktop hover shortcuts to ⋯ first, then reserve a foot line for marks/controls before deeply narrow wrapping */
+@container chats (max-width: 260px) {
+  .branches .branches.deep { --in: 6px; }
+}
+@container branch-row (max-width: 264px) {
+  .branch-row:not(.draft) > .chat-row > .row-body > .row-sub { height: auto; min-height: 16px; flex-wrap: wrap; row-gap: 2px; overflow: visible; }
+}
+@container branch-row (max-width: 234px) {
+  .branch-row:not(.root) > .row-acts > :is(.sprout, .put) { display: none; }
+  .branch-row > .chat-row { --controls: 24px; }
+}
+@container branch-row (max-width: 200px) {
+  .branch-row:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; }
+  .branch-row:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; margin-right: calc(var(--controls) + 2px); }
+}
+@container branch-row (max-width: 132px) {
+  .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { white-space: normal; overflow-wrap: anywhere; }
+  .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .branch-row:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  .branch-row:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + var(--row-act-h)); }
+}
+@media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; opacity: 1; } .chats { --controls: 44px; --foot: 2px; --row-act-h: 28px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
-  .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; } }
+  .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; }
+  @container branch-row (max-width: 264px) {
+    .branch-row:not(.draft) > .chat-row > .row-body > .row-sub { min-height: 26px; }
+  }
+  @container branch-row (max-width: 234px) {
+    .branch-row > .chat-row { --controls: 44px; }
+  }
+  @container branch-row (max-width: 230px) {
+    .branch-row:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
+    .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; height: auto; min-height: 18px; flex-wrap: wrap; row-gap: 2px; overflow: visible; }
+    .branch-row:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; align-items: center; min-height: 26px; margin-right: calc(var(--controls) + 2px); }
+  }
+  @container branch-row (max-width: 162px) {
+    .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { white-space: normal; overflow-wrap: anywhere; }
+    .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+    .branch-row:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+    .branch-row:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + var(--row-act-h)); }
+  }
+}
 #away { position: fixed; bottom: calc(var(--foot-tray, 44px) + 8px); left: 10px; z-index: 15; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 300px; }
 .went { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding: 0 4px 0 14px; border-radius: 12px; background: var(--text); color: #fff; font-size: 14px; box-shadow: 0 6px 18px rgb(28 27 24 / .25); } .went > * { flex: none; }
 .went small { flex: 1 0 100%; margin-top: -8px; padding-bottom: 10px; color: #d8d4ca; font-size: 12.5px; } .went .name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .went button { min-height: 44px; padding: 0 10px 0 2px; border: 0; background: none; font-weight: 600; text-decoration: underline; } .went button:focus-visible { outline-color: #fff; outline-offset: -4px; }
@@ -612,6 +652,12 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .diag-fold > summary { min-height: 44px; }
   #away { right: 14px; bottom: calc(16px + env(safe-area-inset-bottom)); left: 14px; width: auto; } [data-screen="chat"] #away { bottom: calc(80px + env(safe-area-inset-bottom)); } body:has(.went) #toast { bottom: 150px; }
   .branches { --gut: 40px; --mid: 18px; } .branch-row:not(.root) > .arrow { height: 44px; margin-top: calc(var(--mid) - 22px); } .branches .branches.deep { --in: 6px; } .branches .branches.deepest { --in: 5px; } .root .acts > .link { min-height: 44px; } .who-more { width: 44px; } .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; } .keep { min-height: 44px; } .noted summary { padding-block: 9px; }
+  @container branch-row (max-width: 142px) {
+    .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { white-space: normal; overflow-wrap: anywhere; }
+    .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+    .branch-row:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+    .branch-row:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + var(--row-act-h)); }
+  }
   .start { width: calc(100% - 28px); margin-top: 14px; } .strip, .tag { padding-inline: 14px; }
   .messages { padding: 14px; } .message { max-width: 88%; }
   .file-card.is-image { flex-basis: 144px; width: 144px; } .file-card.is-file { flex: 1 1 200px; width: auto; } .file-card.tray-card.is-image { flex-basis: 132px; width: 132px; }
