@@ -42,6 +42,13 @@ button { cursor: pointer; }
 /* compact "내 차례" navigation helper */
 .turn-assist { flex: none; display: grid; gap: 6px; margin: 2px 10px 8px; padding: 4px 10px 10px; border: 1px solid var(--mine-line); border-radius: 12px; background: var(--mine-bg); }
 .turn-assist.is-folded { gap: 0; padding: 0; }
+/* in the sidebar it is a tray at the foot, apart from the list, so that its coming and going moves nothing that is read there */
+.sidebar > .turn-assist { flex: 0 1 auto; min-height: 44px; max-height: 50%; margin: 6px 10px 10px; overflow-y: auto; overscroll-behavior: contain; }
+.sidebar > .turn-assist.is-empty { min-height: 0; flex-shrink: 0; padding: 0; border-color: var(--line); background: none; }
+.turn-none { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 12px; color: var(--dim); font-size: 13.5px; }
+.turn-none .count { background: #ebe7dd; color: var(--dim); }
+.sidebar > .chats { min-height: 88px; }
+.sidebar > .chats::after { content: ""; display: block; height: var(--hold, 0px); }
 .turn-head { min-width: 0; }
 .turn-heading { margin: 0; font-size: inherit; font-weight: inherit; }
 .turn-collapse { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 44px; padding: 4px 2px; border: 0; border-radius: 10px; background: none; text-align: left; }
@@ -557,7 +564,7 @@ dialog h2 { font-size: 18px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
   .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; } }
-#away { position: fixed; bottom: 52px; left: 10px; z-index: 15; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 300px; }
+#away { position: fixed; bottom: calc(var(--foot-tray, 44px) + 8px); left: 10px; z-index: 15; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 300px; }
 .went { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding: 0 4px 0 14px; border-radius: 12px; background: var(--text); color: #fff; font-size: 14px; box-shadow: 0 6px 18px rgb(28 27 24 / .25); } .went > * { flex: none; }
 .went small { flex: 1 0 100%; margin-top: -8px; padding-bottom: 10px; color: #d8d4ca; font-size: 12.5px; } .went .name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .went button { min-height: 44px; padding: 0 10px 0 2px; border: 0; background: none; font-weight: 600; text-decoration: underline; } .went button:focus-visible { outline-color: #fff; outline-offset: -4px; }
 body:has(.went) .chats { padding-bottom: 72px; }
@@ -576,6 +583,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
   body.mobile-list-open .sidebar .brand-bar { position: sticky; top: 0; z-index: 2; min-height: 58px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
   body.mobile-list-open .sidebar .mobile-list-close { display: inline-grid; font-size: 24px; line-height: 1; }
   body.mobile-list-open .sidebar .chats { flex: none; overflow: visible; }
+  body.mobile-list-open .sidebar > .turn-assist { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; max-height: 40%; background-color: var(--surface); }
   body.mobile-list-open .sidebar .turn-list.expanded, body.mobile-list-open .sidebar .diag-body { max-height: none; overflow: visible; }
   body.mobile-list-open .sidebar .sidebar-look-check .look-check { margin: 12px 14px 0; }
   .head-root-link { width: 36px; height: 36px; margin: -4px -2px -4px -4px; }

@@ -4187,7 +4187,7 @@ class HiddenAssistants(Page):
             group.wait_for()
             self.assertEqual(shown.count(), 0)
             page.goto(self.url + "#chats")
-            self.assertEqual(page.locator(".turn-assist:visible").count(), 0)
+            self.assertEqual(page.locator(".turn-assist:not(.is-empty):visible").count(), 0)
             diag = page.locator(".diag-fold:visible")
             diag.wait_for()
             if diag.get_attribute("open") is None:

@@ -1941,6 +1941,9 @@ function moveFolds() {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
 }
 readFolds();
+$("chats").addEventListener("scroll", trimHold, { passive: true });
+const footWatch = new ResizeObserver(() => document.documentElement.style.setProperty("--foot-tray", `${$("my-turn").offsetHeight + $("diag-slot").offsetHeight}px`));
+for (const id of ["my-turn", "diag-slot"]) footWatch.observe($(id));
 addEventListener("storage", (e) => {
   if (e.storageArea !== localStorage || (e.key !== FOLDS && e.key !== null)) return;
   readFolds();
@@ -5042,27 +5045,43 @@ function putAround(box, parts) {
 
 /* ---------- the screen ---------- */
 
+/** The list above the tray keeps what is read where it is while the tray grows or shrinks. At its end there is then nothing to scroll back into, so room
+ * is left below it (--hold), only as much as that place needs, and given up as the list is scrolled back. */
+function holdList(list, at) {
+  const hold = (px) => list.style.setProperty("--hold", `${px}px`), beyond = () => list.scrollHeight - list.clientHeight - at;
+  hold(0);
+  if (beyond() < 0) { hold(at + list.clientHeight); hold(at + list.clientHeight - beyond()); }
+  if (list.scrollTop !== at) list.scrollTop = at;
+}
+function keepListPlace(change) {
+  const list = $("chats"), at = list.scrollTop, row = list.contains(document.activeElement) && document.activeElement.matches(":focus-visible") && document.activeElement;
+  const inSight = (el) => el.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1, seen = row && inSight(row);
+  change();
+  holdList(list, at);
+  if (seen && !inSight(row)) row.scrollIntoView({ block: "nearest" }); // the row with the keyboard does not go under the tray
+}
+function trimHold() {
+  const list = $("chats");
+  if (parseFloat(list.style.getPropertyValue("--hold")) > 0) holdList(list, list.scrollTop);
+}
+/** "내 차례" at the foot of the sidebar, apart from the list: a line while there is nothing, its own scrolling where there is much. */
 function drawSidebarTurn(items) {
-  const box = $("my-turn");
-  const showSide = !phone.matches || mobileListOpen;
-  const stale = isListStale();
-  const listItems = showSide && !stale ? items : [];
-  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, stale, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
+  const box = $("my-turn"), stale = isListStale(), aside = (!phone.matches || mobileListOpen) && !stale; // stale: it claims neither items nor none
+  const listItems = aside ? items : [];
+  const sig = JSON.stringify([aside, stale, listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
   if (sig === turnListed) return;
-  const list = box.querySelector(".turn-list"), at = list?.scrollTop ?? 0;
+  const list = box.querySelector(".turn-list"), at = list?.scrollTop ?? 0, boxAt = box.scrollTop;
   const on = box.contains(document.activeElement) ? document.activeElement : null;
-  if (!listItems.length) {
-    box.hidden = true;
-    box.classList.remove("is-folded");
-    box.replaceChildren();
-  } else {
-    box.hidden = false;
-    box.classList.toggle("is-folded", turnFolded);
-    box.replaceChildren(...turnAssistContent(listItems, false));
+  keepListPlace(() => {
+    box.hidden = !aside;
+    box.classList.toggle("is-empty", aside && !listItems.length);
+    box.classList.toggle("is-folded", listItems.length > 0 && turnFolded);
+    box.replaceChildren(...(listItems.length ? turnAssistContent(listItems, false) : aside ? [h("p", { class: "turn-none" }, "내 차례", h("span", { class: "count" }, "0건"))] : []));
     const nextList = box.querySelector(".turn-list");
     if (nextList) nextList.scrollTop = at;
-    if (on) sameIn(box, on)?.focus({ preventScroll: true });
-  }
+    box.scrollTop = boxAt;
+  });
+  if (on) (sameIn(box, on) || box).focus({ preventScroll: true }); // what had the keyboard is gone: it stays in the tray
   turnListed = sig;
 }
 

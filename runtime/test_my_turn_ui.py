@@ -69,7 +69,8 @@ class MyTurnNavigation(Page):
             page.goto(self.url + "#now")
             page.locator(".chats:visible .chat-row").first.wait_for()
             self.assertEqual(page.locator("#nav-now, #tab-now, #tab-chats, .bottom").count(), 0)
-            self.assertEqual(page.locator(".turn-assist:visible").count(), 0)
+            self.assertEqual(page.locator(".turn-assist:not(.is-empty):visible").count(), 0)
+            self.assertEqual(page.locator(".turn-assist.is-empty:visible").count(), int(width > 760))  # the sidebar keeps a small "0건" tray
             self.assertEqual(page.evaluate("document.title"), "갈피")
             self.fits(page)
             self.snap(page, f"00-zero-{width}")
@@ -161,8 +162,8 @@ class MyTurnNavigation(Page):
             page, errors = self.open_page(width, 844 if width < 500 else 850)
             page.goto(self.url)
             page.locator(".chats:visible .chat-row").first.wait_for()
-            # Zero real user actions -> My Turn helper absent, title stays quiet
-            self.assertEqual(page.locator(".turn-assist:visible").count(), 0)
+            # Zero real user actions -> no My Turn item, title stays quiet
+            self.assertEqual(page.locator(".turn-assist:not(.is-empty):visible").count(), 0)
             self.assertEqual(page.evaluate("document.title"), "갈피")
             diag = page.locator(".diag-fold:visible")
             diag.wait_for()
@@ -568,7 +569,7 @@ class MyTurnNavigation(Page):
 
         for width, page, errors in contexts:
             page.evaluate("refresh(true)")
-            page.locator(".turn-assist:visible").wait_for(state="detached")
+            page.locator(".turn-assist:not(.is-empty):visible").wait_for(state="detached")
             self.assertEqual(page.evaluate("document.title"), "갈피")
             self.assertEqual(page.evaluate("() => localStorage.getItem('my-turn')"), "folded")
             self.fits(page)
