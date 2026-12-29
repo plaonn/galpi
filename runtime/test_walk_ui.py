@@ -77,7 +77,7 @@ class Walk(Page):
                     self.assertEqual((page.locator(".strip").count(), page.locator("#steps").count()), (0, 0))
                     self.assertNotIn("작업 0", page.locator("body").inner_text())
                     heights = page.locator(".progress-steps summary").evaluate_all("(all) => all.map((e) => e.getBoundingClientRect().height)")
-                    self.assertLess(max(heights), 50)
+                    self.assertLess(max(heights), 80)  # three lines of a title at the most
                     self.assertEqual(page.locator(".walk-more:visible").count(), 0)
                     foot = page.locator(".walk-purpose")
                     self.assertTrue(foot.evaluate("(e) => e.getBoundingClientRect().bottom <= innerHeight && e.lastChild.scrollHeight > e.lastChild.clientHeight"))
@@ -85,9 +85,45 @@ class Walk(Page):
                     self.assertGreater(page.locator(".by-step").evaluate("(e) => e.scrollHeight - e.clientHeight"), 0)
                     self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
-                    for part in (".progress-steps li.on .step-text", ".progress-steps li.on .badge", ".progress-steps li.ok .badge", ".walk-purpose"):
+                    for part in (".progress-steps li.on .step-text", ".progress-steps li[data-status=done] .step-text", ".walk-purpose"):
                         self.assertGreaterEqual(page.locator(part).first.evaluate(CONTRAST), 4.5, part)
                     page.context.close()
+
+    def test_a_long_title_has_the_width_and_states_are_told_apart(self):
+        self.c.state()
+        branch = self.grow("합성 제목")["합성 제목"]
+        long = "아주 긴 합성 걸음 제목이라 여러 줄에 걸쳐 적히고 " * 6
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"], "합성", [dict(do="add", text=f"{n} {long}", sequence=n) for n in (1, 2, 3)])
+        steps = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, steps["version"], "합성", [{"do": "status", "step": steps["steps"][i]["step"], "status": s, "evidence": "합성"} for i, s in ((0, "done"), (1, "doing"))])
+        line_count = "(e) => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))"
+        for width, lines in ((320, 3), (390, 3), (1280, 2)):
+            with self.subTest(width=width):
+                page = self.open(branch, width)
+                done, doing, todo = (page.locator(".progress-steps > li").nth(i) for i in range(3))
+                for item in (done, doing, todo):
+                    title = item.locator(".step-text")
+                    self.assertEqual(title.evaluate(line_count), lines)
+                    self.assertGreaterEqual(title.evaluate(CONTRAST), 4.5)
+                    self.assertEqual(title.evaluate("(e) => getComputedStyle(e).textDecorationLine"), "none")
+                    self.assertIn(long.strip(), item.locator("summary").get_attribute("title"))
+                    right = title.evaluate("(e) => e.closest('summary').getBoundingClientRect().right - e.getBoundingClientRect().right")
+                    self.assertLess(right, 18)  # its own padding and the hidden words only
+                self.assertEqual(page.locator(".progress-steps summary .badge").count(), 0)
+                color = lambda item, part: item.locator(part).evaluate("(e) => getComputedStyle(e).color")
+                self.assertEqual([color(x, ".walk-mark") for x in (done, doing, todo)], ["rgb(86, 138, 105)", "rgb(22, 130, 141)", "rgb(137, 128, 147)"])
+                self.assertEqual([x.locator(".foot-mark").evaluate("(e) => getComputedStyle(e).fill") == "none" for x in (done, doing, todo)], [False, False, True])
+                self.assertNotEqual(color(done, ".step-text"), color(todo, ".step-text"))
+                self.assertEqual(color(doing, ".step-text"), color(todo, ".step-text"))
+                shade = lambda item: item.locator("summary").evaluate("(e) => getComputedStyle(e).backgroundColor")
+                self.assertEqual({shade(x) for x in (done, doing, todo)}, {"rgba(0, 0, 0, 0)"})
+                todo.locator("summary").focus()
+                page.keyboard.press("Enter")
+                todo.locator(".step-full").wait_for()
+                self.assertNotEqual(shade(todo), "rgba(0, 0, 0, 0)")
+                self.assertEqual(page.locator(".by-step").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
+                page.context.close()
 
     def test_opens_on_what_is_being_done_and_moves_only_when_that_changes(self):
         branch = self.branch()
@@ -158,7 +194,8 @@ class Walk(Page):
         line = page.locator(".progress-steps > li > details > summary")
         late = page.evaluate(f"fetch('/api/chats/{branch}').then((r) => r.json()).then((d) => d.tasks['{task}'].stalled)")
         self.assertTrue(late)
-        self.assertIn(late, line.locator(".badge.bad").all_inner_texts())
+        self.assertEqual(line.locator(".step-state").inner_text(), f"상태: 진행 중, {late}")
+        self.assertIn(late, line.get_attribute("title"))
         self.assertEqual(page.locator(".walk-more:visible").count(), 0)
 
     def road(self, page, **want):
@@ -179,7 +216,7 @@ class Walk(Page):
         for width in (320, 390, 1280):
             with self.subTest(width=width):
                 page = self.open(branch, width)
-                self.assertGreater(self.road(page, past=1, next=1)["marks"], 5)
+                self.assertGreater(self.road(page, past=1, next=1)["marks"], 3)  # titles take up to three lines, so fewer steps are in sight
                 shoes = page.locator(".walk-mark .foot-mark").first.locator(".shoe").evaluate_all("(all) => all.map((e) => e.getBoundingClientRect().toJSON())")
                 self.assertEqual(len(shoes), 2)
                 self.assertTrue(shoes[0]["x"] < shoes[1]["x"] and shoes[0]["y"] < shoes[1]["y"])
@@ -300,7 +337,7 @@ class Walk(Page):
             page = self.open(branch, width)
             rows = page.locator(".progress-steps > li")
             self.assertEqual(rows.locator(".step-text").all_inner_texts(), [f"완료 {n}" for n in range(4)] + [f"진행 {n}" for n in range(2)] + ["예정", "포기", "다음 번호"])
-            self.assertEqual(rows.locator("summary .badge").all_inner_texts(), ["완료"] * 4 + ["진행 중"] * 2 + ["예정", "포기", "예정"])
+            self.assertEqual(rows.locator("summary .step-state").all_inner_texts(), [f"상태: {w}" for w in ["완료"] * 4 + ["진행 중"] * 2 + ["예정", "포기", "예정"]])
             self.assertEqual(page.locator(".walk-purpose").count(), 0)
             self.assertNotIn("비서가 정리하는 목록이에요", page.locator("body").inner_text())
             page.context.close()
@@ -353,7 +390,7 @@ class Walk(Page):
         self.s.done("elm", stopped, 1, "not_completed", "합성 사유")
         self.c.done("elm", review, 1, "completed", "합성 결과", ["합성 근거"])
         page = self.open(branch, 390)
-        badges = page.locator(".progress-steps > li > details > summary .badge").all_inner_texts()
+        badges = [w for t in page.locator(".progress-steps > li > details > summary .step-state").all_inner_texts() for w in t.removeprefix("상태: ").split(", ")]
         self.assertIn("끝내지 못함", badges)
         self.assertIn("검수 대기", badges)
         page.context.close()

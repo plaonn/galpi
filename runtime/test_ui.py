@@ -3963,7 +3963,7 @@ class StepsShown(Page):
                     self.assertIn("진행 중 1 · 남음 2 · 완료 1", counts)
                     items = box.locator("ol.progress-steps > li")
                     self.assertEqual(items.count(), 4)
-                    self.assertEqual([items.nth(i).locator("summary .badge").inner_text() for i in range(4)], ["완료", "진행 중", "예정", "예정"])
+                    self.assertEqual([items.nth(i).locator("summary .step-state").inner_text() for i in range(4)], ["상태: 완료", "상태: 진행 중", "상태: 예정", "상태: 예정"])
                     self.assertNotIn("3월 첫 주로 정함", seen())  # until the step is picked
                     self.enter(page, items.nth(0).locator("> details > summary"))
                     self.assertIn("3월 첫 주로 정함", items.nth(0).inner_text())
@@ -3985,7 +3985,7 @@ class StepsShown(Page):
                 page = self.at(self.browser, width, f"#chat/{branch}", [])
                 self.steps_open(page)
                 self.assertIn("내 확인 대기 1 · 남음 2 · 완료 1", page.locator(".steps-count:visible").first.inner_text())
-                self.assertEqual(page.locator(".progress-steps summary .badge").all_inner_texts()[:4], ["완료", "검수 대기", "예정", "예정"])
+                self.assertEqual(page.locator(".progress-steps summary .step-state").all_inner_texts()[:4], ["상태: 완료", "상태: 검수 대기", "상태: 예정", "상태: 예정"])
                 self.fits(page)
                 page.context.close()
 

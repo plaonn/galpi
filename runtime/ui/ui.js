@@ -3452,17 +3452,19 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
   const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
   const also = kind !== "mine" && held.some(needsMe) ? ["내 차례", "mine"] : late ? [late.stalled, "bad"] : talked ? phase(talked) : null;
+  // The shut line gives its width to the title: the state is in the colour and shape of the mark, and in words for the tooltip and a screen reader.
+  const states = [word, also && also[0] !== word && also[0]].filter(Boolean), tip = `${states.join(", ")} · ${x.text}`;
   const line = [
     h("span", { class: "walk-no" }, lead && x.sequence),
     h("span", { class: "walk-mark" }, together ? h("i", { class: "walk-dot" }) : footIcon()),
     h("span", { class: "step-text" }, x.text),
-    also && also[0] !== word && h("span", { class: `badge ${also[1]}` }, also[0]), h("span", { class: `badge ${kind}` }, word),
+    h("span", { class: "sr-only step-state" }, `상태: ${states.join(", ")}`),
   ];
   const cls = `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
-  if (readonly) return h("li", { value: x.sequence, "data-step": x.step, class: cls }, h("div", { class: "early-step-row" }, line));
-  return h("li", { value: x.sequence, "data-step": x.step, class: cls },
+  if (readonly) return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls }, h("div", { class: "early-step-row", title: tip }, line));
+  return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
-      h("summary", {}, line),
+      h("summary", { title: tip }, line),
       h("div", { class: "walk-more" },
         h("p", { class: "step-full" }, x.text),
         x.evidence && h("p", { class: "dim" }, x.evidence),
