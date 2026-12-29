@@ -441,11 +441,13 @@ def build(store, hooks, chats, looks=None):
         to: Annotated[str, Field(description="작업이 새로 속할 내 대화의 H-번호. 보관한 대화는 안 됩니다")],
         chat: Annotated[str, Field(description="get_record에서 본, 작업이 지금 속한 대화(chat)의 H-번호")], turn: Turn,
         chat_move: Annotated[int, Field(description="get_record에서 본 chat_move 값. 그 사이 자리가 바뀌었으면 거절됩니다")],
+        user_message: Annotated[ct.ID | None, Field(description="사용자가 이 이동을 부탁한 말의 번호(read_chat). 내 대화의 사용자 말이며 이 작업을 맡은 뒤, 지난 이동 뒤의 것. 이동의 출처로만 남고 다른 권한은 생기지 않습니다")] = None,
     ) -> dict:
         """사용자가 작업을 다른 대화로 옮겨 달라고 직접 부탁했을 때만, 그 작업이 속한 대화를 내 다른 대화로 바꿉니다. 스스로 판단해 정리하지 마세요.
         작업의 내용·담당·차례·상하위와 지난 말·결정·결과는 원래 자리에 그대로입니다. 앞으로의 알림·질문·결정·결과만 새 대화에 보이고, 두 대화에 옮겼다는 메시지가 남습니다.
+        옮긴 뒤에도 처음 맡을 때의 말에는 그 대화에서 held로 답할 수 있습니다. 옮긴 작업은 모든 이동에 user_message(화면 이동은 그 자체)가 남고 처음 계약한 대화부터 지금 자리까지 확인될 때만 검수 없이 보고할 수 있고, 아니면 검수합니다.
         사용자가 결과를 확인하는 중이거나 정하지 않은 결정, 답하지 않은 질문이 있으면 옮길 수 없습니다. 옮기려고 결정을 거두지 마세요. 거절되면 get_record를 다시 읽고, 사용자가 되돌렸으면 다시 부탁받지 않는 한 또 옮기지 마세요."""
-        return chats.shift(task, to, chat, turn, chat_move, me(ctx))
+        return chats.shift(task, to, chat, turn, chat_move, me(ctx), user_message=user_message)
 
     @mcp.tool(annotations=ADDS_ONCE)
     def mark_tracking(
