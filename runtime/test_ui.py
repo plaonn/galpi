@@ -1970,26 +1970,50 @@ class PutAway(Page):
                 self.until(False, lambda: self.away(ids["일"]))
                 page.close()
 
+    def put_and_keep(self, page, row, name):
+        """The pointer rests on the notice, so that it does not run out while something else is done."""
+        self.put(page, row, name)
+        page.locator(".went", has_text=name).hover()
+
+    def take_back_unaware(self, page, elsewhere):
+        """Presses the way back on a page that has not yet heard of what happens elsewhere. One that has heard drops the notice itself."""
+        page.wait_for_function("() => !asking")
+        held = []
+        page.route("**/api/state", held.append)
+        elsewhere()
+        page.locator(".went button").click()  # the button is off while its answer is on the way: what is heard now leaves the notice
+        for request in held:
+            request.continue_()
+        page.unroute("**/api/state")
+
     def test_two_pages_and_the_assistant_at_the_same_time(self):
-        ids = self.grow("가", "나")
+        ids = self.grow("가", "나", "다")
         one, _, row1 = self.list_at(1440)
         two, _, row2 = self.list_at(390)
-        self.put(one, row1, "가")
-        one.locator(".went").wait_for()
+        self.put_and_keep(one, row1, "가")
         self.put(two, row2, "가")  # still on this page
         two.locator("#toast", has_text="이미 보관한").wait_for()
         self.assertEqual(two.locator(".went").count(), 0)
-        self.c.change("elm", ids["가"], archived=False)  # the assistant opens it again
-        one.locator(".went button").click()
+        self.take_back_unaware(one, lambda: self.c.change("elm", ids["가"], archived=False))  # the assistant opens it again
         one.locator("#toast", has_text="이미 다시 열려 있어요").wait_for()
-        self.assertFalse(self.away(ids["가"]))
-        self.put(one, row1, "나")
-        one.locator(".went").wait_for()
-        self.c.change("elm", ids["나"], archived=False)
-        self.s._run(lambda db, now: db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now + 9, int(ids["나"][2:]))))  # and it was put away once more
-        one.locator(".went button").click()
+        self.assertEqual((self.away(ids["가"]), one.locator(".went").count()), (False, 0))
+        self.put_and_keep(one, row1, "나")
+
+        def open_and_away_once_more():
+            self.c.change("elm", ids["나"], archived=False)
+            self.s._run(lambda db, now: db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now + 9, int(ids["나"][2:]))))
+
+        self.take_back_unaware(one, open_and_away_once_more)
         one.locator("#toast", has_text="그 사이 다시 보관").wait_for()
         self.assertEqual((self.away(ids["나"]), one.locator(".went").count()), (True, 0))
+        self.put_and_keep(one, row1, "다")
+        sent = []
+        one.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+        self.c.change("elm", ids["다"], archived=False)
+        one.evaluate("refresh()")  # heard of: nothing is left to take back, and the page does nothing about it
+        one.locator(".went").wait_for(state="detached")
+        row1("다").wait_for()
+        self.assertEqual((self.away(ids["다"]), sent), (False, []))
 
     def test_the_focus_never_lands_on_the_button_of_another(self):
         ids = self.grow("가", "나", "다")
