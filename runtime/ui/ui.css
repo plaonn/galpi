@@ -576,7 +576,6 @@ dialog h2 { font-size: 18px; }
 .chats.list-narrow .branches .branches.deep { --in: 6px; }
 .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub { height: auto; min-height: 16px; flex-wrap: wrap; row-gap: 2px; overflow: visible; }
 .branch-row.row-w234:not(.root) > .row-acts > :is(.sprout, .put) { display: none; }
-.branch-row.row-w234 > .chat-row { --controls: 0px; }
 .branch-row.row-w200:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
 .branch-row.row-w200:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; }
 .branch-row.row-w200:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; margin-right: calc(var(--controls) + 2px); }
@@ -721,25 +720,16 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 
 @media (pointer: coarse) { .branch-row.root > .root-fold { height: 44px; margin-top: calc(var(--mid) - 22px); } }
 
-/* Desktop actions get a temporary line only while the row is in use. */
+/* Desktop reserves one compact menu slot, so revealing it never moves a row. */
 @media (hover: hover) and (pointer: fine) {
   .row-acts > :is(.sprout, .put) { display: none; }
+  .branch-row:not(.root):has(> .row-acts) > .chat-row { --controls: 24px; }
   .row-acts { pointer-events: none; }
   .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { pointer-events: auto; }
-  .branch-row.row-w132:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: var(--foot); }
-  .branch-row:not(.root):is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + 24px); }
-  .branch-row.row-w132:not(.root, .draft):is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + 24px); }
-  .branch-row:not(.root):is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .chat-row > .marks { bottom: calc(var(--foot) + 24px); }
-  .branch-row > .row-acts { bottom: 2px; }
 }
-/* A finger target spans the whole lower line without covering the title. */
+/* Let the 44px touch target span the row without covering its title. */
 @media (any-pointer: coarse), (hover: none) {
   .branch-row > .row-acts > .row-more { height: 44px; }
-  .branch-row > .row-acts.row-acts { bottom: 0; }
   .chats { --row-act-h: 44px; }
-  .branch-row:not(.root, .draft) > .chat-row > .row-body > .row-sub { height: 44px; }
-  .branch-row.row-w264:not(.root, .draft) > .chat-row > .row-body > .row-sub { min-height: 44px; }
-  .branch-row:not(.root, .draft) > .chat-row > .marks { bottom: 16px; }
-  .branch-row.row-w230:not(.root, .draft) > .chat-row > .row-body > .row-sub { height: auto; }
-  .branch-row.row-w230:not(.root, .draft) > .chat-row > .marks { min-height: 44px; }
+  .branch-row:not(.root):has(> .row-acts) > .chat-row > .row-body > .row-top { margin-right: 44px; }
 }

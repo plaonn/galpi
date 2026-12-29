@@ -67,6 +67,12 @@ ROW_AUDIT = """() => [...document.querySelectorAll(".chats .branch-row")].filter
   };
 })"""
 
+STABILITY = """() => ({scroll: document.querySelector('#chats').scrollTop,
+  rows: [...document.querySelectorAll('#chats .branch-row')].map(r => {
+    const box = e => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; };
+    return [box(r), box(r.querySelector('.row-top')), box(r.querySelector('time')), box(r.querySelector('.marks'))];
+  })})"""
+
 
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
 class NarrowSidebarRows(SidebarBase):
@@ -175,12 +181,21 @@ class NarrowSidebarRows(SidebarBase):
 
                 for target_name in (short_d1, deep_names[13]):
                     target = page.locator('.branch-row:visible', has=page.locator('strong', has_text=re.compile(f'^{re.escape(target_name)}$')))
+                    target.scroll_into_view_if_needed()
+                    stable = page.evaluate(STABILITY)
                     old = next(x for x in page.evaluate(BOXES) if x['name'] == target_name)
                     target.locator('.row-more').focus()
+                    self.assertEqual(page.evaluate(STABILITY), stable)
                     new = next(x for x in page.evaluate(BOXES) if x['name'] == target_name)
                     self.assertEqual((new['title'], new['when']), (old['title'], old['when']))
                     self.assertEqual(next(x for x in page.evaluate(ROW_AUDIT) if x['name'] == target_name)['issues'], [])
                     page.evaluate('document.activeElement.blur()')
+                    if self.engine == 'chromium':
+                        page.mouse.move(1200, 10)
+                        stable = page.evaluate(STABILITY)
+                        target.hover()
+                        self.assertEqual(page.evaluate(STABILITY), stable)
+                        self.assertEqual(next(x for x in page.evaluate(ROW_AUDIT) if x['name'] == target_name)['issues'], [])
 
                 # Root rows (active elm + disconnected lark) stay intact at every sidebar width.
                 self.assertEqual(rows["elm"]["issues"], [])
@@ -216,7 +231,7 @@ class NarrowSidebarRows(SidebarBase):
                     self.assertEqual(rows[short_d2]["subMarginRight"], 0)
                     self.assertEqual(rows[deep_names[13]]["acts"], ["row-more"])
                     self.assertTrue(rows[deep_names[13]]["stackedMarks"])
-                    self.assertFalse(rows[deep_names[13]]["stackedAct"])
+                    self.assertTrue(rows[deep_names[13]]["stackedAct"])
 
         after_state = {
             c["id"]: (c["parent"], c["unread"], bool(c.get("pinned")))
@@ -366,7 +381,10 @@ class NarrowSidebarRows(SidebarBase):
 
                 # Focus causes zero layout shift and reveals ⋯.
                 before = page.evaluate(BOXES)
+                stable = page.evaluate(STABILITY)
                 more.focus()
+                self.assertEqual(page.evaluate(STABILITY), stable)
+                self.assertEqual(page.evaluate(BOXES), before)
                 focused = page.evaluate(BOXES)
                 old = next(x for x in before if x['name'] == target_name)
                 new = next(x for x in focused if x['name'] == target_name)
@@ -379,7 +397,10 @@ class NarrowSidebarRows(SidebarBase):
                     page.mouse.move(1200, 10)
                     page.evaluate("() => document.activeElement?.blur()")
                     before_hover = page.evaluate(BOXES)
+                    stable = page.evaluate(STABILITY)
                     r.hover()
+                    self.assertEqual(page.evaluate(STABILITY), stable)
+                    self.assertEqual(page.evaluate(BOXES), before_hover)
                     hovered = page.evaluate(BOXES)
                     old = next(x for x in before_hover if x['name'] == target_name)
                     new = next(x for x in hovered if x['name'] == target_name)
@@ -391,12 +412,17 @@ class NarrowSidebarRows(SidebarBase):
                         .map((b) => b.className)"""
                     )
                     self.assertEqual(shown, ["row-more"])
+                    more.click()
+                    page.locator('.row-menu:popover-open').wait_for()
+                    self.assertEqual(page.evaluate(STABILITY), stable)
+                    page.keyboard.press('Escape')
                     more.focus()
 
                 # Open compact ⋯ menu by keyboard: new / archive / pin are all reachable.
                 page.keyboard.press("Enter")
                 menu = page.locator(".row-menu:popover-open")
                 menu.wait_for()
+                self.assertEqual(page.evaluate(STABILITY), stable)
                 self.assertEqual(
                     menu.get_by_role("menuitem").all_inner_texts(),
                     ["새 갈래 시작하기", "보관하기", "Pin 해제"],
@@ -460,9 +486,9 @@ class NarrowSidebarRows(SidebarBase):
                 self.assertEqual(page.evaluate(WRONG), [])
                 self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
 
-                # Standard mobile rows keep exact 56px height and 44x28 touch menu target.
-                self.assertEqual(rows[short_d1]["height"], 74)
-                self.assertEqual(rows[short_d2]["height"], 74)
+                # Standard mobile rows keep their 56px height and a 44x44 touch target.
+                self.assertEqual(rows[short_d1]["height"], 56)
+                self.assertEqual(rows[short_d2]["height"], 56)
                 for check_name in (short_d2, deep_names[13]):
                     r = row(check_name)
                     r.scroll_into_view_if_needed()

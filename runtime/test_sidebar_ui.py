@@ -69,12 +69,16 @@ class Sidebar(SidebarBase):
                 page.locator(".keep input:visible").click()
                 row("지난 일").wait_for()
                 before = page.evaluate(BOXES)
-                one = 74 if width < 500 else 45  # touch menu needs a 44px lower line
+                one = 56 if width < 500 else 45
                 self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
                 self.assertEqual({len(r["places"]) for r in before}, {2})
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
-                self.assertEqual(len(columns([r for r in before if not r["root"]], 0)), 1, before)  # each state in its column
-                self.assertEqual(len(columns(before, 0)), 1, before)  # also on the first row, which has its buttons beside the name
+                with_menu = [r for r in before if not r["root"] and r["name"] != "지난 일"]
+                self.assertEqual(len(columns(with_menu, 0)), 1, before)
+                if width >= 500:
+                    self.assertEqual(len(columns([r for r in before if r["root"] or r["name"] == "지난 일"], 0)), 1, before)
+                if width < 500:
+                    self.assertEqual(len(columns(before, 0)), 1, before)
                 self.assertEqual(len({r["height"] - r["when"][1] for r in before if not r["root"]}), 1, before)
                 self.assertEqual(page.evaluate(WRONG), [])
                 chat = ids["여행"] if width == 320 else ids["숙소"] if width == 390 else ids[LONG]
@@ -343,7 +347,7 @@ class FoldedAndPinned(SidebarBase):
                     for name in ("여행", "맛집"):
                         menu, title = row(name).locator(".row-more").bounding_box(), row(name).locator(".row-top").bounding_box()
                         self.assertEqual((menu["width"], menu["height"]), (44, 44))
-                        self.assertGreaterEqual(menu["y"], title["y"] + title["height"])
+                        self.assertTrue(menu["y"] >= title["y"] + title["height"] or menu["x"] >= title["x"] + title["width"])
                 self.c.pin(ids["맛집"], False)
                 self.again(page)
                 self.assertEqual(names(), ["elm", "여행"])
