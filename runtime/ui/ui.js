@@ -2861,7 +2861,8 @@ function headTop(above, origin = null, readonly = false) {
       onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) sought = String(origin.message); },
     }, label);
   })();
-  return h("div", { class: "head-top" }, pathTo(above), originEl);
+  const path = pathTo(above);
+  return (path || originEl) && h("div", { class: "head-top" }, path, originEl);
 }
 
 /** Questions that belong to no task beside this conversation. */
@@ -3123,11 +3124,11 @@ dialog.addEventListener("click", (e) => {
 const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세요.`), h("ul", { class: "intro" }, [["●", "여기", "비서 이름을 누르면 언제든 돌아오는 곳"], ["⑂", "갈래", "한 주제를 따로 이어 가는 대화"], ["✓", "작업", "맡기면 끝날 때까지 지켜보는 일"]].map(([mark, name, what]) =>
   h("li", {}, h("span", { "aria-hidden": "true" }, mark), h("b", {}, name), h("span", {}, what))))];
 
-/** From the base conversation down to the one above. */
+/** From below the base conversation down to the one above; the avatar beside it is the way to the base one. Nothing where that is all there is. */
 function pathTo(above) {
   const path = [];
-  for (let x = above; x; x = chat(x.parent)) path.unshift(x);
-  return h("p", { class: "path", "aria-label": "현재 갈래 위치" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+  for (let x = above; x && !x.base; x = chat(x.parent)) path.unshift(x);
+  return path.length > 0 && h("p", { class: "path", "aria-label": "현재 갈래 위치" }, path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
 }
 /** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
 function newScreen({ id }) {

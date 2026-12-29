@@ -238,7 +238,7 @@ class Tree(Page):
                 self.assertEqual(names(), folded)
                 page.goto(self.url + f"#chat/{ids['고기']}")  # going to one does not undo what the user folded: only the way to it shows
                 page.locator(".path").wait_for()
-                self.assertEqual(page.locator(".path a").all_inner_texts(), ["elm", "여행", "맛집"])
+                self.assertEqual(page.locator(".path a").all_inner_texts(), ["여행", "맛집"])
                 if width == 1440:
                     self.assertEqual(names(), sorted([*folded, "맛집", "고기"]))
                     self.assertEqual(row("여행").locator(".arrow").get_attribute("aria-expanded"), "false")
@@ -542,7 +542,7 @@ class Rows(Page):
                     self.assertEqual(row("elm").locator(".chat-row").get_attribute("aria-current"), "page")
                     self.assertEqual([r for r in page.evaluate(LINES) if r["wrong"]], [])
                 page.goto(self.url + f"#chat/{ids['숙소']}")
-                page.locator(".path .up", has_text="elm").click()
+                page.locator(".head .head-root-link").click()
                 page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
                 page.close()
                 self.c.contact("elm", "notice", "다시", f"{width}", "")
@@ -619,7 +619,7 @@ class Moving(Page):
                 self.assertNotIn("되돌렸어요", lines.last.inner_text())
                 lines.last.locator("a").click()
                 page.locator(".head h1", has_text=f"제주{width}").wait_for()
-                self.assertEqual(page.locator(".path a").all_inner_texts(), ["elm", f"올해 여행{width}"])
+                self.assertEqual(page.locator(".path a").all_inner_texts(), [f"올해 여행{width}"])
                 menu = page.get_by_role("button", name="갈래 메뉴")
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 menu.click()
@@ -919,7 +919,7 @@ class Beginning(Page):
                     self.new(page, row, name)
                     page.locator(".head h1", has_text="새 갈래").wait_for()
                     page.locator(".composer textarea:focus").wait_for()  # ready to write, with the keyboard of a phone up
-                    self.assertEqual((page.locator("dialog").is_visible(), page.locator(".path a").all_inner_texts()[-1]), (False, name))
+                    self.assertEqual((page.locator("dialog").is_visible(), page.locator(".path a").all_inner_texts()[-1:]), (False, [] if name == "elm" else [name]))
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                     if width > 500:
                         self.assertEqual((row("새 갈래").count(), [r for r in page.evaluate(LINES) if r["wrong"]]), (1, []))
@@ -1032,7 +1032,7 @@ class Beginning(Page):
         self.meanwhile(page, lambda: self.c.change("user", ids["여행"], archived=True), False)
         page.get_by_role("button", name="쓰던 글을 가지고 elm 바로 아래에서 시작").click()
         self.until("쓰던 말", page.locator(".composer textarea").input_value)
-        self.assertEqual((page.locator(".path a").all_inner_texts(), page.locator(".unsent").count(), self.chats()[ids["여행"]]["archived"]), (["elm"], 0, True))
+        self.assertEqual((page.locator(".path a").all_inner_texts(), page.locator(".unsent").count(), self.chats()[ids["여행"]]["archived"]), ([], 0, True))
         page.get_by_role("button", name="보내기").click()
         self.until([("쓰던 말", 1)], lambda: self.said("쓰던 말"))  # below the base one, not in the one put away
         page.locator(".message", has_text="쓰던 말").wait_for()
@@ -2107,7 +2107,7 @@ class FirstVisit(Page):
                 page.locator("dialog input").fill(f"새 주제 {i}")
                 page.get_by_role("button", name="갈래 만들기").click()
                 page.locator(".head h1", has_text=f"새 주제 {i}").wait_for()
-                page.locator(".path a").click()
+                page.locator(".head .head-root-link").click()
                 page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
                 self.assertEqual(page.locator(".branch", has_text=f"새 주제 {i}").count(), 1)
                 page.close()

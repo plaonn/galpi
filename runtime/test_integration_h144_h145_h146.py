@@ -183,7 +183,7 @@ class CombinedH144H145H146(test_ui.Page):
                 page.locator(".head h1", has_text="이동갈래").wait_for()
                 page.locator(".composer [type=submit]:not([disabled])").wait_for()
                 self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
-                self.assertEqual(page.locator(".head p.path a").all_inner_texts(), ["elm", "현재부모"])
+                self.assertEqual(page.locator(".head p.path a").all_inner_texts(), ["현재부모"])
                 self.assertIn("원래 출발: 출발부모", page.locator(".head .origin-link").inner_text())
 
                 # Scroll 이동갈래 mid-read, hop via header assistant icon -> root H-1, then in-app Back -> 이동갈래 -> Back -> list
