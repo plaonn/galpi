@@ -256,7 +256,7 @@ class Walk(Page):
                     page.goto(self.url + "#now")
                 watched(0)
                 if width < 1180:
-                    self.assertLessEqual(page.locator(".head p.path").evaluate("(e) => e.scrollWidth - e.clientWidth"), 0)
+                    self.assertEqual(page.locator(".head p.path").count(), 0)  # directly under the root: the avatar says where it is
                 page.context.close()
 
     def test_all_done_is_walked_to_the_goal_and_no_steps_leave_no_road(self):

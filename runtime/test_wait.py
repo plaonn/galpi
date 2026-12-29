@@ -745,7 +745,7 @@ class Screen(test_ui.Page):
                 break
             page.wait_for_timeout(100)
         self.assertEqual(page.evaluate("(id) => chat(id).unread", other), unread)
-        self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=new] .mail.is-new').get_attribute("aria-label"), f"새 메시지 {unread}")
+        self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=new] .unread-count.has-unread').get_attribute("aria-label"), f"새 메시지 {unread}")
         texts = page.locator(".messages li.message .bubble").all_inner_texts()
         self.assertEqual([t for t in texts if t.startswith("갱신")], here)
 

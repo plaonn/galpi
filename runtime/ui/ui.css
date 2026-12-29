@@ -154,9 +154,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .btn.reset { justify-self: start; }
 /* a row is as high as its name, one line or two, and the line of the time below it; the places for what state it is in are at the right of those lines */
 .chat-row { display: flex; align-items: flex-start; flex: 1; min-width: 0; padding: calc(var(--mid) - 10px) 2px var(--foot) 6px; border-radius: 10px; position: relative; }
-.chat-row::after { content: ""; position: absolute; right: 4px; bottom: 0; left: 6px; border-bottom: 1px solid var(--line); } .root > .chat-row::after { left: var(--gut); } .chat-row[aria-current]::after { content: none; }
-.root > .chat-row { padding-left: 0; } .root > .chat-row > .node { align-self: flex-start; height: 20px; } .root h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; } .root h2 strong { display: block; font-weight: 700; } .root .row-body { padding-left: 6px; } .root small { color: var(--bad); font-weight: 500; }
-.root .acts > .link { flex: none; width: 52px; height: var(--btn); padding-block: 0; } .root .acts > .arrow { height: var(--btn); }
+.chat-row::after { content: ""; position: absolute; right: 4px; bottom: 0; left: 6px; border-bottom: 1px solid var(--line); } .chat-row[aria-current]::after { content: none; }
+.root > .chat-row { padding-left: 6px; } .root h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 20px; } .root h2 strong { display: block; font-weight: 700; } .root small { color: var(--bad); font-weight: 500; }
+.root .acts > .link { flex: none; width: 52px; height: var(--btn); padding-block: 0; }
 /* a node for every branch, on a line from the one above; --gut: the column of the nodes, --in: how far a level stands in. Drawn with borders, so they stay where colours are forced */
 .hue-0 { --hue: #3b6fd4; } .hue-1 { --hue: #c2622d; } .hue-2 { --hue: #2f8a57; } .hue-3 { --hue: #8a54c4; }
 .look-default { --hue: var(--look-default-hue); }
@@ -174,7 +174,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .arrow::after { content: ""; grid-area: 1 / 1; width: 5px; height: 5px; border: solid; border-width: 0 1.5px 1.5px 0; transform: translateX(-1px) rotate(-45deg); } .arrow.open::after { transform: translateY(-1px) rotate(45deg); }
 .on > .branch-row > :is(.node, .arrow)::before { border-color: var(--hue); } .on > .branch-row > .arrow { color: var(--hue); }
 .here > :is(.node, .arrow)::before { background: var(--hue); } .on > .here > .arrow { color: #fff; }
-.root > .chat-row > .node::before { content: none; } .root .acts > .arrow { width: 34px; } .root .acts > .arrow::before { content: none; } .root .acts > .arrow:hover { background: #f0ece3; }
+.root > .node::before, .root-fold::before, .root-fold::after { content: none; }
+.root-fold-indicator { position: absolute; right: 0; bottom: 0; display: grid; place-items: center; width: 12px; height: 12px; border: 1px solid var(--surface); border-radius: 50%; background: var(--text); color: var(--surface); font-size: 12px; line-height: 1; }
+.root-fold:hover { background: #f0ece3; }
 .on > .root .avatar { box-shadow: 0 0 0 2px var(--soft), 0 0 0 3.5px var(--hue); }
 /* the name takes as many lines as it needs, two at most; the time keeps the line below it; talk and work without a walk are said beside the time */
 .row-body { flex: 1; min-width: 0; } .chat-row .row-top { align-items: flex-start; max-height: 40px; overflow: hidden; } .chat-row .row-top > strong { display: -webkit-box; line-height: 20px; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -183,23 +185,30 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .pin-mark { display: flex; } .pin-mark svg { fill: currentColor; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .away-mark { font-weight: 650; } .away-mark svg { width: 10px; height: 10px; margin-right: 3px; vertical-align: -1px; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
-/* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, the envelope, and what can be
+/* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, delivery, unread count, and what can be
    done with the row. --mine: the width of the first; --controls: of the last, three buttons under a mouse, the menu alone for a finger */
 .chats { --mine: 46px; --controls: 76px; --foot: 5px; }
 .marks { position: absolute; right: calc(var(--controls) + 4px); bottom: var(--foot); display: flex; gap: 2px; }
 .slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; }
-.slot[data-slot=mine] { width: var(--mine); } .slot[data-slot=new] { justify-content: center; width: 16px; }
+.slot[data-slot=mine] { width: 20px; justify-content: center; } .slot[data-slot=delivery] { width: 20px; justify-content: center; } .slot[data-slot=new] { width: 22px; justify-content: center; }
 .draft .marks { display: none; }
-.marks .badge { padding: 0 3px; font-size: 10.5px; line-height: 16px; letter-spacing: -.02em; white-space: nowrap; } .marks .badge.below { border: 1px dashed; line-height: 14px; }
-.mail { display: flex; } .mail svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; } .mail.is-read { color: var(--line2); }
-.mail.is-new { color: var(--accent); } .mail.is-new rect { fill: currentColor; } .mail.is-new .flap { stroke: var(--surface); } .mail.is-below rect { fill: none; stroke-dasharray: 3 1.6; } .mail.is-below .flap { stroke: currentColor; }
+.action-mark, .delivery, .unread-count { display: inline-grid; place-items: center; flex: none; }
+.action-mark { color: #a64c09; } .action-mark svg { fill: currentColor; }
+.delivery { color: #637183; } .delivery svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.delivery.read { color: #187253; } .delivery.failed { color: #b42318; } .delivery.unknown { color: #806c4b; }
+.unread-count { min-width: 20px; height: 16px; padding: 0 2px; border-radius: 8px; color: var(--dim); background: var(--soft); font-size: 10px; line-height: 1; font-weight: 650; }
+.unread-count.has-unread { background: var(--accent); color: #fff; }
 .num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
-/* how many branches are folded away: under the node, taking nothing from the name */
-.num.kids { position: absolute; z-index: 1; top: calc(var(--mid) + 12px); left: 0; justify-content: center; width: var(--gut); height: 10px; font-size: 10px; font-weight: 650; line-height: 10px; }
-/* the walk, around the node and not in it: the node keeps the colour of its assistant and lineage. Told apart by shape too: broken, open, closed */
-.walk-ring { grid-area: 1 / 1; place-self: center; width: 17px; height: 17px; border: 1.5px solid; border-radius: 50%; pointer-events: none; } .arrow .walk-ring { width: 23px; height: 23px; }
-.walk-ring[data-walk=todo] { border-style: dashed; color: #77736a; } .walk-ring[data-walk=doing] { border-width: 2px; border-top-color: transparent; color: #0e7490; transform: rotate(45deg); } .walk-ring[data-walk=done] { color: #15803d; }
-@media (forced-colors: active) { .walk-ring[data-walk=doing] { border-style: dotted; } .marks .badge { border: 1px solid; line-height: 14px; } .marks .badge.below { border-style: dashed; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
+/* Descendant count belongs to the node, above and to its right, away from the vertical stem. */
+.num.kids { position: absolute; z-index: 2; top: 0; left: calc(var(--gut) / 2 + 5px); height: 10px; padding: 0; border-radius: 5px; background: var(--surface); color: var(--dim); font-size: 8px; line-height: 10px; pointer-events: none; }
+.node::before, .arrow::before, .kept .node::before { border-color: var(--hue); background: var(--hue); }
+.arrow::after { color: var(--surface); }
+.walk-ring { grid-area: 1 / 1; place-self: center; width: 19px; height: 19px; border: 2px solid; border-radius: 50%; pointer-events: none; }
+.arrow .walk-ring { width: 24px; height: 24px; }
+.walk-ring[data-walk=todo] { color: #898093; } .walk-ring[data-walk=doing] { color: #16828d; animation: walk-glow 3.5s ease-in-out infinite alternate; } .walk-ring[data-walk=done] { color: #568a69; }
+@keyframes walk-glow { from { opacity: .48; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .walk-ring[data-walk=doing] { animation: none; } }
+@media (forced-colors: active) { .walk-ring { color: CanvasText; } .action-mark, .delivery, .unread-count { forced-color-adjust: auto; outline: 1px solid CanvasText; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .row-top { display: flex; align-items: center; gap: 8px; }
 .row-top strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .row-top time { flex: none; color: var(--dim); font-size: 12px; }
@@ -531,7 +540,7 @@ dialog h2 { font-size: 18px; }
 @media (pointer: coarse) { .row-menu > button { min-height: 44px; } }
 /* the first row has its buttons in sight, on the line of the name of the assistant; the places are on the line below, where they are on every row.
    --btn: the height of those buttons; --buttons: the width they take from the name */
-.branch-row.root { --mid: 14px; --btn: 30px; --buttons: 118px; } .branch-row.root:has(.acts > .arrow) { --buttons: 152px; } .branch-row.root.gone { --buttons: 30px; }
+.branch-row.root { --mid: 14px; --btn: 30px; --buttons: 118px; } .branch-row.root.gone { --buttons: 30px; }
 .root .row-top { height: 20px; margin-right: var(--buttons); } .root h2 strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .root .row-sub { margin-top: calc(var(--btn) - var(--mid) - 10px); }
 .acts { position: absolute; top: 0; right: 0; display: flex; align-items: flex-start; }
 .sprout.stays { display: grid; flex: none; place-items: center; padding: 0; border: 0; border-radius: 8px; width: 36px; height: var(--btn); background: none; color: var(--accent); opacity: 1; } .sprout.stays:hover { background: #f0ece3; } .btn.icon svg { display: block; margin: auto; }
@@ -544,7 +553,7 @@ dialog h2 { font-size: 18px; }
 @media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; opacity: 1; } .chats { --controls: 44px; --foot: 2px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
-  .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root:has(.acts > .arrow) { --buttons: 184px; } .branch-row.root.gone { --buttons: 44px; } }
+  .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; } }
 #away { position: fixed; bottom: 52px; left: 10px; z-index: 15; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: 300px; }
 .went { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-height: 44px; padding: 0 4px 0 14px; border-radius: 12px; background: var(--text); color: #fff; font-size: 14px; box-shadow: 0 6px 18px rgb(28 27 24 / .25); } .went > * { flex: none; }
 .went small { flex: 1 0 100%; margin-top: -8px; padding-bottom: 10px; color: #d8d4ca; font-size: 12.5px; } .went .name { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 140px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .went button { min-height: 44px; padding: 0 10px 0 2px; border: 0; background: none; font-weight: 600; text-decoration: underline; } .went button:focus-visible { outline-color: #fff; outline-offset: -4px; }
@@ -569,7 +578,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .chats { overflow: visible; flex: none; }
   .diag-fold > summary { min-height: 44px; }
   #away { right: 14px; bottom: calc(16px + env(safe-area-inset-bottom)); left: 14px; width: auto; } [data-screen="chat"] #away { bottom: calc(80px + env(safe-area-inset-bottom)); } body:has(.went) #toast { bottom: 150px; }
-  .branches { --gut: 40px; --mid: 18px; } .branch-row:not(.root) > .arrow { height: 44px; margin-top: calc(var(--mid) - 22px); } .branches .branches.deep { --in: 6px; } .branches .branches.deepest { --in: 5px; } .root .acts > .arrow { width: 44px; } .root .acts > .link { min-height: 44px; } .who-more { width: 44px; } .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root:has(.acts > .arrow) { --buttons: 184px; } .branch-row.root.gone { --buttons: 44px; } .keep { min-height: 44px; } .noted summary { padding-block: 9px; }
+  .branches { --gut: 40px; --mid: 18px; } .branch-row:not(.root) > .arrow { height: 44px; margin-top: calc(var(--mid) - 22px); } .branches .branches.deep { --in: 6px; } .branches .branches.deepest { --in: 5px; } .root .acts > .link { min-height: 44px; } .who-more { width: 44px; } .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; } .keep { min-height: 44px; } .noted summary { padding-block: 9px; }
   .start { width: calc(100% - 28px); margin-top: 14px; } .strip, .tag { padding-inline: 14px; }
   .messages { padding: 14px; } .message { max-width: 88%; }
   .file-card.is-image { flex-basis: 144px; width: 144px; } .file-card.is-file { flex: 1 1 200px; width: auto; } .file-card.tray-card.is-image { flex-basis: 132px; width: 132px; }
@@ -650,3 +659,5 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
   .head:has(.walk-btn) { gap: 6px; }
   .head:has(.walk-btn) .path .of { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+
+@media (pointer: coarse) { .branch-row.root > .root-fold { height: 44px; margin-top: calc(var(--mid) - 22px); } }
