@@ -73,7 +73,7 @@ class Early(test_ui.Page):
         self.assertIn("이름", self.early(page).inner_text())
         # Outer shell stays intact (composer + PC side panel), while all mutating controls stay disabled until confirmed.
         self.assertEqual(page.locator("#main .composer textarea").count(), 1)
-        self.assertEqual(page.locator("#main button:not([disabled])").count(), 0)
+        self.assertEqual(page.locator("#main button:not([disabled], .list-toggle)").count(), 0)  # the way to the list changes nothing
         self.assertEqual(page.locator("#panel").is_visible(), True)
         self.assertEqual(page.locator("#panel .tasks a, #panel .tasks button, #panel .tasks summary").count(), 0)
         self.assertIn("확인하고 있어요", page.locator("#main [role=status]").inner_text())
@@ -160,7 +160,7 @@ class Early(test_ui.Page):
         self.early(page).wait_for()
         self.assertEqual(page.locator("#main .task-card, #main .card, #main .files, #main .thumb").count(), 0)
         self.assertEqual(self.early(page).locator("button, a").count(), 0)
-        self.assertEqual(page.locator("#main button:not([disabled])").count(), 0)
+        self.assertEqual(page.locator("#main button:not([disabled], .list-toggle)").count(), 0)  # the way to the list changes nothing
 
     def test_the_user_goes_on_reading_where_it_was(self):
         for n in range(60):

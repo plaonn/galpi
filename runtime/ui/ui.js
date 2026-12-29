@@ -426,6 +426,9 @@ async function api(path, body, signal) {
   let data = {};
   try { data = JSON.parse(text); } catch { /* no words then */ }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
+  // The list panel shows the lists before the new state is here: one the server has just taken to be hidden is not shown in them again.
+  const hid = r.ok && body !== undefined && state && /^hide\/(.+)$/.exec(path);
+  if (hid) state.hidden = [...state.hidden.filter((n) => n !== decodeURIComponent(hid[1])), ...(body.hidden ? [decodeURIComponent(hid[1])] : [])];
   if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
   if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
   const tag = body === undefined && r.headers.get("ETag");
