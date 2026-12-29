@@ -527,6 +527,7 @@ authority chat.py:Chats._instruction_target  call:_has_task_id*1
 authority chat.py:Chats._message_bound_to_task  call:_mentioned_task_ids*1
 authority chat.py:Chats._review_terms_eval  call:_exact_command*1 compare*2
 authority chat.py:Chats._revision_source  call:_mentioned_task_ids*1
+authority chat.py:Chats._move_request  call:_mentioned_task_ids*1
 authority chat.py:Chats.record_review_term.work  _RESULT_HOLD.fullmatch*1 call:_exact_command*1 call:_mentioned_task_ids*1 compare*4
 authority chat.py:Chats.standing_convert.work  _STANDING_CONVERT.fullmatch*1 compare*1
 authority chat.py:Chats.standing_create.work  call:_exact_command*1
@@ -540,6 +541,7 @@ authority review.py:pending  compare*1
 routing   chat.py:Chats.answer.work  call:_mentioned_task_ids*1
 routing   chat.py:Chats.ask.work  call:_mentioned_task_ids*1
 routing   chat.py:Chats.give.work  call:_mentioned_task_ids*1 call:first_line*1
+routing   chat.py:Chats.shift.work  call:_mentioned_task_ids*1
 routing   chat.py:Chats.say.work  call:_command_target*1 call:_mentioned_task_ids*1 compare*1
 routing   chat.py:Chats.say_on_task.work  call:_mentioned_task_ids*1
 warning   chat.py:Chats.change.work  call:means*1

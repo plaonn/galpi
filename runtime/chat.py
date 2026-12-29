@@ -484,7 +484,7 @@ GUIDED = ("사용자가 이 프로젝트의 대화에 참고하라고 등록한 
           "늘 지금 read_chat에 나온 내용만 따르고, 나오지 않는 대화에는 쓰지 마세요.")
 FLAGGED = ("나중에 하겠다는 말로 보여 사용자에게 ‘맡은 기록 없음’으로 보입니다. 정말 할 일이면 create_task로 맡고, 맡았거나 이미 끝난 일이면 my_warnings로 확인해 settle_warning으로 정리하세요. " + "{}")
 SETTLED = ("tracked", "done", "not_a_promise")  # what an assistant can say about a warning
-SHIFTED = "대화 옮김"  # in the history of a task: it belongs to another conversation from here on
+SHIFTED = rv.SHIFTED
 OLD_NAME = "증거로 읽는 이름"  # in the events of a branch: see `_old_name`
 TRACKS = {True: "추적으로 표시", False: "일반 작업으로 표시"}  # the same, when somebody says which kind of work it is
 TRACKING = ("표시만 바뀌었습니다. 조회와 next_check는 지금까지처럼 이어 가세요. 알릴 변화가 생기면 contact_user에 ref={0}을 적으세요. 사용자가 새 소식을 받을 갈래를 따로 정했을 때만 그 갈래를 chat에 함께 적으세요. "
@@ -2287,6 +2287,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("비서 처리 대기 중입니다. get_record.review_terms.pending_inputs의 원문별로 record_review_term을 기록하세요. 답장만으로는 처리되지 않습니다.")
             if not contract and not (released and terms["scope"] == "result"):
                 raise Refused("보고에 구조화된 완료 계약이 필요합니다. 초기 계약이 없으면 late=true를 사용하세요. 도구를 새로 고치거나 기본 검수를 사용하세요.")
+        if not contract and self._shift(db, t["id"]):
+            self._moved_press(db, t, grant["id"] if grant else release_event, grant["message"] if grant else terms["_pos"][0])
         ct.require(evidence, "완료 근거를 적어 주세요.")
         db.execute("UPDATE messages SET handled_at=?,how='answered' WHERE id=? AND handled_at IS NULL", (now, notice))  # the report is the answer to it
         message = self._post(db, now, self._home(db, t), me, summary, t["id"])
@@ -3136,11 +3138,37 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         return self._run(work)
 
-    def shift(self, ref, to, was, turn, seen, me=USER):
+    def _born(self, db, t):
+        """The last message there was when the task was asked for: the first of its request, or what was there when it was written down."""
+        asked = self._asked(db, t["id"])
+        if asked:
+            return asked[0]["id"]
+        e = db.execute("SELECT data FROM events WHERE ref=? AND action='요청' ORDER BY id LIMIT 1", (f"T-{t['id']}",)).fetchone()
+        return e and json.loads(e["data"]).get("messages_through") or 0
+
+    def _move_request(self, db, t, ident):
+        """The user's words an assistant names as having asked for a move: their own, in a conversation of the one who does the task,
+        said after it was asked for and after its last move, and not about other work. Where they are from is all that is kept."""
+        ct.check_ids(ident)
+        m = db.execute("SELECT m.* FROM messages m JOIN chats c ON c.id=m.chat WHERE m.id=? AND m.sender=? AND c.who=?",
+                       (ident, USER, t["worker"])).fetchone()
+        if not m or m["about"] or m["contact"] or self._written(db, m):
+            raise Refused("user_message에는 내 대화에서 사용자가 직접 남긴 말의 번호만 적습니다. 질문의 답, 되물은 말, 버튼이 남긴 말은 아닙니다.")
+        last = db.execute("SELECT COALESCE(MAX(come),0) FROM task_moves WHERE task=?", (t["id"],)).fetchone()[0]
+        if m["id"] <= max(last, self._born(db, t)) or m["at"] < t["created_at"]:
+            raise Refused("이 작업을 맡기 전이나 지난 이동 전의 말입니다. 이번 이동을 부탁한 말의 번호를 적어 주세요.")
+        mentioned = _mentioned_task_ids(m["text"])
+        if (db.execute("SELECT 1 FROM own_tasks WHERE message=? AND task<>?", (m["id"], t["id"])).fetchone()
+                or t["id"] not in mentioned and (mentioned or m["task"] not in (None, t["id"]))):
+            raise Refused("다른 작업에 관한 말은 이 작업의 이동 근거가 되지 않습니다.")
+        return m
+
+    def shift(self, ref, to, was, turn, seen, me=USER, *, user_message=None):
         """Lets a task belong to another conversation of the assistant that does it, all or nothing: the place, a message in both conversations, and the record.
         Nothing else about the task changes, and what was said, decided and handed in so far stays where it was. was, turn, seen: the conversation, the turn and
         the last such move the one who moves it knew. Only in the turn of its assistant and with nothing asked of the user that is still open: such cards
-        and the words about them belong together. me: the user, or an assistant, who can do it only with its own work between its own conversations."""
+        and the words about them belong together. me: the user, or an assistant, who can do it only with its own work between its own conversations.
+        user_message: the words of the user an assistant moves it on. Kept with the move as where it came from; it permits nothing."""
         def work(db, now):
             t, up = self.s._row(db, "tasks", ref, "T"), self._chat(db, to)
             c = t["chat"] and self._chat(db, f"H-{t['chat']}")
@@ -3170,14 +3198,27 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("아직 정하지 않은 결정이 있는 작업은 옮길 수 없습니다. 정하거나 거둔 뒤 옮겨 주세요.")
             if any(not self._over(db, q) for q in db.execute("SELECT * FROM contacts WHERE ref=? AND status='open'", (name,)).fetchall()):
                 raise Refused("아직 답하지 않은 질문이 있는 작업은 옮길 수 없습니다. 답한 뒤 옮겨 주세요.")
+            if me == USER and user_message is not None:
+                raise Refused("화면에서 옮길 때는 user_message를 적지 않습니다.")
+            request = None if user_message is None else self._move_request(db, t, user_message)
+            # Who asked: the user's button, their words as the assistant names them, or nothing recorded.
+            asked_by = ({"actor": USER, "screen": True} if me == USER else
+                        {"actor": USER, "message": request["id"], "chat": f"H-{request['chat']}"} if request else None)
             by = "" if me == USER else "비서가 "
             gone = self._post(db, now, c, SYSTEM, f"{by}‘{t['title']}’ 작업을 다른 대화로 옮겼어요.", t["id"])
             come = self._post(db, now, up, SYSTEM, f"{by}‘{t['title']}’ 작업을 여기로 옮겼어요.", t["id"])
             top = db.execute("SELECT COALESCE(MAX(id),0) FROM decisions").fetchone()[0]
-            self.s._log(db, now, me, name, SHIFTED, t["turn"], **{"from": f"H-{c['id']}", "to": f"H-{up['id']}"})
+            self.s._log(db, now, me, name, SHIFTED, t["turn"], **{"from": f"H-{c['id']}", "to": f"H-{up['id']}"},
+                        **({"asked_by": asked_by} if asked_by else {}))
             event = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
             self._set_chat(db, t["id"], up["id"])
             db.execute("INSERT INTO task_moves(task,was,chat,gone,come,decision,event,actor,at) VALUES(?,?,?,?,?,?,?,?,?)", (t["id"], c["id"], up["id"], gone, come, top, event, me, now))
+            since = self._born(db, t)
+            there = db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND id>?", (up["id"], USER, since)).fetchall()
+            # What a button wrote is told apart before anything is recorded: a review input says that a message was typed.
+            wrote = [m["id"] for m in there if self._written(db, m)]
+            named = [m["id"] for m in there if m["id"] not in wrote and t["id"] in _mentioned_task_ids(m["text"])]
+            rv.arrive(db, t["id"], up["id"], since, wrote, named, request and request["id"])
             return said(self.s._task(db, t["id"]), True)
 
         return self._run(work)
