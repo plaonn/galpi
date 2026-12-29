@@ -346,8 +346,8 @@ class FoldedAndPinned(SidebarBase):
                 if width < 500:  # the menu is always there for a finger and stops short of the name
                     for name in ("여행", "맛집"):
                         menu, title = row(name).locator(".row-more").bounding_box(), row(name).locator(".row-top").bounding_box()
-                        self.assertEqual((menu["width"], menu["height"]), (44, 44))
-                        self.assertTrue(menu["y"] >= title["y"] + title["height"] or menu["x"] >= title["x"] + title["width"])
+                        self.assertEqual((menu["width"], menu["height"]), (44, 28))
+                        self.assertGreaterEqual(menu["y"], title["y"] + title["height"])
                 self.c.pin(ids["맛집"], False)
                 self.again(page)
                 self.assertEqual(names(), ["elm", "여행"])

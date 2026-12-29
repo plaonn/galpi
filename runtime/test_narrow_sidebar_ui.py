@@ -481,19 +481,27 @@ class NarrowSidebarRows(SidebarBase):
             with self.subTest(viewport_width=vw):
                 page, row = self.open_entry(vw, mobile=True)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                titles = page.evaluate("""() => [...document.querySelectorAll('.chats .branch-row:not(.root):not(.draft) > .chat-row > .row-body')].filter(e => e.checkVisibility()).map(e => {
+                    const body = e.getBoundingClientRect(), title = e.querySelector('.row-top').getBoundingClientRect();
+                    return {body: body.width, title: title.width, rightGap: body.right - title.right};
+                })""")
+                self.assertTrue(titles)
+                for title in titles:
+                    self.assertAlmostEqual(title['body'], title['title'], delta=0.5)
+                    self.assertAlmostEqual(title['rightGap'], 0, delta=0.5)
                 rows = {r["name"]: r for r in page.evaluate(ROW_AUDIT)}
                 self.assertEqual([r for r in rows.values() if r["issues"]], [], rows)
                 self.assertEqual(page.evaluate(WRONG), [])
                 self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
 
-                # Standard mobile rows keep their 56px height and a 44x44 touch target.
+                # Standard mobile rows keep their 56px height and a 44x28 menu target.
                 self.assertEqual(rows[short_d1]["height"], 56)
                 self.assertEqual(rows[short_d2]["height"], 56)
                 for check_name in (short_d2, deep_names[13]):
                     r = row(check_name)
                     r.scroll_into_view_if_needed()
                     btn = r.locator(".row-more").bounding_box()
-                    self.assertEqual((round(btn["width"]), round(btn["height"])), (44, 44), check_name)
+                    self.assertEqual((round(btn["width"]), round(btn["height"])), (44, 28), check_name)
 
                 # Tapping ⋯ on the deepest mobile row opens the full touch menu inside the viewport.
                 deep_row = row(deep_names[13])

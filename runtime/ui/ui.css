@@ -727,9 +727,3 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
   .row-acts { pointer-events: none; }
   .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { pointer-events: auto; }
 }
-/* Let the 44px touch target span the row without covering its title. */
-@media (any-pointer: coarse), (hover: none) {
-  .branch-row > .row-acts > .row-more { height: 44px; }
-  .chats { --row-act-h: 44px; }
-  .branch-row:not(.root):has(> .row-acts) > .chat-row > .row-body > .row-top { margin-right: 44px; }
-}
