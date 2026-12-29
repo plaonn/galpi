@@ -731,23 +731,31 @@ class Screen(test_ui.Page):
         page = self.open()
         self.box(page).wait_for()
         self.listening(page)
-        here = []
+        here, there = [], []
         for n in range(200):
             chat = dice.choice(("H-1", other))
             self.tell(f"갱신 {n:03}", chat)
             if chat == "H-1":
                 here.append(f"갱신 {n:03}")
+            else:
+                there.append(f"갱신 {n:03}")
             page.wait_for_timeout(dice.choice((0, 0, 5, 20, 80)))
         self.shown(page, here[-1]).wait_for(timeout=25_000)
         unread = next(c["unread"] for c in self.c.state()["chats"] if c["id"] == other)
+        self.assertEqual(unread, len(there))
         for _ in range(250):  # the other conversation's count in the list comes to what the records say
             if page.evaluate("(id) => chat(id).unread", other) == unread:
                 break
             page.wait_for_timeout(100)
         self.assertEqual(page.evaluate("(id) => chat(id).unread", other), unread)
-        self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=new] .unread-count.has-unread').get_attribute("aria-label"), f"새 메시지 {unread}")
+        self.assertEqual(page.locator(f'#chats .chat-row[href="#chat/{other}"] [data-slot=message] .unread-count.has-unread').get_attribute("aria-label"), f"새 메시지 {unread}")
         texts = page.locator(".messages li.message .bubble").all_inner_texts()
         self.assertEqual([t for t in texts if t.startswith("갱신")], here)
+        self.assertEqual(len(here) + len(there), 200)
+        page.goto(self.url + f"#chat/{other}")
+        self.shown(page, there[-1]).wait_for(timeout=25_000)
+        texts = page.locator(".messages li.message .bubble").all_inner_texts()
+        self.assertEqual([t for t in texts if t.startswith("갱신")], there)
 
     # how often a slow server is asked. The page's clock is moved by hand; what it asks is counted where it leaves the page
 

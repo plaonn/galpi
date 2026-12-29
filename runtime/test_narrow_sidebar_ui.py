@@ -459,6 +459,28 @@ class NarrowSidebarRows(SidebarBase):
         self.assertEqual((repinned["parent"], repinned["unread"], bool(repinned.get("pinned"))), (before_mid["parent"], before_mid["unread"], True))
         self.assertEqual(seen_calls, [])
 
+    def test_compact_menu_new_branch_archive_and_undo_by_keyboard(self):
+        ids = self.grow('합성 부모', '합성 보관')
+        page, row = self.open_entry(1280)
+        more = row('합성 부모').locator('.row-more')
+        more.focus()
+        page.keyboard.press('Enter')
+        self.assertEqual(page.locator('.row-menu:popover-open').get_by_role('menuitem').first.inner_text(), '새 갈래 시작하기')
+        page.keyboard.press('Enter')
+        page.locator('.head h1', has_text='새 갈래').wait_for()
+        page.evaluate("location.hash = '#chats'")
+        row('합성 보관').locator('.row-more').focus()
+        page.keyboard.press('Enter')
+        page.keyboard.press('ArrowDown')
+        self.assertEqual(page.evaluate('document.activeElement.textContent'), '보관하기')
+        page.keyboard.press('Enter')
+        notice = page.locator('.went')
+        notice.wait_for()
+        self.assertTrue(next(c['archived'] for c in self.c.state()['chats'] if c['id'] == ids['합성 보관']))
+        notice.get_by_role('button', name='실행 취소').focus()
+        page.keyboard.press('Enter')
+        self.until(False, lambda: next(c['archived'] for c in self.c.state()['chats'] if c['id'] == ids['합성 보관']))
+
     def test_mobile_coarse_320_344_and_390_deep_nested_and_root_rows(self):
         short_d1 = "모바일갈래"
         short_d2 = "모바일자식"
