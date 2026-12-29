@@ -75,10 +75,9 @@ class Sidebar(SidebarBase):
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
                 with_menu = [r for r in before if not r["root"] and r["name"] != "지난 일"]
                 self.assertEqual(len(columns(with_menu, 0)), 1, before)
-                if width >= 500:
-                    self.assertEqual(len(columns([r for r in before if r["root"] or r["name"] == "지난 일"], 0)), 1, before)
-                if width < 500:
-                    self.assertEqual(len(columns(before, 0)), 1, before)
+                # A mouse holds no room for the menu, so the states are in one column; a finger's menu takes room only in the rows that show it.
+                self.assertEqual(len(columns([r for r in before if r["root"] or r["name"] == "지난 일"], 0)), 1, before)
+                self.assertEqual(len(columns(before, 0)), 2 if width < 500 else 1, before)
                 self.assertEqual(len({r["height"] - r["when"][1] for r in before if not r["root"]}), 1, before)
                 self.assertEqual(page.evaluate(WRONG), [])
                 chat = ids["여행"] if width == 320 else ids["숙소"] if width == 390 else ids[LONG]

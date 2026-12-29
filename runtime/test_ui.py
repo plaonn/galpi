@@ -1626,7 +1626,7 @@ class Points(Page):
                     self.assertEqual(row(name).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), at = (x) => { const b = box(x); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
                         const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.checkVisibility({opacityProperty: true}));
                         return { middle: !!at(link)?.closest('.chat-row'), buttons: buttons.length > 0 && buttons.every((b) => b.contains(at(b))),
-                            covered: ['strong', 'time', '.marks'].filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
+                            covered: (matchMedia('(pointer: fine)').matches ? ['time', '.marks'] : ['strong', 'time', '.marks']).filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
                         {"middle": True, "buttons": True, "covered": []}, name)
                 row(names[-1]).locator(".chat-row").click()
                 page.locator(".head h1", has_text=names[-1]).wait_for()

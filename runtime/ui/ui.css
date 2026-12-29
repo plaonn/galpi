@@ -195,7 +195,7 @@ body.mobile-list-closing #main { pointer-events: none; }
 .pin-mark { display: flex; } .pin-mark svg { fill: currentColor; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .away-mark { font-weight: 650; } .away-mark svg { width: 10px; height: 10px; margin-right: 3px; vertical-align: -1px; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
-/* A name has the whole row; the lower line leaves room for the action and message states, and the touch menu where present. */
+/* A name has the whole row; the lower line leaves room for the action and message states. Only a touch menu, which is always in sight, takes room of its own. */
 .chats { --mine: 46px; --controls: 0px; --foot: 5px; --row-act-h: 22px; }
 .marks { position: absolute; right: calc(var(--controls) + 4px); bottom: var(--foot); display: flex; gap: 2px; }
 .slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; }
@@ -209,8 +209,8 @@ body.mobile-list-closing #main { pointer-events: none; }
 .unread-count { min-width: 20px; height: 16px; padding: 0 2px; border-radius: 8px; color: var(--dim); background: var(--soft); font-size: 10px; line-height: 1; font-weight: 650; }
 .unread-count.has-unread { background: var(--accent); color: #fff; }
 .num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
-/* Descendant count belongs to the node, above and to its right, away from the vertical stem. */
-.num.kids { position: absolute; z-index: 2; top: 0; left: calc(var(--gut) / 2 + 5px); height: 10px; padding: 0; border-radius: 5px; background: var(--surface); color: var(--dim); font-size: 8px; line-height: 10px; pointer-events: none; }
+/* Descendant count is the node's exponent. Every node, face or arrow is centred at (--gut / 2, --mid), so the count starts 5px right of and 4px above that point. */
+.num.kids { position: absolute; z-index: 2; top: calc(var(--mid) - 14px); left: calc(var(--gut) / 2 + 5px); height: 10px; padding: 0; border-radius: 5px; background: var(--surface); color: var(--dim); font-size: 8px; line-height: 10px; pointer-events: none; }
 .node::before, .arrow::before, .kept .node::before { border-color: var(--hue); background: var(--hue); }
 .arrow::after { color: var(--surface); }
 .walk-ring { grid-area: 1 / 1; place-self: center; width: 19px; height: 19px; border: 2px solid; border-radius: 50%; pointer-events: none; }
@@ -551,12 +551,12 @@ dialog h2 { font-size: 18px; }
 
 /* Branch actions are in the menu, revealed with a mouse or keyboard and always visible for touch. */
 .branch-row:not(.root):hover > .chat-row:not([aria-current]) { background: #f0ece3; }
-/* low enough to start under the line of the name, and under the middle of the row: a deep row is so narrow that they reach across it */
-.row-acts { position: absolute; z-index: 2; right: 2px; bottom: calc(var(--foot) - 4px); display: flex; gap: 2px; border-radius: 8px; }
-.row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
+/* over the right end of the first line of the name, taking no room; the states on the line below stay in sight */
+.row-acts { position: absolute; z-index: 3; top: calc(var(--mid) - 10px); right: 2px; display: flex; gap: 2px; border-radius: 8px; }
+.row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: var(--surface); box-shadow: 0 0 0 1px var(--line2), -8px 0 6px -2px var(--surface); color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
 /* under the pointer, the keyboard or its own menu. A row that is only the open one shows none */
 .branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
-.put svg { display: block; } .row-acts > .row-more { padding-bottom: 7px; font-size: 18px; font-weight: 700; line-height: 1; } .row-acts > .sprout:hover { color: var(--accent); }
+.put svg { display: block; } .row-acts > .row-more { padding-bottom: 6px; font-size: 18px; font-weight: 700; line-height: 1; } .row-acts > .sprout:hover { color: var(--accent); }
 .row-menu { position: fixed; inset: auto; min-width: 168px; max-width: calc(100vw - 16px); margin: 0; padding: 4px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgb(28 27 24 / .18); }
 .row-menu:popover-open { display: grid; } .row-menu > button { min-height: 36px; padding: 0 12px; border: 0; border-radius: 7px; background: none; text-align: left; } .row-menu > button:is(:hover, :focus-visible) { background: var(--soft); } .row-menu > button:focus-visible { outline-offset: -2px; }
 @media (pointer: coarse) { .row-menu > button { min-height: 44px; } }
@@ -576,20 +576,18 @@ dialog h2 { font-size: 18px; }
 .chats.list-narrow .branches .branches.deep { --in: 6px; }
 .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub { height: auto; min-height: 16px; flex-wrap: wrap; row-gap: 2px; overflow: visible; }
 .branch-row.row-w234:not(.root) > .row-acts > :is(.sprout, .put) { display: none; }
-.branch-row.row-w200:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
-.branch-row.row-w200:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; }
-.branch-row.row-w200:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; margin-right: calc(var(--controls) + 2px); }
+.branch-row.row-w162:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
+.branch-row.row-w162:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; }
+.branch-row.row-w162:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; margin-right: calc(var(--controls) + 2px); }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .row-body > .row-sub { white-space: normal; overflow-wrap: anywhere; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
-.branch-row.row-w132:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + var(--row-act-h)); }
 .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub > time { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-@media (any-pointer: coarse), (hover: none) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; opacity: 1; } .chats { --controls: 44px; --foot: 2px; --row-act-h: 28px; }
+@media (hover: none), (pointer: coarse) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: auto; bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; box-shadow: none; opacity: 1; } .chats { --foot: 2px; --row-act-h: 28px; } .branch-row:has(> .row-acts) > .chat-row { --controls: 44px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
   .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 140px; } .branch-row.root.gone { --buttons: 44px; }
   .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub { min-height: 26px; }
-  .branch-row.row-w234 > .chat-row { --controls: 44px; }
   .branch-row.row-w230:not(.root, .draft) > .chat-row { flex-direction: column; align-items: stretch; gap: 4px; }
   .branch-row.row-w230:not(.root, .draft) > .chat-row > .row-body > .row-sub { margin-right: 0; height: auto; min-height: 18px; flex-wrap: wrap; row-gap: 2px; overflow: visible; }
   .branch-row.row-w230:not(.root, .draft) > .chat-row > .marks { position: static; align-self: flex-end; align-items: center; min-height: 26px; margin-right: calc(var(--controls) + 2px); }
@@ -636,7 +634,6 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .branch-row.row-w142:not(.root, .draft) > .chat-row > .row-body > .row-sub { white-space: normal; overflow-wrap: anywhere; }
   .branch-row.row-w142:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
   .branch-row.row-w142:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
-  .branch-row.row-w142:not(.root, .draft):has(> .row-acts) > .chat-row { padding-bottom: calc(var(--foot) + var(--row-act-h)); }
   .start { width: calc(100% - 28px); margin-top: 14px; } .strip, .tag { padding-inline: 14px; }
   .messages { padding: 14px; } .message { max-width: 88%; }
   .file-card.is-image { flex-basis: 144px; width: 144px; } .file-card.is-file { flex: 1 1 200px; width: auto; } .file-card.tray-card.is-image { flex-basis: 132px; width: 132px; }
@@ -720,10 +717,9 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 
 @media (pointer: coarse) { .branch-row.root > .root-fold { height: 44px; margin-top: calc(var(--mid) - 22px); } }
 
-/* Desktop reserves one compact menu slot, so revealing it never moves a row. */
+/* Under a mouse the menu lies over the row: hidden it takes no room and no press. */
 @media (hover: hover) and (pointer: fine) {
   .row-acts > :is(.sprout, .put) { display: none; }
-  .branch-row:not(.root):has(> .row-acts) > .chat-row { --controls: 24px; }
   .row-acts { pointer-events: none; }
   .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { pointer-events: auto; }
 }
