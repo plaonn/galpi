@@ -277,10 +277,37 @@ class CombinedH144H145H146(test_ui.Page):
                 if width < 500:
                     for name in ("조식", "순서B"):
                         r = row(name)
-                        rb = r.bounding_box()
-                        title = r.locator(".row-top").bounding_box()
-                        menu = r.locator(".row-more").bounding_box()
-                        marks = r.locator(".marks").bounding_box()
+                        r.wait_for(state="visible")
+                        r.locator(".row-top").wait_for(state="visible")
+                        r.locator(".row-more").wait_for(state="visible")
+                        # A restored home list can be redrawn after the first row
+                        # appears. Wait for this exact row's measured width tiers.
+                        page.wait_for_function("""name => {
+                          const row = [...document.querySelectorAll('#main .chats .branch-row')]
+                            .find(e => e.querySelector('strong')?.textContent === name && e.getClientRects().length);
+                          if (!row) return false;
+                          const w = row.getBoundingClientRect().width;
+                          return w > 0 && [264, 234, 230, 200, 162, 142, 132]
+                            .every(limit => row.classList.contains(`row-w${limit}`) === (w <= limit));
+                        }""", arg=name)
+                        # One connected row and one layout, rather than four
+                        # independently resolved nodes across a possible redraw.
+                        boxes = r.evaluate("""(row, name) => {
+                          const w = row.getBoundingClientRect().width;
+                          if (row.querySelector('strong')?.textContent !== name ||
+                              ![264, 234, 230, 200, 162, 142, 132]
+                                .every(limit => row.classList.contains(`row-w${limit}`) === (w <= limit)))
+                            throw new Error('expected target row and settled width tiers');
+                          const rect = e => {
+                            if (!e || !e.isConnected || !e.getClientRects().length)
+                              throw new Error('expected visible row geometry');
+                            const b = e.getBoundingClientRect();
+                            return {x: b.x, y: b.y, width: b.width, height: b.height};
+                          };
+                          return {row: rect(row), title: rect(row.querySelector('.row-top')),
+                            menu: rect(row.querySelector('.row-more')), marks: rect(row.querySelector('.marks'))};
+                        }""", name)
+                        rb, title, menu, marks = (boxes[k] for k in ("row", "title", "menu", "marks"))
                         self.assertEqual(round(rb["height"]), 56)
                         self.assertEqual((round(menu["width"]), round(menu["height"])), (44, 28))
                         self.assertGreaterEqual(menu["y"], title["y"] + title["height"] - 0.5)
