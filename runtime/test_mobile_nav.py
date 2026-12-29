@@ -633,6 +633,49 @@ class MobileNav(test_ui.Page):
         page.locator(".home-wrap [data-stale-list='true']").wait_for(state="detached")
         self.assertFalse(page.locator("#sidebar-stale").is_visible())
 
+    def refresh_after_pending_state(self, page, release_old=False):
+        # A refresh may borrow a state request begun before the test's server write.
+        # Let that answer finish, then request a state made after the write.
+        page.evaluate("async (release) => { if (release) queueMicrotask(window.releaseOld); while (lent) await lent.all; await refresh(true); }", release_old)
+
+    def test_seen_guard_with_an_older_state_answer_in_flight(self):
+        br = self.below("H-1", "늦은목록")
+        self.seed_messages(br, "늦은목록", pairs=2)
+        page = self.open_page(width=390, height=640, url=f"{self.url}#chat/{br}")
+        self.live_chat(page)
+        self.press(page.locator(".head .list-toggle"))
+        page.locator("body.mobile-list-open #sidebar .chat-row").first.wait_for()
+        calls = []
+        page.on("request", lambda req: calls.append(req.url.rsplit("/", 1)[1]) if "/api/seen/" in req.url else None)
+        # Take a real server snapshot, then hold it as the answer to a heard update.
+        # Suppress automatic catch-up so it cannot hide the ordering under test.
+        page.evaluate("async () => { window.oldState = await api('state'); heed = () => {}; }")
+        before = self.c.show(br)["chat"]["read"]
+        self.c.say(br, "이전 목록 뒤에 도착", cards=[])
+        m = self.c.read(br)["waiting"][-1]["id"]
+        self.c.reply("elm", br, [m], "가려진 새 답장", "answered")
+        top = self.c.show(br)["messages"][-1]["id"]
+        self.assertGreater(top, before)
+        self.assertEqual(next(c for c in self.c.state()["chats"] if c["id"] == br)["unread"], 1)
+        self.assertEqual(self.c.show(br)["chat"]["read"], before)
+        self.assertNotIn(br, calls)
+        page.evaluate("""() => {
+          let release; const all = new Promise((r) => { release = r; });
+          lent = { all, answered: answeredWrites, at: Date.now() };
+          all.finally(() => { if (lent?.all === all) lent = null; });
+          window.releaseOld = () => release(window.oldState);
+        }""")
+        self.refresh_after_pending_state(page, release_old=True)
+        marker = page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br}"]) .unread-count.has-unread')
+        self.assertEqual(self.c.show(br)["chat"]["read"], before)
+        self.assertNotIn(br, calls)
+        self.assertTrue(marker.is_visible())
+        with page.expect_response(lambda r: f"/api/seen/{br}" in r.url and r.request.method == "POST") as seen:
+            self.press(page.locator(f'#sidebar .chat-row[href="#chat/{br}"]'))
+        self.assertTrue(seen.value.ok)
+        self.assertEqual(self.c.show(br)["chat"]["read"], top)
+        self.assertEqual(next(c for c in self.c.state()["chats"] if c["id"] == br)["unread"], 0)
+
     def test_seen_guard_blocks_read_while_mobile_list_panel_open_and_marks_on_unmask(self):
         br_a = self.below("H-1", "읽음가드A")
         br_b = self.below("H-1", "읽음가드B")
@@ -657,7 +700,7 @@ class MobileNav(test_ui.Page):
         self.c.reply("elm", br_a, [m1], "패널 뒤에 도착한 새 답장 1", "answered")
 
         # Trigger live refresh while panel is open -> list shows unread, /api/seen/A MUST NOT be called!
-        page.evaluate("() => refresh(true)")
+        self.refresh_after_pending_state(page)
         page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
@@ -685,7 +728,7 @@ class MobileNav(test_ui.Page):
         self.c.say(br_a, "같은 갈래 닫기 테스트", cards=[])
         m2 = self.c.read(br_a)["waiting"][-1]["id"]
         self.c.reply("elm", br_a, [m2], "패널 뒤에 도착한 새 답장 2", "answered")
-        page.evaluate("() => refresh(true)")
+        self.refresh_after_pending_state(page)
         page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
@@ -706,7 +749,7 @@ class MobileNav(test_ui.Page):
         self.c.say(br_a, "언폴드 언마스크 테스트", cards=[])
         m3 = self.c.read(br_a)["waiting"][-1]["id"]
         self.c.reply("elm", br_a, [m3], "언폴드 전 도착 답장", "answered")
-        page.evaluate("() => refresh(true)")
+        self.refresh_after_pending_state(page)
         page.locator(f'#sidebar .branch-row:has(.chat-row[href="#chat/{br_a}"]) .unread-count.has-unread').wait_for(timeout=5000)
         page.wait_for_timeout(150)
         self.assertNotIn(br_a, seen_calls)
