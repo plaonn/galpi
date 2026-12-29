@@ -834,6 +834,31 @@ class Live(unittest.TestCase):
         self.assertNotIn("home_step", self.ok("elm", "get_record", ref=task))
         self.assertFalse(any(s["owned_tasks"] for s in self.ok("elm", "read_steps", chat=a)["steps"]))
 
+    def test_a_move_keeps_who_asked_and_what_is_said_in_every_place_over_the_wire(self):
+        client = self.browser()
+        send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
+        home = {c["who"]: c["id"] for c in client.get("/api/state").json()["chats"] if c["base"]}
+        other = send("chats", who="elm", text="x", title="모을 곳").json()["id"]
+        theirs = self.ok("lark", "read_chat", chat=send("chats", who="lark", text="남의 말", title="남의 갈래").json()["id"])["waiting"][0]["id"]
+        task = send("give", who="elm", text="옮겨 볼 일").json()["task"]
+        tool = next(t for t in self.call("elm") if t.name == "move_task")
+        self.assertIn("user_message", tool.inputSchema["properties"])
+        self.assertNotIn("user_message", tool.inputSchema["required"])
+        self.assertEqual((tool.annotations.readOnlyHint, tool.annotations.destructiveHint, tool.annotations.idempotentHint), (False, False, True))
+        send("say/" + home["elm"], text="그 일 모을 곳으로 옮겨 줘")
+        said = self.ok("elm", "read_chat", chat=home["elm"])["waiting"][-1]["id"]
+        got = self.ok("elm", "get_record", ref=task)
+        way = {"task": task, "to": other, "chat": got["chat"], "turn": got["turn"], "chat_move": got["chat_move"]}
+        for bad in (theirs, 999, "1", True):
+            self.assertTrue(self.call("elm", ("move_task", way | {"user_message": bad}))[0].isError, bad)
+        self.assertTrue(self.ok("elm", "move_task", **way, user_message=said)["changed"])
+        moved = self.ok("elm", "get_record", ref=task)
+        self.assertEqual(moved["history"][-1]["asked_by"], {"actor": "user", "message": said, "chat": home["elm"]})
+        self.assertEqual(send("say/" + home["elm"], text="옮기기 전 자리에서 덧붙이는 말").status_code, 200)
+        late = self.ok("elm", "read_chat", chat=home["elm"])["waiting"][-1]["id"]
+        pending = self.ok("elm", "get_record", ref=task)["review_terms"]["pending_inputs"]
+        self.assertLessEqual({said, late}, {x.get("source_message") for x in pending})
+
     def test_what_kind_of_work_it_is_is_said_over_the_wire(self):
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})

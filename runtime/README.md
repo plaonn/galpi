@@ -127,6 +127,12 @@ Every task in a branch has one current home in `step_homes`, keyed by task ID. A
 - **Pages:** 15 rows by default, 200 at most, with `total`, `remaining` and `counts`. `next` names how many rows were read and a fingerprint of their `(ref, turn, act, lane)`; pass it as `after`. If those changed or moved, the answer starts from the head with `restarted: true` and at least 100 rows. A row may be given twice; none is passed over.
 - **Read only:** the view runs where SQLite refuses writes. It does not settle an overdue watch, mark anything read, seen or received, or wake the delivery loop. A recent result stays `new` until the full inbox is read. Signing in is recorded as for any call.
 
+## Words about a moved task
+
+What the user says is asked about for a task in every conversation it is in or was moved through, as long as that conversation belongs to the assistant who does it. A past move counts only when the task's history and both program messages bear it out. When a task arrives somewhere, what the user already said there since asking for it is asked about too, except words the user put on other work.
+
+`move_task` takes an optional `user_message`: the user's own words that asked for the move, in one of that assistant's conversations, newer than the task and its last move. It is written into the move's history entry (`asked_by`) in the same transaction; a move pressed on the screen records that instead. It records where the move came from and permits nothing. Moves made earlier carry no such record and none is added.
+
 ## What is left of a branch
 
 `inbox` keeps its fields and order; `orphans` is added only when there is something to name (below). No new argument. The tool contract digest changed, so clients compare it and refresh their tool list.
