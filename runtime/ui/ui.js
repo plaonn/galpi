@@ -3269,7 +3269,7 @@ function chatScreen(data, route) {
     if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
     const before = unsure.get(c.id), again = before?.text === text; // other words, another name
     const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true, after: chat(c.id)?.last_word?.id || 0 };
-    deliveryLocal.set(c.id, { status: "sending", after: it.after }); listed = ""; draw(true);
+    deliveryLocal.set(c.id, { status: "sending", after: it.after }); syncSidebarChats(c.id);
     unsure.set(c.id, it);
     try {
       const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? it.files : undefined,
@@ -3278,7 +3278,7 @@ function chatScreen(data, route) {
       return { out, it };
     } catch (err) {
       it.flying = false;
-      deliveryLocal.set(c.id, { status: err.told && err.status === 409 ? "failed" : "unknown", after: it.after }); listed = ""; draw(true);
+      deliveryLocal.set(c.id, { status: err.told && err.status === 409 ? "failed" : "unknown", after: it.after }); syncSidebarChats(seatNow()); // the user may have gone elsewhere meanwhile
       if (!err.told) refresh(); // which asks about it, if the server can be reached
       else if (!again) before ? unsure.set(c.id, before) : unsure.delete(c.id); // refused at once, so nothing of it was saved; what went before is still not known
       throw err;
@@ -4731,9 +4731,11 @@ function noteSeen(expectedEpoch = seenEpoch) {
   return true;
 }
 
+/** The row marked as open in the list. */
+const seatNow = () => { const r = route(); return r.screen === "new" ? r.key : r.id; };
 function syncSidebarChats(seat) {
   if (!state) return;
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side === listed) return;
   const box = $("chats"), sideAt = box.scrollTop;
   const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);

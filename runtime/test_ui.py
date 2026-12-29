@@ -3158,8 +3158,8 @@ class Talking(Page):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 fresh(page, "#chats" if width < 500 else f"#chat/{ids['숙소']}")
                 branch = lambda name: page.locator(".branch-row:visible", has=page.locator("strong", has_text=re.compile(f"^{name}$")))
-                said = lambda name: [(x.inner_text(), x.get_attribute("aria-label")) for x in branch(name).locator(".badge, .num.talk").all()]
-                self.assertEqual([said(n) for n in ("숙소", "일", "여행")], [[("이야기 1", "이야기 중 1")], [("내 차례", "내 차례 2")], []])
+                said = lambda name: [(x.inner_text(), x.get_attribute("aria-label")) for x in branch(name).locator(".action-mark, .num.talk").all()]
+                self.assertEqual([said(n) for n in ("숙소", "일", "여행")], [[("이야기 1", "이야기 중 1")], [("", "내 차례 2")], []])
                 if width < 500:
                     branch("여행").locator(".arrow").click()
                     self.assertEqual(said("여행"), [("이야기 +1", "하위 이야기 중 1")])
