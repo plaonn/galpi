@@ -1858,8 +1858,7 @@ function fold(key, title, ...content) {
 const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).length;
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
-/** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
- * delivery and unread, followed by the row actions. under: values of branches folded away below. */
+/** Status icons at the right of the time. under: values of branches folded away below. */
 function statusIcon(kind) {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 20 20", width: 16, height: 16, "aria-hidden": "true" });
@@ -1894,10 +1893,15 @@ function marks(own, under = NONE, c = null) {
   const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
   const turns = said("내 차례", own.turns, under.turns), unread = own.unread + under.unread;
   const delivery = deliveryOf(c), labels = { sending: "메시지 전송 중", ack: "서버에 저장됨", read: "비서가 메시지를 가져감 (이해 여부는 알 수 없음)", failed: "메시지 전송 실패", unknown: "메시지 전송 또는 읽음 상태 미확인" };
+  const unreadLabel = said("새 메시지", own.unread, under.unread) || "새 메시지 0";
+  const unresolved = ["sending", "failed"].includes(delivery) || (delivery === "unknown" && deliveryLocal.get(c?.id)?.status === "unknown");
+  const showDelivery = delivery && (!unread || unresolved);
+  const description = [showDelivery ? labels[delivery] : unreadLabel, showDelivery && unread ? unreadLabel : !showDelivery && delivery ? labels[delivery] : null].filter(Boolean).join(", ");
   return h("span", { class: "marks" },
     h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: "action-mark", role: "img", "aria-label": turns, title: turns }, statusIcon("person"))),
-    h("span", { class: "slot", "data-slot": "delivery" }, delivery && h("span", { class: `delivery ${delivery}`, role: "img", "aria-label": labels[delivery], title: labels[delivery] }, statusIcon(delivery))),
-    h("span", { class: "slot", "data-slot": "new" }, h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": said("새 메시지", own.unread, under.unread) || "새 메시지 0", title: said("새 메시지", own.unread, under.unread) || "새 메시지 0" }, unread > 9 ? "9+" : String(unread))));
+    h("span", { class: "slot", "data-slot": "message" }, showDelivery
+      ? h("span", { class: `delivery ${delivery}${unread ? " has-unread" : ""}`, role: "img", "aria-label": description, title: description }, statusIcon(delivery))
+      : h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": description, title: description }, unread > 9 ? "9+" : String(unread))));
 }
 /** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
 const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };

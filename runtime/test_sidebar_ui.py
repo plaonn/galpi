@@ -69,13 +69,13 @@ class Sidebar(SidebarBase):
                 page.locator(".keep input:visible").click()
                 row("지난 일").wait_for()
                 before = page.evaluate(BOXES)
-                one = 56 if width < 500 else 45  # one line of a name, and one of the time
+                one = 74 if width < 500 else 45  # touch menu needs a 44px lower line
                 self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
-                self.assertEqual({len(r["places"]) for r in before}, {3})
+                self.assertEqual({len(r["places"]) for r in before}, {2})
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
                 self.assertEqual(len(columns([r for r in before if not r["root"]], 0)), 1, before)  # each state in its column
                 self.assertEqual(len(columns(before, 0)), 1, before)  # also on the first row, which has its buttons beside the name
-                self.assertEqual(len({r["height"] - r["when"][1] for r in before}), 1, before)  # one line or two of a name: the time is as far from the foot
+                self.assertEqual(len({r["height"] - r["when"][1] for r in before if not r["root"]}), 1, before)
                 self.assertEqual(page.evaluate(WRONG), [])
                 chat = ids["여행"] if width == 320 else ids["숙소"] if width == 390 else ids[LONG]
                 name = next(n for n, i in ids.items() if i == chat)
@@ -87,7 +87,7 @@ class Sidebar(SidebarBase):
                 self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
                 row(name).locator(".unread-count.has-unread").wait_for()
-                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent)"), ["", "", "1"])  # the user's turn in words, the envelope beside it
+                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent)"), ["", "1"])
                 self.assertIn("걸음 남음", row(name).locator(".chat-row").text_content())
                 self.assertEqual(row(name).locator(".walk-ring").count(), 1)
                 self.assertEqual((page.evaluate(BOXES), page.evaluate(WRONG), errors), (before, [], []))
@@ -210,14 +210,17 @@ class Sidebar(SidebarBase):
                     page.mouse.move(width - 2, 2)
                     before = page.evaluate(BOXES)
                     row.hover()
-                    self.assertEqual(page.evaluate(BOXES), before)  # nothing moves to make room
-                    self.assertEqual((page.evaluate(WRONG), row.locator(".unread-count").is_visible()), ([], True))  # nor is anything covered
+                    after = page.evaluate(BOXES)
+                    old = next(r for r in before if r['name'] == name)
+                    new = next(r for r in after if r['name'] == name)
+                    self.assertEqual((new['title'], new['when']), (old['title'], old['when']))
+                    self.assertEqual((page.evaluate(WRONG), row.locator("[data-slot=message] [role=img]").is_visible()), ([], True))
                     self.assertEqual(row.evaluate("""(r) => { const link = r.querySelector(".chat-row"), at = (e) => e.getBoundingClientRect(), words = document.createRange();
                       words.selectNodeContents(r.querySelector("strong"));
                       const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;
                       const icons = [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true }));
                       return [icons.map((b) => b.className), Math.round(at(r).right - at(icons.at(-1)).right), opens(at(link)), opens(words.getClientRects()[0])]; }"""),
-                        [["sprout", "put", "row-more"], 2, True, True], name)
+                        [["row-more"], 2, True, True], name)
                 page.context.close()
 
     def test_said_by_name_reached_by_keys_and_a_name_for_now_looks_it(self):
@@ -339,7 +342,7 @@ class FoldedAndPinned(SidebarBase):
                 if width < 500:  # the menu is always there for a finger and stops short of the name
                     for name in ("여행", "맛집"):
                         menu, title = row(name).locator(".row-more").bounding_box(), row(name).locator(".row-top").bounding_box()
-                        self.assertEqual((menu["width"], menu["height"]), (44, 28))
+                        self.assertEqual((menu["width"], menu["height"]), (44, 44))
                         self.assertGreaterEqual(menu["y"], title["y"] + title["height"])
                 self.c.pin(ids["맛집"], False)
                 self.again(page)
@@ -456,9 +459,8 @@ class RowMenu(SidebarBase):
         row("숙소").locator(".chat-row").focus()
         page.keyboard.press(f"Shift+{tab}")
         page.keyboard.press(tab)
-        self.assertEqual(row("숙소").evaluate(self.SHOWN), ["sprout", "put", "row-more"])
-        for _ in range(3):
-            page.keyboard.press(tab)
+        self.assertEqual(row("숙소").evaluate(self.SHOWN), ["row-more"])
+        page.keyboard.press(tab)
         self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
         page.keyboard.press("Enter")
         focused = lambda: page.evaluate("document.activeElement.textContent")

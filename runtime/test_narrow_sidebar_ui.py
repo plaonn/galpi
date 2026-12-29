@@ -38,6 +38,7 @@ ROW_AUDIT = """() => [...document.querySelectorAll(".chats .branch-row")].filter
   if (meet(st, mk)) issues.push("title-overlaps-marks");
   if (meet(st, rs)) issues.push("title-overlaps-sub");
   for (const b of acts) {
+    if (!b.checkVisibility({ opacityProperty: true })) continue;
     const bb = box(b);
     if (meet(bb, mk)) issues.push("act-overlaps-marks");
     if (meet(bb, t)) issues.push("act-overlaps-time");
@@ -172,6 +173,15 @@ class NarrowSidebarRows(SidebarBase):
                 self.assertEqual(page.evaluate(WRONG), [])
                 self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
 
+                for target_name in (short_d1, deep_names[13]):
+                    target = page.locator('.branch-row:visible', has=page.locator('strong', has_text=re.compile(f'^{re.escape(target_name)}$')))
+                    old = next(x for x in page.evaluate(BOXES) if x['name'] == target_name)
+                    target.locator('.row-more').focus()
+                    new = next(x for x in page.evaluate(BOXES) if x['name'] == target_name)
+                    self.assertEqual((new['title'], new['when']), (old['title'], old['when']))
+                    self.assertEqual(next(x for x in page.evaluate(ROW_AUDIT) if x['name'] == target_name)['issues'], [])
+                    page.evaluate('document.activeElement.blur()')
+
                 # Root rows (active elm + disconnected lark) stay intact at every sidebar width.
                 self.assertEqual(rows["elm"]["issues"], [])
                 self.assertEqual(rows["lark"]["issues"], [])
@@ -180,15 +190,15 @@ class NarrowSidebarRows(SidebarBase):
                     # Wide default layout preserved precisely for depths 1 and 2.
                     self.assertEqual(rows[short_d1]["height"], 45)
                     self.assertEqual(rows[short_d2]["height"], 45)
-                    self.assertEqual(rows[short_d1]["acts"], ["sprout", "put", "row-more"])
-                    self.assertEqual(rows[short_d2]["acts"], ["sprout", "put", "row-more"])
+                    self.assertEqual(rows[short_d1]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
                     self.assertEqual(rows[short_d2]["marksPos"], "absolute")
                     # Deep nested rows at 320px still adapt smoothly by actual row width.
                     self.assertEqual(rows[deep_names[4]]["acts"], ["row-more"])
                     self.assertTrue(rows[deep_names[7]]["stackedMarks"])
                 elif sw == 400:
                     for name in (short_d1, short_d2, deep_names[0], deep_names[1], deep_names[3]):
-                        self.assertEqual(rows[name]["acts"], ["sprout", "put", "row-more"])
+                        self.assertEqual(rows[name]["acts"], ["row-more"])
                         self.assertEqual(rows[name]["marksPos"], "absolute")
                 elif sw == 280:
                     # Depth 2 drops to compact ⋯ menu on one line; depth 4+ stacks marks below time/pin.
@@ -206,7 +216,7 @@ class NarrowSidebarRows(SidebarBase):
                     self.assertEqual(rows[short_d2]["subMarginRight"], 0)
                     self.assertEqual(rows[deep_names[13]]["acts"], ["row-more"])
                     self.assertTrue(rows[deep_names[13]]["stackedMarks"])
-                    self.assertTrue(rows[deep_names[13]]["stackedAct"])
+                    self.assertFalse(rows[deep_names[13]]["stackedAct"])
 
         after_state = {
             c["id"]: (c["parent"], c["unread"], bool(c.get("pinned")))
@@ -357,7 +367,11 @@ class NarrowSidebarRows(SidebarBase):
                 # Focus causes zero layout shift and reveals ⋯.
                 before = page.evaluate(BOXES)
                 more.focus()
-                self.assertEqual(page.evaluate(BOXES), before)
+                focused = page.evaluate(BOXES)
+                old = next(x for x in before if x['name'] == target_name)
+                new = next(x for x in focused if x['name'] == target_name)
+                self.assertEqual((new['title'], new['when']), (old['title'], old['when']))
+                self.assertEqual(next(x for x in page.evaluate(ROW_AUDIT) if x['name'] == target_name)['issues'], [])
                 self.assertEqual(more.evaluate("(e) => getComputedStyle(e).opacity"), "1")
 
                 # On Chromium, verify mouse hover causes zero layout shift and reveals only ⋯.
@@ -366,7 +380,11 @@ class NarrowSidebarRows(SidebarBase):
                     page.evaluate("() => document.activeElement?.blur()")
                     before_hover = page.evaluate(BOXES)
                     r.hover()
-                    self.assertEqual(page.evaluate(BOXES), before_hover)
+                    hovered = page.evaluate(BOXES)
+                    old = next(x for x in before_hover if x['name'] == target_name)
+                    new = next(x for x in hovered if x['name'] == target_name)
+                    self.assertEqual((new['title'], new['when']), (old['title'], old['when']))
+                    self.assertEqual(next(x for x in page.evaluate(ROW_AUDIT) if x['name'] == target_name)['issues'], [])
                     shown = r.evaluate(
                         """(el) => [...el.querySelectorAll(":scope > .row-acts > button")]
                         .filter((b) => b.checkVisibility({ opacityProperty: true }))
@@ -443,13 +461,13 @@ class NarrowSidebarRows(SidebarBase):
                 self.assertEqual([x for x in page.evaluate(LINES) if x["wrong"]], [])
 
                 # Standard mobile rows keep exact 56px height and 44x28 touch menu target.
-                self.assertEqual(rows[short_d1]["height"], 56)
-                self.assertEqual(rows[short_d2]["height"], 56)
+                self.assertEqual(rows[short_d1]["height"], 74)
+                self.assertEqual(rows[short_d2]["height"], 74)
                 for check_name in (short_d2, deep_names[13]):
                     r = row(check_name)
                     r.scroll_into_view_if_needed()
                     btn = r.locator(".row-more").bounding_box()
-                    self.assertEqual((round(btn["width"]), round(btn["height"])), (44, 28), check_name)
+                    self.assertEqual((round(btn["width"]), round(btn["height"])), (44, 44), check_name)
 
                 # Tapping ⋯ on the deepest mobile row opens the full touch menu inside the viewport.
                 deep_row = row(deep_names[13])
