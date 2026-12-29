@@ -1847,13 +1847,20 @@ function statusIcon(kind) {
   else svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 6v5 M10 14v.1" }));
   return svg;
 }
-const deliveryLocal = new Map(); // only this page's sends; no claim is made from network silence
+const deliveryLocal = new Map(); // only this page's sends, the latest of each conversation; no claim is made from network silence
+/** What became of one attempt, told by its `once`: one that was overtaken says nothing over the newer one. */
+function noteDelivery(id, once, status, more) {
+  const at = deliveryLocal.get(id);
+  if (!at || at.once === once || status === "sending") deliveryLocal.set(id, { ...(at?.once === once && at), once, status, ...more });
+}
 function deliveryOf(c) {
   if (!c) return null;
   const local = deliveryLocal.get(c.id), word = c.last_word;
-  if (local && (!word || word.id <= (local.id || local.after || 0))) {
-    if (local.id && word?.id === local.id && word.from === "user" && word.assistant_fetched) return "read";
-    return local.status;
+  if (local) {
+    const newer = word && word.id > (local.id || local.after || 0);
+    // Words that came in meanwhile say nothing of what became of these. Only newer words of the user's own do away with a refused one.
+    if (local.status === "sending" || local.status === "unknown" || (local.status === "failed" && !(newer && word.from === "user"))) return local.status;
+    if (local.status === "ack" && !newer) return local.id && word?.id === local.id && word.from === "user" && word.assistant_fetched ? "read" : "ack";
   }
   if (!Object.hasOwn(c, "last_word")) return "unknown";
   if (!word || word.from !== "user") return null;
@@ -3269,16 +3276,16 @@ function chatScreen(data, route) {
     if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
     const before = unsure.get(c.id), again = before?.text === text; // other words, another name
     const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true, after: chat(c.id)?.last_word?.id || 0 };
-    deliveryLocal.set(c.id, { status: "sending", after: it.after }); syncSidebarChats(c.id);
+    noteDelivery(c.id, it.once, "sending", { after: it.after }); syncSidebarChats(c.id);
     unsure.set(c.id, it);
     try {
       const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? it.files : undefined,
         cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id), once: it.once }, AbortSignal.timeout?.(SAY_WAIT));
-      deliveryLocal.set(c.id, { status: "ack", id: out.message?.id, after: it.after });
+      noteDelivery(c.id, it.once, "ack", { id: out.message?.id });
       return { out, it };
     } catch (err) {
       it.flying = false;
-      deliveryLocal.set(c.id, { status: err.told && err.status === 409 ? "failed" : "unknown", after: it.after }); syncSidebarChats(seatNow()); // the user may have gone elsewhere meanwhile
+      noteDelivery(c.id, it.once, err.told && err.status === 409 && !again ? "failed" : "unknown"); syncSidebarChats(seatNow()); // the user may have gone elsewhere meanwhile
       if (!err.told) refresh(); // which asks about it, if the server can be reached
       else if (!again) before ? unsure.set(c.id, before) : unsure.delete(c.id); // refused at once, so nothing of it was saved; what went before is still not known
       throw err;
@@ -3317,7 +3324,7 @@ const SAY_WAIT = 30_000; // so long for an answer to words, then it counts as no
  * out.message is how the server shows it; a server from before sends none. direct: this is the answer to the sending itself. */
 function saved(id, out, it, direct) {
   if (unsure.get(id)?.once === it.once) unsure.delete(id);
-  if (out.message?.id) deliveryLocal.set(id, { status: "ack", id: out.message.id });
+  if (out.message?.id) noteDelivery(id, it.once, "ack", { id: out.message.id });
   const m = out.message, ended = out.ended || [];
   if (talkingOf.get(id) === it.about && (!m || m.task === it.about?.id)) talkingOf.delete(id);
   if (replyingTo.get(id) === it.reply && (!m || m.reply_to?.[0] === it.reply?.id)) replyingTo.delete(id);
