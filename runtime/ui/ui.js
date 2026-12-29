@@ -438,7 +438,17 @@ let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; /
 // screen, and never calls seen. An evicted branch is not warmed again until its
 // state changes; otherwise a cache smaller than the branch set would churn.
 const prefetchSignals = new Map(), prefetchQueue = new Map(), deniedBranches = new Set();
-let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchEpoch = 0, prefetchIdentity = "";
+let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchDue = 0, prefetchEpoch = 0, prefetchIdentity = "";
+// A branch the server fails on waits longer each time and is left after so many; after as many failures in a row, whichever branches, all of them rest.
+const PREFETCH_TRIES = 3, backoff = (n) => Math.min(30_000, 1000 * 2 ** n);
+const prefetchFailures = new Map(); // conversation -> { count, until }
+let failedInRow = 0, prefetchRest = 0;
+function prefetchLater(when) {
+  if (prefetchTimer && prefetchDue <= when) return;
+  clearTimeout(prefetchTimer);
+  prefetchDue = when;
+  prefetchTimer = setTimeout(() => { prefetchTimer = null; void prefetchNext(); }, Math.max(0, when - Date.now()));
+}
 function prefetchReset() {
   prefetchEpoch += 1;
   prefetching?.abort();
@@ -446,6 +456,8 @@ function prefetchReset() {
   prefetchTimer = null;
   prefetchQueue.clear();
   prefetchSignals.clear();
+  prefetchFailures.clear();
+  failedInRow = prefetchRest = 0;
   deniedBranches.clear();
   prefetchIdentity = "";
 }
@@ -496,6 +508,7 @@ function scheduleBranches(next) {
     if (id && !kept.has(id)) answers.delete(path);
   }
   for (const id of prefetchSignals.keys()) if (!ids.has(id)) prefetchSignals.delete(id);
+  for (const id of prefetchFailures.keys()) if (!ids.has(id)) prefetchFailures.delete(id);
   for (const [path, item] of prefetchQueue) if (!ids.has(item.id)) prefetchQueue.delete(path);
   const rows = next.chats.filter((row) => ids.has(row.id)), here = route();
   rows.sort((a, b) => Number(Boolean(b.unread || b.turns || b.active)) - Number(Boolean(a.unread || a.turns || a.active)));
@@ -507,6 +520,8 @@ function scheduleBranches(next) {
     if (previous === signal) continue;
     prefetchSignals.set(row.id, signal);
     deniedBranches.delete(row.id);
+    const failure = prefetchFailures.get(row.id);
+    if (failure) failure.count = Math.min(failure.count, PREFETCH_TRIES - 1); // something changed: one more try, no sooner than it was due
     // One window of history at most, the last one asked for: the others would each be read again at every change.
     const standard = `chats/${row.id}`, window = lastWindow.get(row.id);
     if (previous !== undefined) {
@@ -529,11 +544,11 @@ async function prefetchNext() {
     // Do not gate on navigator.onLine: loopback-only environments (e.g. Linux --network none) report false while HTTP works.
     // Actual reachability is bounded by successful /api/state, visibilityState, Retry-After busyUntil, and immediate stop on fetch/5xx errors.
     while (prefetchQueue.size && state && document.visibilityState === "visible") {
-      if (Date.now() < busyUntil) { // looked at before every read: any answer meanwhile may have asked to be left alone
-        if (!prefetchTimer) prefetchTimer = setTimeout(() => { prefetchTimer = null; void prefetchNext(); }, busyUntil - Date.now());
-        return;
-      }
-      const [path, item] = prefetchQueue.entries().next().value, { id, signal } = item;
+      const at = Date.now(), rest = Math.max(busyUntil, prefetchRest); // looked at before every read: any answer meanwhile may have asked to be left alone
+      if (at < rest) return prefetchLater(rest);
+      const waits = ([, item]) => prefetchFailures.get(item.id)?.until ?? 0, due = [...prefetchQueue].find((entry) => waits(entry) <= at);
+      if (!due) return prefetchLater(Math.min(...[...prefetchQueue].map(waits)));
+      const [path, item] = due, { id, signal } = item;
       prefetchQueue.delete(path);
       if (!eligibleBranch(chat(id)) || inFront(path)) continue;
       const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController(), full = crowded;
@@ -541,6 +556,8 @@ async function prefetchNext() {
       prefetching = controller;
       try {
         await api(path, undefined, controller.signal, true);
+        prefetchFailures.delete(id);
+        failedInRow = 0;
         // No room left for what is merely warmed: the rest of those would only be read and dropped.
         if (crowded !== full) for (const [other] of prefetchQueue) if (worth(other) === 0) prefetchQueue.delete(other);
         if (epoch === prefetchEpoch && (!eligibleBranch(chat(id)) || chat(id).who !== who)) {
@@ -551,9 +568,15 @@ async function prefetchNext() {
         if (err.status === 404 || err.status === 403) purgeBranch(id);
         if (controller.signal.aborted || err.status === 503) {
           if (epoch === prefetchEpoch && eligibleBranch(chat(id))) prefetchQueue.set(path, item);
-        } else if (!err.status || err.status >= 500) { // a later state/online event can retry; no tight loop on an offline server
+        } else if (!err.status) { // a later state/online event can retry; no tight loop on an offline server
           prefetchSignals.delete(id);
           return;
+        } else if (err.status >= 500 && epoch === prefetchEpoch) { // this branch waits; the others are still read
+          const count = (prefetchFailures.get(id)?.count ?? 0) + 1;
+          prefetchFailures.set(id, { count, until: Date.now() + backoff(count - 1) });
+          if (count < PREFETCH_TRIES) prefetchQueue.set(path, item);
+          failedInRow += 1;
+          if (failedInRow >= PREFETCH_TRIES) prefetchRest = Date.now() + backoff(failedInRow - PREFETCH_TRIES);
         }
       } finally {
         prefetching = null;
@@ -5728,8 +5751,7 @@ document.addEventListener("visibilitychange", () => {
   bumpSeenEpoch();
   if (document.visibilityState === "visible") {
     if (noteSeen()) syncSidebarChats(route().screen === "new" ? route().key : route().id);
-    if (asking) askInstead(); // the identity and visibility seen before sleep may no longer be current
-    else if (!asking && Date.now() >= busyUntil) refresh();
+    askAgain();
     listen();
     return;
   }
@@ -5737,10 +5759,13 @@ document.addEventListener("visibilitychange", () => {
   question?.abort("hidden"); // a screen nobody looks at keeps no connection
   question = null;
 });
-addEventListener("online", () => {
-  if (document.visibilityState !== "visible") return;
-  if (asking) askInstead(); else refresh();
-});
+addEventListener("online", () => { if (document.visibilityState === "visible") askAgain(); });
+/** Back after being away. An answer on its way is given its time: only one out too long, as after a phone slept, is given up. */
+function askAgain() {
+  if (Date.now() < busyUntil) return;
+  if (!asking) refresh();
+  else if (Date.now() - askedAt >= 2 * EVERY) askInstead();
+}
 setInterval(() => { // an answer still on its way gets time to arrive: asking again would throw it away
   if (document.visibilityState !== "visible") return;
   if (asking && Date.now() - askedAt >= PATIENT) askInstead();

@@ -13,9 +13,11 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 import weakref
 
 import latency
+import store as records
 
 _OF_TASK = "SELECT 'H-'||chat FROM tasks WHERE id={r}.task"
 _OF_MESSAGE = "SELECT 'H-'||chat FROM messages WHERE id={r}.message"
@@ -148,7 +150,7 @@ def shown(value, out):
         for inner in value:
             shown(inner, out)
     elif isinstance(value, str) and _NAMED.fullmatch(value):
-        out.add("c-" + value[2:] if value[0] == "H" else value)
+        out.add("c-" + value[2:] if value[0] == "H" else records.task_ref(value))
     return out
 
 
@@ -182,6 +184,30 @@ def _above(db, keys):
     return parents
 
 
+class _Connection(sqlite3.Connection):
+    """One that outlives a use. It remembers its cursors, so that none is left in the middle of reading: what an error leaves behind would hold an
+    old state of the file, and with it refuse later writes and not see those of others."""
+
+    def __init__(self, *args, **how):
+        super().__init__(*args, **how)
+        self.cursors = weakref.WeakSet()
+
+    def cursor(self, *args, **how):
+        cursor = super().cursor(*args, **how)
+        self.cursors.add(cursor)
+        return cursor
+
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self.cursor().executemany(sql, parameters)
+
+    def finish(self):
+        for cursor in list(self.cursors):
+            cursor.close()
+
+
 class Watcher:
     """One kept write connection per Store, carrying TEMP triggers only. Leaves the records schema untouched."""
 
@@ -193,6 +219,7 @@ class Watcher:
         self.held = self.file = self.shut = None
         self.dv = self.sv = None
         self.closed = False
+        self.left = 0.0  # seconds of records.WRITE_WAIT the writer whose turn it is may still wait
         self.pending = []
         self.listeners = weakref.WeakSet()
 
@@ -217,7 +244,7 @@ class Watcher:
 
     def _note(self, key):
         if key is not None:
-            self.pending.append(key)
+            self.pending.append(records.task_ref(key) if isinstance(key, str) else key)  # an error here would fail the write
         return 0
 
     def _drop(self):
@@ -269,7 +296,7 @@ class Watcher:
         if file is None:
             return None
         if not self.held:
-            db = self.store._connect(check_same_thread=False)
+            db = self.store._connect(check_same_thread=False, factory=_Connection)
             db.create_function("_vm", 1, self._note, deterministic=False)
             self.held, self.file, self.shut = db, file, weakref.finalize(self, db.close)
             self.shut.atexit = False
@@ -291,15 +318,60 @@ class Watcher:
         self.pending.clear()
 
     def committed(self, db):
+        """What was written is in the file whatever happens here: where it cannot be noted exactly, everything is taken as changed."""
         keys = list(dict.fromkeys(self.pending))
         self.pending.clear()
         if not keys:
             return
-        if "*" not in keys:
-            extra = _above(db, keys)
-            if extra:
-                keys.extend(extra)
-        self._publish_keys(keys)
+        try:
+            if "*" not in keys:
+                keys.extend(_above(db, keys))
+            self._publish_keys(keys)
+        except Exception:
+            print("view marks: a write could not be noted, every conversation is marked", flush=True)
+            self._mark_all()
+
+    @contextmanager
+    def _turn(self):
+        """The turn to write here. Waiting for it and then for the file takes records.WRITE_WAIT together, and is counted as waiting for the lock."""
+        began, wait = time.monotonic(), records.WRITE_WAIT
+        with latency.stage("db_lock", counts=False):
+            if not self.lock.acquire(timeout=wait):
+                raise sqlite3.OperationalError("database is locked")
+        self.owner, self.left = threading.get_ident(), max(0.0, wait - (time.monotonic() - began))
+        try:
+            yield
+        finally:
+            self.owner = None
+            self.lock.release()
+
+    def _patience(self, db, seconds):
+        db.execute(f"PRAGMA busy_timeout={int(seconds * 1000)}")
+
+    def begin(self, db):
+        """BEGIN IMMEDIATE with what is left of the wait."""
+        self._patience(db, self.left)
+        began = time.monotonic()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        finally:
+            self.left = max(0.0, self.left - (time.monotonic() - began))
+
+    def _after(self, db):
+        """The kept connection is made as it was before this use."""
+        try:
+            db.finish()
+            if db.in_transaction:
+                db.execute("ROLLBACK")
+                self.pending.clear()
+            self._patience(db, records.WRITE_WAIT)
+            self.committed(db)  # what was written apart without a transaction of its own
+            self._sync(db)
+        except Exception:
+            self._drop()
+            self._mark_all()  # what others wrote meanwhile can no longer be told
+        finally:
+            self.pending.clear()
 
     @contextmanager
     def write(self):
@@ -309,34 +381,23 @@ class Watcher:
             with closing(opened) as db:
                 yield db, None
             return
-        with self.lock:
-            self.owner = threading.get_ident()
-            try:
-                if self.closed or self._file() is None:
-                    with latency.stage("db_open"):
-                        opened = self.store._connect()
-                    with closing(opened) as db:
-                        yield db, None
-                    return
+        with self._turn():
+            db = None
+            if not self.closed and self._file() is not None:
                 with latency.stage("db_open"):
                     db = self._open()
-                if db is None:
-                    with closing(self.store._connect()) as opened:
-                        yield opened, None
-                    return
-                self.pending.clear()
-                try:
-                    yield db, self
-                finally:
-                    self.pending.clear()
-                    try:
-                        if db.in_transaction:
-                            db.execute("ROLLBACK")
-                        self._sync(db)
-                    except sqlite3.Error:
-                        self._drop()
+            if db is None:
+                with latency.stage("db_open"):
+                    opened = self.store._connect()
+                with closing(opened) as opened:
+                    yield opened, None
+                return
+            self.pending.clear()
+            try:
+                yield db, self
             finally:
-                self.owner = None
+                self.pending.clear()  # _run has published what it committed
+                self._after(db)
 
     @contextmanager
     def apart(self):
@@ -345,35 +406,18 @@ class Watcher:
             with closing(self.store._connect()) as db:
                 yield db
             return
-        with self.lock:
-            self.owner = threading.get_ident()
+        with self._turn():
+            db = self._open() if not self.closed and self._file() is not None else None
+            if db is None:
+                with closing(self.store._connect()) as opened:
+                    yield opened
+                return
+            self.pending.clear()
+            self._patience(db, self.left)
             try:
-                if self.closed or self._file() is None:
-                    with closing(self.store._connect()) as db:
-                        yield db
-                    return
-                db = self._open()
-                if db is None:
-                    with closing(self.store._connect()) as opened:
-                        yield opened
-                    return
-                self.pending.clear()
-                try:
-                    yield db
-                finally:
-                    try:
-                        if db.in_transaction:
-                            db.execute("ROLLBACK")
-                        elif self.pending:
-                            self.committed(db)
-                        self._sync(db)
-                    except sqlite3.Error:
-                        self.pending.clear()
-                        self._drop()
-                    else:
-                        self.pending.clear()
+                yield db
             finally:
-                self.owner = None
+                self._after(db)
 
     def check_external(self):
         """Detect writes from other connections/processes or file replacement without blocking active writes."""
@@ -389,21 +433,24 @@ class Watcher:
         finally:
             self.lock.release()
 
-    def checkpoint(self):
-        """Truncate WAL on the kept connection itself so PRAGMA data_version stays unchanged."""
-        if not self.lock.acquire(blocking=False):
+    def checkpoint(self, wait=0.0):
+        """Truncate the WAL on the kept connection itself, so that PRAGMA data_version stays as it was. `wait`: seconds for a write of this server
+        and then for whoever still reads. None: there is no kept connection to do it on. False: busy, and left for a later time."""
+        until = time.monotonic() + wait
+        if not (self.lock.acquire(timeout=wait) if wait else self.lock.acquire(blocking=False)):
             return False
         try:
             self._fork_check()
             if self.closed or not self.held:
-                return False
-            self._sync(self.held)
-            self.held.execute("PRAGMA busy_timeout=0")
+                return None
+            db = self.held
+            self._sync(db)
+            self._patience(db, max(0.0, until - time.monotonic()))
             try:
-                self.held.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                return not db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
             finally:
-                self.held.execute("PRAGMA busy_timeout=15000")
-            return True
+                db.finish()
+                self._patience(db, records.WRITE_WAIT)
         except sqlite3.Error:
             return False
         finally:

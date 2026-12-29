@@ -147,6 +147,9 @@ def clean(name, text, required=True, limit=20000):
     return text
 
 
+WRITE_WAIT = 15  # seconds a write waits for its turn, behind this server and any other together, before it is refused as busy
+
+
 class Store:
     def __init__(self, path, members, clock=time.time):
         """members: callable returning the currently registered assistant names."""
@@ -166,7 +169,7 @@ class Store:
                     db.execute(f"ALTER TABLE contacts ADD COLUMN {name} {kind}")
 
     def _connect(self, **how):
-        db = sqlite3.connect(self.path, isolation_level=None, **({"timeout": 15} | how))
+        db = sqlite3.connect(self.path, isolation_level=None, **({"timeout": WRITE_WAIT} | how))
         db.row_factory = sqlite3.Row
         db.create_function("task_ref", 1, task_ref, deterministic=True)  # for finding an unsettled permission by its work
         db.execute("PRAGMA foreign_keys=ON")
@@ -190,10 +193,11 @@ class Store:
         with ctx as target:
             db, watcher = target if self.watcher is not None else (target, None)
             base = db.total_changes
+            begin = watcher.begin if watcher is not None else lambda db: db.execute("BEGIN IMMEDIATE")
             if watcher is not None:
                 watcher.begin_tx()
             with latency.stage("db_lock"):
-                db.execute("BEGIN IMMEDIATE")
+                begin(db)
             try:
                 with latency.stage("db_exec"):
                     self._settle(db, now)
@@ -207,7 +211,7 @@ class Store:
                         watcher.discard()
                     watcher.begin_tx()
                 with latency.stage("db_lock"):
-                    db.execute("BEGIN IMMEDIATE")
+                    begin(db)
                 with latency.stage("db_exec"):
                     result = work(db, now)
                 with latency.stage("db_commit"):
