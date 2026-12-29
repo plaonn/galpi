@@ -185,23 +185,30 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .pin-mark { display: flex; } .pin-mark svg { fill: currentColor; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .away-mark { font-weight: 650; } .away-mark svg { width: 10px; height: 10px; margin-right: 3px; vertical-align: -1px; }
 .provisional, .chat-row .row-top > .provisional { color: var(--dim); font-style: italic; font-weight: 500; }
-/* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, the envelope, and what can be
+/* a name has the whole width of its row. The line of the time ends in a fixed area: whether it is the user's turn, delivery, unread count, and what can be
    done with the row. --mine: the width of the first; --controls: of the last, three buttons under a mouse, the menu alone for a finger */
 .chats { --mine: 46px; --controls: 76px; --foot: 5px; }
 .marks { position: absolute; right: calc(var(--controls) + 4px); bottom: var(--foot); display: flex; gap: 2px; }
 .slot { display: flex; align-items: center; justify-content: flex-end; height: 16px; }
-.slot[data-slot=mine] { width: var(--mine); } .slot[data-slot=new] { justify-content: center; width: 16px; }
+.slot[data-slot=mine] { width: 20px; justify-content: center; } .slot[data-slot=delivery] { width: 20px; justify-content: center; } .slot[data-slot=new] { width: 22px; justify-content: center; }
 .draft .marks { display: none; }
-.marks .badge { padding: 0 3px; font-size: 10.5px; line-height: 16px; letter-spacing: -.02em; white-space: nowrap; } .marks .badge.below { border: 1px dashed; line-height: 14px; }
-.mail { display: flex; } .mail svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; } .mail.is-read { color: var(--line2); }
-.mail.is-new { color: var(--accent); } .mail.is-new rect { fill: currentColor; } .mail.is-new .flap { stroke: var(--surface); } .mail.is-below rect { fill: none; stroke-dasharray: 3 1.6; } .mail.is-below .flap { stroke: currentColor; }
+.action-mark, .delivery, .unread-count { display: inline-grid; place-items: center; flex: none; }
+.action-mark { color: #a64c09; } .action-mark svg { fill: currentColor; }
+.delivery { color: #637183; } .delivery svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.delivery.read { color: #187253; } .delivery.failed { color: #b42318; } .delivery.unknown { color: #806c4b; }
+.unread-count { min-width: 20px; height: 16px; padding: 0 2px; border-radius: 8px; color: var(--dim); background: var(--soft); font-size: 10px; line-height: 1; font-weight: 650; }
+.unread-count.has-unread { background: var(--accent); color: #fff; }
 .num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
-/* how many branches are folded away: under the node, taking nothing from the name */
-.num.kids { position: absolute; z-index: 1; top: calc(var(--mid) + 12px); left: 0; justify-content: center; width: var(--gut); height: 10px; font-size: 10px; font-weight: 650; line-height: 10px; }
-/* the walk, around the node and not in it: the node keeps the colour of its assistant and lineage. Told apart by shape too: broken, open, closed */
-.walk-ring { grid-area: 1 / 1; place-self: center; width: 17px; height: 17px; border: 1.5px solid; border-radius: 50%; pointer-events: none; } .arrow .walk-ring { width: 23px; height: 23px; }
-.walk-ring[data-walk=todo] { border-style: dashed; color: #77736a; } .walk-ring[data-walk=doing] { border-width: 2px; border-top-color: transparent; color: #0e7490; transform: rotate(45deg); } .walk-ring[data-walk=done] { color: #15803d; }
-@media (forced-colors: active) { .walk-ring[data-walk=doing] { border-style: dotted; } .marks .badge { border: 1px solid; line-height: 14px; } .marks .badge.below { border-style: dashed; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
+/* Descendant count belongs to the node, above and to its right, away from the vertical stem. */
+.num.kids { position: absolute; z-index: 2; top: 0; left: calc(var(--gut) / 2 + 5px); height: 10px; padding: 0; border-radius: 5px; background: var(--surface); color: var(--dim); font-size: 8px; line-height: 10px; pointer-events: none; }
+.node::before, .arrow::before, .kept .node::before { border-color: var(--hue); background: var(--hue); }
+.arrow::after { color: var(--surface); }
+.walk-ring { grid-area: 1 / 1; place-self: center; width: 19px; height: 19px; border: 2px solid; border-radius: 50%; pointer-events: none; }
+.arrow .walk-ring { width: 24px; height: 24px; }
+.walk-ring[data-walk=todo] { color: #898093; } .walk-ring[data-walk=doing] { color: #16828d; animation: walk-glow 3.5s ease-in-out infinite alternate; } .walk-ring[data-walk=done] { color: #568a69; }
+@keyframes walk-glow { from { opacity: .48; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .walk-ring[data-walk=doing] { animation: none; } }
+@media (forced-colors: active) { .walk-ring { color: CanvasText; } .action-mark, .delivery, .unread-count { forced-color-adjust: auto; outline: 1px solid CanvasText; } .chat-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; } }
 .row-top { display: flex; align-items: center; gap: 8px; }
 .row-top strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .row-top time { flex: none; color: var(--dim); font-size: 12px; }

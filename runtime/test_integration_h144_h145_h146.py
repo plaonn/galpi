@@ -88,8 +88,8 @@ class CombinedH144H145H146(test_ui.Page):
         long_row = page.locator(".branch-row:visible", has=page.locator("strong", has_text=LONG_TITLE))
         unread_row = page.locator(".branch-row:visible", has=page.locator("strong", has_text="읽지않은갈래"))
         self.assertEqual(long_row.locator(".walk-ring[data-walk='doing']").count(), 1)
-        self.assertEqual(long_row.locator(".mail.is-read").count(), 1)
-        self.assertEqual(unread_row.locator(".mail.is-new").count(), 1)
+        self.assertEqual(long_row.locator(".unread-count:not(.has-unread)").count(), 1)
+        self.assertEqual(unread_row.locator(".unread-count.has-unread").count(), 1)
 
         # Resize left narrow (240px) and wide (420px) via keyboard (works identically on Chromium & WebKit)
         left_sep = page.locator("#resize-left")
@@ -122,7 +122,7 @@ class CombinedH144H145H146(test_ui.Page):
         page.locator("main .home-empty").wait_for()
         self.assertEqual(page.locator(".chat-row[aria-current]").count(), 0)
         self.assertEqual(seen_calls, [])
-        self.assertEqual(unread_row.locator(".mail.is-new").count(), 1)
+        self.assertEqual(unread_row.locator(".unread-count.has-unread").count(), 1)
         self.assertEqual(page.evaluate("() => history.state?.origin"), "home")
         self.assertFalse(page.locator("#panel").is_visible())
 
@@ -168,7 +168,7 @@ class CombinedH144H145H146(test_ui.Page):
                 self.assertLessEqual(page.evaluate("() => document.documentElement.scrollWidth - innerWidth"), 0)
                 moved_row = page.locator(".home-wrap .branch-row", has=page.locator("strong", has_text="이동갈래"))
                 self.assertEqual(moved_row.locator(".walk-ring[data-walk='todo']").count(), 1)
-                self.assertEqual(moved_row.locator(".mail.is-read").count(), 1)
+                self.assertEqual(moved_row.locator(".unread-count:not(.has-unread)").count(), 1)
 
                 # Scroll mobile list down keeping 이동갈래 in view, then open 이동갈래 and verify breadcrumb + distinct origin
                 list_top = page.evaluate("""() => {
@@ -247,18 +247,18 @@ class CombinedH144H145H146(test_ui.Page):
                 self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "창가", "순서B", "순서A"])
                 self.assertEqual(seen_calls, [])
 
-                # Fold 여행 -> deep pinned 조식 stays accessible flat with parent hint, no duplicate counts, no read mutation
+                # Fold 여행 -> deep pinned 조식 stays under its original parent without reading
                 self.press(row("여행").locator(".arrow"))
-                self.assertEqual(names(), ["elm", "여행", "조식", "순서B", "순서A"])
-                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
-                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "2")  # 숙소, 창가
-                self.assertEqual(row("여행").locator(".marks .badge, .mail.is-new").count(), 0)
+                self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "순서B", "순서A"])
+                self.assertEqual(row("조식").locator(".under").count(), 0)
+                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "3")  # all descendants
+                self.assertEqual(row("여행").locator(".marks .action-mark, .unread-count.has-unread").count(), 0)
                 self.assertEqual(seen_calls, [])
 
-                # Fold root elm too -> deep pinned 조식 and 순서B remain accessible as flat shortcuts!
+                # Fold root too: pinned targets retain their original ancestors.
                 self.press(row("elm").locator(".arrow"))
-                self.assertEqual(names(), ["elm", "조식", "순서B"])
-                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
+                self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "순서B"])
+                self.assertEqual(row("조식").locator(".under").count(), 0)
                 self.assertEqual(row("순서B").locator(".under").count(), 0)
                 self.assertEqual(row("조식").locator(".chat-row").get_attribute("href"), f"#chat/{ids['조식']}")
                 self.assertEqual(seen_calls, [])

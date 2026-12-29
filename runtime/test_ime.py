@@ -212,7 +212,7 @@ class Composing(Writing):
         compose("ㅍ")
         self.c.withdraw_request("elm", q, "필요 없어졌어요")
         self.news("옆에 온 말", side)
-        page.locator('#chats .mail.is-new[aria-label="새 메시지 1"]').wait_for()  # beside it, what is new shows
+        page.locator('#chats .unread-count.has-unread[aria-label="새 메시지 1"]').wait_for()  # beside it, what is new shows
         self.assertHeld(page, "ㅍ")
         compose("파")
         commit("파랑")

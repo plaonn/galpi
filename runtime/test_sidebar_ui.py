@@ -18,7 +18,7 @@ BOXES = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r)
 WRONG = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r) => r.checkVisibility()).flatMap((r) => {
   const out = [], name = r.querySelector("strong").textContent, at = (e) => e.getBoundingClientRect(), places = at(r.querySelector(".marks"));
   const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
-  for (const b of r.querySelectorAll(".marks .badge")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
+  for (const b of r.querySelectorAll(".marks .action-mark")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
   for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
   if (at(r).right > innerWidth || r.scrollWidth > r.clientWidth + 1) out.push([name, "over the edge"]);
   return out; })"""
@@ -71,7 +71,7 @@ class Sidebar(SidebarBase):
                 before = page.evaluate(BOXES)
                 one = 56 if width < 500 else 45  # one line of a name, and one of the time
                 self.assertEqual({(r["name"] == LONG, r["height"]) for r in before if not r["root"]}, {(False, one), (True, one + 20)})
-                self.assertEqual({len(r["places"]) for r in before}, {2})
+                self.assertEqual({len(r["places"]) for r in before}, {3})
                 columns = lambda rows, of: {tuple((p[0], p[2]) for p in r["places"][of:]) for r in rows}
                 self.assertEqual(len(columns([r for r in before if not r["root"]], 0)), 1, before)  # each state in its column
                 self.assertEqual(len(columns(before, 0)), 1, before)  # also on the first row, which has its buttons beside the name
@@ -86,8 +86,8 @@ class Sidebar(SidebarBase):
                 self.s.done("elm", task, 1, "completed", "요약")
                 self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
                 self.again(page)
-                row(name).locator(".mail.is-new").wait_for()
-                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent)"), ["내 차례", ""])  # the user's turn in words, the envelope beside it
+                row(name).locator(".unread-count.has-unread").wait_for()
+                self.assertEqual(row(name).locator(".slot").evaluate_all("(all) => all.map((s) => s.textContent)"), ["", "", "1"])  # the user's turn in words, the envelope beside it
                 self.assertIn("걸음 남음", row(name).locator(".chat-row").text_content())
                 self.assertEqual(row(name).locator(".walk-ring").count(), 1)
                 self.assertEqual((page.evaluate(BOXES), page.evaluate(WRONG), errors), (before, [], []))
@@ -114,14 +114,14 @@ class Sidebar(SidebarBase):
                     self.assertEqual(row("여행").locator(".arrow").get_attribute("title"), said)
                     self.assertEqual(row("걸음 없음").locator(".walk-ring").count(), 0)
                     self.assertEqual(page.evaluate(WRONG), [])
-                self.assertEqual(row("여행").locator(".num.kids").count(), 0)  # open: no number
+                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "1")  # all descendants, open or folded
                 wide = row("여행").locator("strong").bounding_box()["width"]
                 row("여행").locator(".arrow").focus()
                 page.keyboard.press("Enter")
                 kids, arrow = row("여행").locator(".num.kids"), row("여행").locator(".arrow").bounding_box()
                 at = kids.bounding_box()
                 self.assertEqual((kids.inner_text(), row("여행").locator("strong").bounding_box()["width"]), ("1", wide))
-                self.assertAlmostEqual(at["x"] + at["width"] / 2, arrow["x"] + arrow["width"] / 2, delta=1)
+                self.assertGreater(at["x"], arrow["x"] + arrow["width"] / 2)
                 self.assertLessEqual(at["y"] + at["height"], row("여행").bounding_box()["y"] + row("여행").bounding_box()["height"])
                 page.keyboard.press("Enter")
                 steps({"do": "status", "step": first, "status": "todo"}, {"do": "status", "step": second, "status": "todo"})
@@ -142,7 +142,7 @@ class Sidebar(SidebarBase):
                 open_height = row("여행").bounding_box()["height"]
                 row("여행").locator(".arrow").click()
                 self.assertEqual(row("여행").bounding_box()["height"], open_height)
-                self.assertEqual(row("여행").locator(".num.kids").get_attribute("aria-label"), "접힌 하위 갈래 1개, 진행 중인 작업 1개")
+                self.assertEqual(row("여행").locator(".num.kids").get_attribute("aria-label"), "하위 갈래 1개")
                 self.assertEqual((page.evaluate(WRONG), errors), ([], []))
                 row("여행").locator(".arrow").click()
                 page.context.close()
@@ -211,7 +211,7 @@ class Sidebar(SidebarBase):
                     before = page.evaluate(BOXES)
                     row.hover()
                     self.assertEqual(page.evaluate(BOXES), before)  # nothing moves to make room
-                    self.assertEqual((page.evaluate(WRONG), row.locator(".mail").is_visible()), ([], True))  # nor is anything covered
+                    self.assertEqual((page.evaluate(WRONG), row.locator(".unread-count").is_visible()), ([], True))  # nor is anything covered
                     self.assertEqual(row.evaluate("""(r) => { const link = r.querySelector(".chat-row"), at = (e) => e.getBoundingClientRect(), words = document.createRange();
                       words.selectNodeContents(r.querySelector("strong"));
                       const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;
@@ -313,8 +313,8 @@ class FoldedAndPinned(SidebarBase):
                 # Original ancestors and sibling order are retained.
                 self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "교통"])
                 self.assertEqual(row("조식").locator(".under").count(), 0)
-                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "2")  # 창가, 맛집
-                self.assertEqual(row("여행").locator(".marks .badge, .mail.is-new").count(), 0)  # not counted a second time
+                self.assertEqual(row("여행").locator(".num.kids").inner_text(), "5")  # all descendants
+                self.assertEqual(row("여행").locator(".marks .action-mark, .unread-count.has-unread").count(), 0)  # not counted a second time
                 self.assertEqual(row("조식").locator(".arrow").count(), 0)
                 # pinned by the menu, by keys
                 row("여행").locator(".arrow").click()
@@ -364,7 +364,7 @@ class RecursiveFold(SidebarBase):
                 (row("C").locator(".arrow").tap() if width < 500 else row("C").locator(".arrow").click())  # saved closed
                 (row("A").locator(".arrow").tap() if width < 500 else row("A").locator(".arrow").click())
                 self.assertEqual(names(), ["elm", "A", "E", "F"])
-                self.assertEqual(row("A").locator(".num.kids").inner_text(), "7")
+                self.assertEqual(row("A").locator(".num.kids").inner_text(), "9")
                 if width < 500:
                     fold_state = page.evaluate("localStorage.getItem('branches')")
                     row("E").locator(".arrow").tap()
@@ -381,7 +381,7 @@ class RecursiveFold(SidebarBase):
                     page.locator(".head h1").wait_for()
                 else:
                     self.assertEqual(names(), ["elm", "A", "B", "C", "D", "E", "F"])
-                    self.assertEqual(row("A").locator(".num.kids").inner_text(), "4")
+                    self.assertEqual(row("A").locator(".num.kids").inner_text(), "9")
                     self.assertEqual(page.locator(".chats .under").count(), 0)
                     self.assertEqual(row("C").locator(".arrow").get_attribute("aria-expanded"), "false")
                     row("C").locator(".arrow").focus(); page.keyboard.press("Enter")
@@ -421,10 +421,10 @@ class RecursiveFold(SidebarBase):
         self.assertEqual(names, ["elm", "A", "B", "C", "D", "E", "F", "G", "H"])
         self.assertEqual(row("B").locator(".away-mark").count(), 1)
         self.assertEqual(row("D").locator(".pin-mark").count(), 1)
-        self.assertEqual(row("F").locator(".mail.is-new").count(), 1)
-        self.assertEqual(row("H").locator(".badge.mine").count(), 1)
+        self.assertEqual(row("F").locator(".unread-count.has-unread").count(), 1)
+        self.assertEqual(row("H").locator(".action-mark").count(), 1)
         self.assertEqual(page.locator(".chats .under").count(), 0)
-        self.assertEqual(row("A").locator(".num.kids").inner_text(), "1")
+        self.assertEqual(row("A").locator(".num.kids").inner_text(), "8")
         after = {c["id"]: (c["unread"], c["archived"]) for c in self.c.state()["chats"] if c["id"] in ids.values()}
         self.assertEqual(after, before)
         self.assertEqual(errors, [])
@@ -571,7 +571,7 @@ class ForcedColors(SidebarBase):
         self.s.done("elm", task, 1, "completed", "요약")
         page, errors, row = self.open_at(1200, forced_colors="active")
         self.assertTrue(page.evaluate("matchMedia('(forced-colors: active)').matches"))
-        self.assertEqual({b for b in row("여행").locator(".marks .badge").evaluate_all("(all) => all.map((e) => getComputedStyle(e).borderTopStyle)")}, {"solid"})
+        self.assertEqual({b for b in row("여행").locator(".marks .action-mark").evaluate_all("(all) => all.map((e) => getComputedStyle(e).outlineStyle)")}, {"solid"})
         self.assertEqual(errors, [])
 
 

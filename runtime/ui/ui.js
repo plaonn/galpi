@@ -1837,20 +1837,36 @@ const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).l
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
 /** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
- * one envelope for what is read or not, and after them what can be done with the row. under: the same of the branches folded away below. */
-function marks(own, under = NONE) {
-  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
-  const turns = said("내 차례", own.turns, under.turns), unread = said("새 메시지", own.unread, under.unread) || "읽음";
-  return h("span", { class: "marks" },
-    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: `badge mine ${own.turns ? "" : "below"}`, role: "img", "aria-label": turns, title: turns }, "내 차례")),
-    h("span", { class: "slot", "data-slot": "new" }, mail(own.unread ? "is-new" : under.unread ? "is-new is-below" : "is-read", unread)));
-}
-function mail(state, label) {
+ * delivery and unread, followed by the row actions. under: values of branches folded away below. */
+function statusIcon(kind) {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
-  const svg = make("svg", { viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true" });
-  svg.append(...(state === "is-read" ? [make("path", { d: "M2 6.5 8 2.5l6 4v7H2z M2 6.5l6 4 6-4" })]
-    : [make("rect", { x: 1.5, y: 3.5, width: 13, height: 9, rx: 1.5 }), make("path", { class: "flap", d: "m2 4.5 6 4.5 6-4.5" })]));
-  return h("span", { class: `mail ${state}`, role: "img", "aria-label": label, title: label }, svg);
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 16, height: 16, "aria-hidden": "true" });
+  if (kind === "person") svg.append(make("circle", { cx: 10, cy: 5, r: 3.5 }), make("path", { d: "M3 18c0-4.5 2.8-7 7-7s7 2.5 7 7z" }));
+  else if (kind === "sending") svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 5v5l3 2" }));
+  else if (kind === "ack" || kind === "read") svg.append(make("path", { d: kind === "read" ? "M1 10l4 4 7-8 M8 14l3 0 7-8" : "M3 10l4 4 10-9" }));
+  else svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 6v5 M10 14v.1" }));
+  return svg;
+}
+const deliveryLocal = new Map(); // only this page's sends; no claim is made from network silence
+function deliveryOf(c) {
+  if (!c) return null;
+  const local = deliveryLocal.get(c.id), word = c.last_word;
+  if (local && (!word || word.id <= (local.id || local.after || 0))) {
+    if (local.id && word?.id === local.id && word.from === "user" && word.assistant_fetched) return "read";
+    return local.status;
+  }
+  if (!Object.hasOwn(c, "last_word")) return "unknown";
+  if (!word || word.from !== "user") return null;
+  return word.assistant_fetched === true ? "read" : word.assistant_fetched === false ? "ack" : "unknown";
+}
+function marks(own, under = NONE, c = null) {
+  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
+  const turns = said("내 차례", own.turns, under.turns), unread = own.unread + under.unread;
+  const delivery = deliveryOf(c), labels = { sending: "메시지 전송 중", ack: "서버에 저장됨", read: "비서가 메시지를 가져감 (이해 여부는 알 수 없음)", failed: "메시지 전송 실패", unknown: "메시지 전송 또는 읽음 상태 미확인" };
+  return h("span", { class: "marks" },
+    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: "action-mark", role: "img", "aria-label": turns, title: turns }, statusIcon("person"))),
+    h("span", { class: "slot", "data-slot": "delivery" }, delivery && h("span", { class: `delivery ${delivery}`, role: "img", "aria-label": labels[delivery], title: labels[delivery] }, statusIcon(delivery))),
+    h("span", { class: "slot", "data-slot": "new" }, h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": said("새 메시지", own.unread, under.unread) || "새 메시지 0", title: said("새 메시지", own.unread, under.unread) || "새 메시지 0" }, unread > 9 ? "9+" : String(unread))));
 }
 /** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
 const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };
@@ -1964,7 +1980,9 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, 
   const begun = draftsUnder(c, current).filter((x) => !visible || way.has(draftKey(x.id)));
   const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id));
   const some = visible && shown.some(({ x }) => !way.has(x.id));
-  const [hidden, count] = projection ? [NONE, null] : inside(open ? [] : kids, current, visible || new Set());
+  const [hidden] = projection ? [NONE] : inside(open ? [] : kids, current, visible || new Set());
+  const descendants = (x) => below(x).reduce((n, child) => n + 1 + descendants(child), 0), total = descendants(c);
+  const count = total > 0 && num("kids", total, `하위 갈래 ${total}개`, total > 99 ? "99+" : String(total));
   const walk = c.walk && WALK[c.walk];
   const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = chat(id); node; node = chat(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
@@ -1977,7 +1995,7 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, 
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
-  const places = marks({ turns: c.turns, unread: c.unread }, hidden);
+  const places = marks({ turns: c.turns, unread: c.unread }, hidden, c);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
     arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
@@ -3236,14 +3254,17 @@ function chatScreen(data, route) {
   const say = async (text, raw) => { // what goes along is what this screen shows waiting
     if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
     const before = unsure.get(c.id), again = before?.text === text; // other words, another name
-    const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true };
+    const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true, after: chat(c.id)?.last_word?.id || 0 };
+    deliveryLocal.set(c.id, { status: "sending", after: it.after }); listed = ""; draw(true);
     unsure.set(c.id, it);
     try {
       const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? it.files : undefined,
         cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id), once: it.once }, AbortSignal.timeout?.(SAY_WAIT));
+      deliveryLocal.set(c.id, { status: "ack", id: out.message?.id, after: it.after });
       return { out, it };
     } catch (err) {
       it.flying = false;
+      deliveryLocal.set(c.id, { status: err.told && err.status === 409 ? "failed" : "unknown", after: it.after }); listed = ""; draw(true);
       if (!err.told) refresh(); // which asks about it, if the server can be reached
       else if (!again) before ? unsure.set(c.id, before) : unsure.delete(c.id); // refused at once, so nothing of it was saved; what went before is still not known
       throw err;
@@ -3282,6 +3303,7 @@ const SAY_WAIT = 30_000; // so long for an answer to words, then it counts as no
  * out.message is how the server shows it; a server from before sends none. direct: this is the answer to the sending itself. */
 function saved(id, out, it, direct) {
   if (unsure.get(id)?.once === it.once) unsure.delete(id);
+  if (out.message?.id) deliveryLocal.set(id, { status: "ack", id: out.message.id });
   const m = out.message, ended = out.ended || [];
   if (talkingOf.get(id) === it.about && (!m || m.task === it.about?.id)) talkingOf.delete(id);
   if (replyingTo.get(id) === it.reply && (!m || m.reply_to?.[0] === it.reply?.id)) replyingTo.delete(id);
@@ -4973,7 +4995,7 @@ function draw(force = false) {
     if (looksTitle) looksTitle.textContent = looksLabel();
   }
   drawSidebarTurn(turnItems);
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...projectionOpen].map(([id, open]) => [id, [...open]])]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
