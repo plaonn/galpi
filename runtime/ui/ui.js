@@ -1906,6 +1906,7 @@ readFolds();
 addEventListener("storage", (e) => {
   if (e.storageArea !== localStorage || (e.key !== FOLDS && e.key !== null)) return;
   readFolds();
+  projectionOpen.clear();
   if (state && shown === route().key) draw(route().screen === "chats"); // on the way to another screen, that one draws it
 });
 function setTree(change) {
@@ -1913,9 +1914,23 @@ function setTree(change) {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
   draw(true);
 }
-/** What a folded branch still lists: what waits for the user or is unread, and what is pinned. Flat, each once: the ones below before
- * the one they are below, siblings in their order. */
-const listedBelow = (x, current) => [...below(x).filter((y) => inTree(y, current)).flatMap((y) => listedBelow(y, current)), ...(x.turns > 0 || x.unread > 0 || x.pinned ? [x] : [])];
+// Temporary expansions belong only to the current folded projection and route.
+let projectionRoute = null;
+const projectionOpen = new Map();
+const projectionNeeded = (c, current, way) => way.has(c.id) || c.turns > 0 || c.unread > 0 || c.pinned || below(c).filter((x) => inTree(x, current)).some((x) => projectionNeeded(x, current, way));
+function projectedIds(c, current, way, expanded, ids = new Set()) {
+  for (const child of below(c).filter((x) => inTree(x, current))) {
+    if (expanded.has(c.id) || projectionNeeded(child, current, way)) {
+      ids.add(child.id);
+      projectedIds(child, current, way, expanded, ids);
+    }
+  }
+  return ids;
+}
+function clearProjectionBelow(c, expanded) {
+  expanded.delete(c.id);
+  for (const child of below(c)) clearProjectionBelow(child, expanded);
+}
 function pinMark() {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
@@ -1938,20 +1953,26 @@ function wayTo(id) {
 }
 /** A node on the line of the one above. Folded, it still shows the way to the open one and nothing else: going somewhere never undoes what the user folded.
  * The first one is the assistant itself: its face is the node, and it leads to the conversation every branch comes from. */
-function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, flat = null) { // flat: listed under a folded one, without what is below it
-  const kids = flat ? [] : below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
-  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = flat ? [] : draftsUnder(c, current);
-  const shown = kids.flatMap((x) => (seen.includes(x) ? [{ x }] : listedBelow(x, current).map((y) => ({ x: y, flat: { under: y.parent === c.id ? null : nameOf(chat(y.parent)) } }))));
-  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id)), some = shown.some((y) => y.flat);
-  const [hidden, count] = inside(rest, current, new Set(shown.map((y) => y.x.id)));
+function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, projection = null) {
+  const kids = below(c).filter((x) => inTree(x, current)), storedOpen = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
+  const open = projection ? projection.expanded.has(c.id) : storedOpen;
+  const boundary = !projection && !open;
+  const expanded = projection?.expanded || (boundary ? (projectionOpen.get(c.id) || new Set()) : null);
+  if (boundary) projectionOpen.set(c.id, expanded);
+  const visible = projection?.visible || (boundary ? projectedIds(c, current, way, expanded) : null);
+  const shown = (visible ? kids.filter((x) => visible.has(x.id)) : kids).map((x) => ({ x }));
+  const begun = draftsUnder(c, current).filter((x) => !visible || way.has(draftKey(x.id)));
+  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id));
+  const some = visible && shown.some(({ x }) => !way.has(x.id));
+  const [hidden, count] = projection ? [NONE, null] : inside(open ? [] : kids, current, visible || new Set());
   const walk = c.walk && WALK[c.walk];
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
-    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = chat(id); node; node = chat(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), flat?.under && h("span", { class: "under", title: `‘${flat.under}’ 아래` }, h("span", { "aria-hidden": "true" }, "‹ "), flat.under, h("span", { class: "sr-only" }, " 아래")), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
@@ -1964,7 +1985,7 @@ function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, 
     c.base && h("span", { class: "acts" }, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
-  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x, flat }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, flat)))));
+  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, visible ? { expanded, visible } : null)))));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
@@ -4932,6 +4953,7 @@ function drawSidebarDiag() {
 function draw(force = false) {
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
+  if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
   if (same && !force && (resizing || (pressed && Date.now() - pressedAt < PRESS))) { later = true; return; } // the click or resize would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
   const turnItems = myTurnItems(state);
@@ -4951,7 +4973,7 @@ function draw(force = false) {
     if (looksTitle) looksTitle.textContent = looksLabel();
   }
   drawSidebarTurn(turnItems);
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);

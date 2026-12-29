@@ -310,9 +310,9 @@ class FoldedAndPinned(SidebarBase):
                 names = lambda: page.locator(".chats .branch-row:visible strong").all_inner_texts()
                 all_of_them = names()
                 row("여행").locator(".arrow").click()
-                # below before the one above, siblings in their order; the one with nothing is away
-                self.assertEqual(names(), ["elm", "여행", "조식", "숙소", "교통"])
-                self.assertEqual(row("조식").locator(".under").get_attribute("title"), "‘숙소’ 아래")
+                # Original ancestors and sibling order are retained.
+                self.assertEqual(names(), ["elm", "여행", "숙소", "조식", "교통"])
+                self.assertEqual(row("조식").locator(".under").count(), 0)
                 self.assertEqual(row("여행").locator(".num.kids").inner_text(), "2")  # 창가, 맛집
                 self.assertEqual(row("여행").locator(".marks .badge, .mail.is-new").count(), 0)  # not counted a second time
                 self.assertEqual(row("조식").locator(".arrow").count(), 0)
@@ -347,6 +347,94 @@ class FoldedAndPinned(SidebarBase):
                 row("여행").locator(".arrow").click()
                 self.assertEqual(errors, [])
                 page.context.close()
+
+
+class RecursiveFold(SidebarBase):
+    def test_projection_preserves_tree_and_temporary_expansion(self):
+        ids = self.grow("A", ("B", "A"), ("C", "B"), ("D", "C"), ("숨김1", "C"), ("숨김2", "B"), ("E", "A"), ("F", "E"), ("숨김4", "E"), ("숨김3", "A"))
+        for chat in ids.values():
+            self.c.seen(chat, 1 << 40)
+        self.c.pin(ids["F"], True)
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                for chat in ids.values():
+                    self.c.seen(chat, 1 << 40)
+                page, errors, row = self.open_at(width)
+                names = lambda: page.locator(".chats .branch-row:visible strong").all_inner_texts()
+                (row("C").locator(".arrow").tap() if width < 500 else row("C").locator(".arrow").click())  # saved closed
+                (row("A").locator(".arrow").tap() if width < 500 else row("A").locator(".arrow").click())
+                self.assertEqual(names(), ["elm", "A", "E", "F"])
+                self.assertEqual(row("A").locator(".num.kids").inner_text(), "7")
+                if width < 500:
+                    fold_state = page.evaluate("localStorage.getItem('branches')")
+                    row("E").locator(".arrow").tap()
+                    self.assertEqual(names(), ["elm", "A", "E", "F", "숨김4"])
+                    row("E").locator(".arrow").tap()
+                    self.assertEqual(names(), ["elm", "A", "E", "F"])
+                    self.assertEqual(page.evaluate("localStorage.getItem('branches')"), fold_state)
+                page.goto(self.url + f"#chat/{ids['D']}")
+                page.locator(".head h1").wait_for()
+                if width < 500:
+                    page.goto(self.url + "#chats")  # current path is not projected after leaving it
+                    self.assertEqual(names(), ["elm", "A", "E", "F"])
+                    page.goto(self.url + f"#chat/{ids['D']}")
+                    page.locator(".head h1").wait_for()
+                else:
+                    self.assertEqual(names(), ["elm", "A", "B", "C", "D", "E", "F"])
+                    self.assertEqual(row("A").locator(".num.kids").inner_text(), "4")
+                    self.assertEqual(page.locator(".chats .under").count(), 0)
+                    self.assertEqual(row("C").locator(".arrow").get_attribute("aria-expanded"), "false")
+                    row("C").locator(".arrow").focus(); page.keyboard.press("Enter")
+                    self.assertEqual(names(), ["elm", "A", "B", "C", "D", "숨김1", "E", "F"])
+                    self.assertEqual(row("C").locator(".arrow").get_attribute("aria-expanded"), "true")
+                    page.keyboard.press("Enter")
+                    self.assertEqual(names(), ["elm", "A", "B", "C", "D", "E", "F"])
+                    row("C").locator(".arrow").click()
+                    row("A").locator(".arrow").click()
+                    self.assertEqual(row("C").locator(".arrow").get_attribute("aria-expanded"), "false")
+                    row("A").locator(".arrow").click()
+                    self.assertEqual(names(), ["elm", "A", "B", "C", "D", "E", "F"])
+                page.goto(self.url + "#chats")
+                (row("A").locator(".arrow").tap() if width < 500 else row("A").locator(".arrow").click())
+                self.assertEqual(row("C").locator(".arrow").get_attribute("aria-expanded"), "false")
+                self.assertEqual(row("숨김1").count(), 0)
+                self.assertEqual(errors, [])
+                page.context.close()
+        self.c.pin(ids["F"], False)
+
+
+    def test_multiple_targets_keep_ancestors_without_reading_or_unarchiving(self):
+        ids = self.grow("A", ("B", "A"), ("C", "B"), ("D", "C"), ("E", "A"), ("F", "E"), ("G", "A"), ("H", "G"), ("숨김", "A"))
+        for chat in ids.values():
+            self.c.seen(chat, 1 << 40)
+        self.c.pin(ids["D"], True)
+        self.c.say(ids["F"], "새 소식")
+        self.c.reply("elm", ids["F"], [self.c.read(ids["F"])["waiting"][-1]["id"]], "답", "noted")
+        task = self.work(ids["H"], "결정")
+        self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
+        self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
+        self.c.change("user", ids["B"], archived=True, anyway=True)
+        before = {c["id"]: (c["unread"], c["archived"]) for c in self.c.state()["chats"] if c["id"] in ids.values()}
+        page, errors, row = self.open_at(1280, color_scheme="dark")
+        row("A").locator(".arrow").click()
+        names = page.locator(".chats .branch-row:visible strong").all_inner_texts()
+        self.assertEqual(names, ["elm", "A", "B", "C", "D", "E", "F", "G", "H"])
+        self.assertEqual(row("B").locator(".away-mark").count(), 1)
+        self.assertEqual(row("D").locator(".pin-mark").count(), 1)
+        self.assertEqual(row("F").locator(".mail.is-new").count(), 1)
+        self.assertEqual(row("H").locator(".badge.mine").count(), 1)
+        self.assertEqual(page.locator(".chats .under").count(), 0)
+        self.assertEqual(row("A").locator(".num.kids").inner_text(), "1")
+        after = {c["id"]: (c["unread"], c["archived"]) for c in self.c.state()["chats"] if c["id"] in ids.values()}
+        self.assertEqual(after, before)
+        self.assertEqual(errors, [])
+        page.context.close()
+
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class RecursiveFoldInWebKit(RecursiveFold):
+    engine = "webkit"
 
 
 class RowMenu(SidebarBase):

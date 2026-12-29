@@ -358,17 +358,17 @@ class Tree(Page):
                 page, names, row = self.list_at(width)
                 before = names()
                 self.assertIn("맛집", before)
-                for folded, under, hidden in (("숙소", None, None), ("여행", "숙소", "접힌 하위 갈래 2개, 진행 중인 작업 1개")):
+                for folded, under, hidden in (("숙소", None, None), ("여행", "숙소", "접힌 하위 갈래 1개, 진행 중인 작업 1개")):
                     row(folded).locator(".arrow").click()
                     self.assertEqual(names().count("맛집"), 1)  # still listed, and only once
                     mine = row("맛집").get_by_role("img", name="내 차례 1", exact=True)
                     self.assertEqual(mine.inner_text(), "내 차례")
                     self.assertEqual(row(folded).locator(".badge").count(), 0)  # not said a second time above
-                    self.assertEqual(row("맛집").locator(".under").count(), 1 if under else 0)
+                    self.assertEqual(row("맛집").locator(".under").count(), 0)
                     if under:
-                        self.assertEqual(row("맛집").locator(".under").get_attribute("title"), f"‘{under}’ 아래")
+                        self.assertEqual(row("숙소").count(), 1)
                         self.assertEqual(row(folded).locator(".num.kids").get_attribute("aria-label"), hidden)
-                self.assertEqual(names(), [n for n in before if n not in ("숙소", "렌터카")])
+                self.assertEqual(names(), [n for n in before if n != "렌터카"])
                 box = row("여행").locator("strong").bounding_box()
                 self.assertGreater(box["width"], 25)
                 page.close()
