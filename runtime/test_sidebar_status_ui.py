@@ -118,3 +118,37 @@ class SidebarStatus(SidebarBase):
 @unittest.skipUnless(sync_playwright, 'playwright is not installed')
 class SidebarStatusInWebKit(SidebarStatus):
     engine = 'webkit'
+
+
+# A synthetic list far larger than a real one, drawn once: what is on it, and how often a row's `parent` was read while working it out.
+LARGE = """([shape, size]) => {
+  const base = state.chats.find((c) => c.base);
+  let reads = 0;
+  const made = [base];
+  for (let i = 0; i < size; i++) {
+    const last = i === size - 1, parent = shape === "wide" || !i ? base.id : made[i].id;
+    const c = { id: `H-${1000 + i}`, who: base.who, base: false, title: `합성 ${i}`, archived: shape !== "wide" && !last, turns: 0, unread: last ? 2 : 0, active: 0, moved_at: base.moved_at, last_word: null };
+    Object.defineProperty(c, "parent", { enumerable: true, get: () => (reads++, parent) });
+    made.push(c);
+  }
+  state.chats = made;
+  folds = shape === "folded" ? { [base.who]: { [base.id]: false } } : {};
+  projectionOpen.clear();
+  const box = document.createElement("div");
+  box.append(...chatList(null).filter(Boolean));
+  return { reads, rows: box.querySelectorAll(".branch-row").length, total: box.querySelector(".root ~ .num.kids, .root .num.kids")?.getAttribute("aria-label") };
+}"""
+
+
+@unittest.skipUnless(sync_playwright, 'playwright is not installed')
+class LargeSidebar(SidebarBase):
+    def test_one_drawing_goes_through_a_deep_or_wide_tree_a_bounded_number_of_times(self):
+        page, errors, row = self.open_at(1280)
+        for shape, size in (("deep", 400), ("folded", 400), ("wide", 3000)):
+            with self.subTest(shape=shape, size=size):
+                got = page.evaluate(LARGE, [shape, size])
+                # Every one is on it: a chain stays because its end is in use (and, folded, has something unread).
+                self.assertEqual((got["rows"], got["total"]), (size + 1, f"하위 갈래 {size}개"))
+                self.assertLessEqual(got["reads"], 8 * size, got)
+        self.assertEqual(errors, [])
+        page.context.close()
