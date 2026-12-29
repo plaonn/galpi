@@ -311,7 +311,8 @@ class Hooks:
             db.commit()
 
     def _do(self, sql, *args):
-        with closing(self.store._connect()) as db:
+        ctx = closing(self.store._connect()) if sql.lstrip().upper().startswith("SELECT") else self.store._apart()
+        with ctx as db:
             return db.execute(sql, args).fetchall()
 
     def _now(self):
@@ -432,7 +433,7 @@ class Hooks:
         if quarantined:
             return out
         now = self._now()
-        with closing(self.store._connect()) as db:
+        with self.store._apart() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
                 db.execute("INSERT INTO seen VALUES(?,?) ON CONFLICT(who) DO UPDATE SET event=excluded.event", (who, top))
@@ -451,7 +452,7 @@ class Hooks:
         self._settle_pre_restore_runs()
         now = self._now()
         members = self.store.members()
-        with closing(self.store._connect()) as db:
+        with self.store._apart() as db:
             with latency.stage("db_lock"):
                 db.execute("BEGIN IMMEDIATE")
             try:
@@ -568,7 +569,7 @@ class Hooks:
     @contextmanager
     def _write(self):
         # Closing an uncommitted connection rolls back, including on interruption.
-        with closing(self.store._connect()) as db:
+        with self.store._apart() as db:
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()

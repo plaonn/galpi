@@ -26,6 +26,7 @@ from app_icon import app_icon
 from settings import PALETTES
 from admin import hash_password
 from changes import Busy, Changes
+from chat_delta import ChatDeltas
 from files import THUMB
 import images
 from kept import Kept
@@ -128,7 +129,7 @@ body:not([data-open]) #detail{display:grid!important;place-items:center}body:not
 KEPT = {}  # files anyone may fetch; they hold no records
 
 
-def answered(request, value):
+def answered(request, value, deltas=None):
     """The answer to one of the screen's questions. It is marked by what it says apart from the time it was said: what has not changed since
     the screen last asked is not sent again, only the time. The session was checked and the answer made anew before anything is compared."""
     plain = lambda v: json.dumps(v, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
@@ -137,6 +138,11 @@ def answered(request, value):
     if request.headers.get("if-none-match") == tag:
         return Response(status_code=304, headers=headers | ({"X-Now": value["now"]} if "now" in value else {}))
     body = plain(value)
+    if deltas is not None and request.headers.get("X-Chat-Delta") == "1":
+        path = str(request.url.path) + "?" + str(request.url.query)
+        patch = deltas.answer(path, request.headers.get("if-none-match"), tag, value, body)
+        if patch is not None:
+            body, headers = patch, headers | {"X-Chat-Delta": "1"}
     if len(body) > PACKED and "gzip" in request.headers.get("accept-encoding", ""):
         body, headers = gzip.compress(body, 6, mtime=0), headers | {"Content-Encoding": "gzip"}
     return Response(body, headers=headers, media_type="application/json")
@@ -574,6 +580,7 @@ class Web:
     """Until a password is set, nobody can log in. Changing it ends every session."""
 
     def __init__(self, store, password_file, clock=time.time, chats=None, wrote=lambda: None, brands=None, looks=None, version=None):
+        self.chat_deltas = ChatDeltas()
         self.store, self.file, self.clock, self.failed = store, password_file, clock, []
         self.brands = brands  # the file read_brands reads, each time: a change needs no restart
         self.looks = looks  # looks.py: what the owner set on the screen
@@ -899,7 +906,8 @@ class Web:
                 mark, out = result
             elif request.method == "GET" and what[0] in READS:
                 again = what[0] == "state" and self._still()
-                async with nullcontext() if again else self.turns.turn(READS[what[0]]):
+                rank = 3 if what[0] == "chats" and request.headers.get("X-Background") == "1" else READS[what[0]]
+                async with nullcontext() if again else self.turns.turn(rank):
                     if not self._logged_in(request):  # the session ran out, or the password was changed, while it waited
                         return say({"message": "다시 로그인해 주세요."}, 401)
                     # taken before reading: what is written meanwhile may be in the answer, and is then asked for once more, never missed
@@ -933,7 +941,7 @@ class Web:
                 if step["status"] == "dropped":
                     step["status"] = "stopped"
         with latency.stage("encode"):
-            response = answered(request, out)
+            response = answered(request, out, self.chat_deltas if what[0] == "chats" else None)
         if mark:
             response.headers["X-Mark"] = mark
         return response
@@ -948,6 +956,10 @@ class Web:
         if again and again[0] == mark:
             return again[1]
         members, out = self.store.members(), self.chats.state()
+        signals = self.chats.view_signals([int(row["id"][2:]) for row in out["chats"] if not row["archived"]])
+        for row in out["chats"]:
+            if row["id"] in signals:
+                row["cache_revision"] = signals[row["id"]]
         self.list_now.put(mark, members, getattr(out, "holds", 0), out)
         return out
 

@@ -217,12 +217,13 @@ class InstantRoute(Page):
                         }"""
                     )
 
-                    # Navigate to unseen detail B: must immediately clear old detail A and show safe loading state
+                    # Navigate to detail B: it may have been prefetched, otherwise it must use the safe loading state.
                     page.evaluate(f"() => {{ location.hash = '#chat/{other}'; }}")
-                    page.locator("main .calm", has_text="불러오는 중…").wait_for()
+                    page.locator("main .scroll.early, main .calm").first.wait_for()
                     self.assertEqual(page.locator(".messages .bubble", has_text="상세 답변입니다").count(), 0)
-                    self.assertEqual(page.locator("main .composer").count(), 0)
+                    self.assertEqual(page.locator("main .composer [type=submit]:not([disabled])").count(), 0)
                     # Then detail B arrives
+                    page.locator("main .scroll.early").wait_for(state="detached")
                     page.locator(".messages .bubble", has_text="다른 갈래 답변").wait_for()
 
                     # Navigate to unseen task: must clear chat B and show safe loading state, then task
@@ -266,9 +267,9 @@ class InstantRoute(Page):
                     unread_chat,
                 )
 
-                # Enter unread_chat (shows loading, detail in flight)
+                # Enter unread_chat (shows loading or what was warmed, detail in flight)
                 page.evaluate(f"() => {{ location.hash = '#chat/{unread_chat}'; }}")
-                page.locator("main .calm", has_text="불러오는 중…").wait_for()
+                page.locator("main .scroll.early, main .calm").first.wait_for()
                 page.wait_for_function("() => typeof window.__releaseDetail === 'function'")
 
                 # Immediately go back to #chats before detail responds
@@ -324,7 +325,7 @@ class InstantRoute(Page):
                 page.evaluate(f"() => {{ location.hash = '#chat/{target}'; }}")
                 page.locator(".messages .bubble", has_text="상세 답변입니다").wait_for()
                 # Let initial seen/state settle so only the post-back background revalidation hits 401
-                page.wait_for_function("() => !underway && !asking")
+                page.wait_for_function("() => !underway && !asking && !prefetching && !prefetchQueue.size")
 
                 # Expire session for revalidation before returning to #chats
                 self.web._logged_in = lambda request: request.url.path == "/api/wait"

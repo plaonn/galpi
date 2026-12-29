@@ -155,6 +155,7 @@ class Store:
         self.on_succeed = None  # Chats keeps retired conversations untouched on succession
         self.changes = Changes()  # that something was committed: what a waiting screen is told
         self.reader = Reader(self)  # one connection for looking, opened at the first look and kept
+        self.watcher = None  # optional TEMP-trigger change tracker attached by Chats; keeps records schema untouched
         with closing(self._connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
@@ -172,13 +173,25 @@ class Store:
         db.execute("PRAGMA secure_delete=ON")  # what is deleted or shortened is overwritten, not left in free space
         return db
 
+    def _apart(self):
+        """Connection context for writes to tables outside conversation views (e.g. webhooks)."""
+        return self.watcher.apart() if self.watcher is not None else closing(self._connect())
+
     def _run(self, work, told=None):
         """One write transaction per call; overdue watches are settled first, even if the call is refused.
         told: called with the versions before and after and the number of rows, if anything was committed."""
-        with latency.stage("db_open"):
-            opened = self._connect()
-        with closing(opened) as db:
-            now, kept = int(self.clock()), 0  # kept: rows changed by what is committed; a call that only reads changes none
+        now, kept = int(self.clock()), 0  # kept: rows changed by what is committed; a call that only reads changes none
+        if self.watcher is not None:
+            ctx = self.watcher.write()
+        else:
+            with latency.stage("db_open"):
+                opened = self._connect()
+            ctx = closing(opened)
+        with ctx as target:
+            db, watcher = target if self.watcher is not None else (target, None)
+            base = db.total_changes
+            if watcher is not None:
+                watcher.begin_tx()
             with latency.stage("db_lock"):
                 db.execute("BEGIN IMMEDIATE")
             try:
@@ -186,19 +199,32 @@ class Store:
                     self._settle(db, now)
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
-                kept = db.total_changes
+                settled = kept = db.total_changes - base
+                if watcher is not None:
+                    if settled:
+                        watcher.committed(db)
+                    else:
+                        watcher.discard()
+                    watcher.begin_tx()
                 with latency.stage("db_lock"):
                     db.execute("BEGIN IMMEDIATE")
                 with latency.stage("db_exec"):
                     result = work(db, now)
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
-                kept = db.total_changes
+                kept = db.total_changes - base
+                if watcher is not None:
+                    if kept > settled:
+                        watcher.committed(db)
+                    else:
+                        watcher.discard()
                 latency.wal(self.path)
                 return result
             except BaseException:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
+                if watcher is not None:
+                    watcher.discard()
                 raise
             finally:
                 if kept:  # only after the commit, so that whoever is woken can read it
@@ -236,6 +262,8 @@ class Store:
     def close(self):
         """For whoever stops serving. The last connection to close folds the write-ahead log into the file and removes it."""
         self.reader.close()
+        if self.watcher is not None:
+            self.watcher.close()
 
     # shared helpers
 

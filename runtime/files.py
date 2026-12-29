@@ -361,6 +361,8 @@ class Files:
     def _shorten_log(self):
         """SQLite's write-ahead file still holds pages as they were. Emptied now if no one is reading; otherwise by a later settling (reader.py)."""
         try:
+            if self.s.watcher is not None and self.s.watcher.checkpoint():
+                return
             with closing(sqlite3.connect(self.s.path, timeout=1)) as db:
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.Error:

@@ -363,6 +363,7 @@ let leftAt = 0; // several answers can say at once that the session ended, and a
 function clearAnswers() {
   cacheGen += 1;
   answers.clear();
+  prefetchReset();
 }
 function toLogin() {
   clearAnswers(); // what was read in that session goes with it
@@ -376,14 +377,50 @@ function toLogin() {
 const answers = new Map(), ROOM = () => (phone.matches ? 4e6 : 16e6); // bytes, at two for a letter
 function keepAnswer(path, answer) {
   answers.delete(path);
+  // One very long history must not evict every other branch or exceed the budget.
+  // It remains available from the server; only this in-memory preview is skipped.
+  if (2 * answer.text.length > ROOM()) return;
   answers.set(path, answer);
+  trimAnswers(path);
+}
+// What the user opened here, the latest last, and the history window asked for last in each conversation. Page memory only.
+const visits = new Set(), lastWindow = new Map();
+function noteVisit(id) { visits.delete(id); visits.add(id); }
+const conversationOf = (path) => /^chats\/(H-\d+)/.exec(path)?.[1];
+/** What is given up last: the open conversation, the list, what waits for the user, what was opened here, and only then what was merely warmed. */
+function worth(path) {
+  if (path === "state") return 3;
+  const id = conversationOf(path);
+  if (!id) return 1;
+  const here = route();
+  if (here.screen === "chat" && chatPath(here) === path) return 4;
+  const row = state && chat(id);
+  if (row && (row.unread || row.turns || row.active)) return 2;
+  return visits.has(id) ? 1 : 0;
+}
+let crowded = 0; // how often a merely warmed answer found no room
+function trimAnswers(fresh) {
   let size = 0;
   for (const a of answers.values()) size += 2 * a.text.length;
-  for (const [old, a] of answers) {
-    if (size <= ROOM() || old === path) break;
-    answers.delete(old);
-    size -= 2 * a.text.length;
+  if (size <= ROOM()) return;
+  const visited = [...visits];
+  // Among equals the one used longest ago goes first; among opened ones the one visited longest ago. A warmed one never pushes out another.
+  const order = [...answers.keys()].map((path, at) => {
+    const rank = worth(path);
+    return { path, rank, at: rank === 0 && path === fresh ? -1 : rank === 1 ? visited.indexOf(conversationOf(path)) : at };
+  }).sort((a, b) => a.rank - b.rank || a.at - b.at);
+  for (const { path, rank } of order) {
+    if (size <= ROOM()) break;
+    size -= 2 * answers.get(path).text.length;
+    answers.delete(path);
+    if (rank === 0 && path === fresh) crowded += 1;
   }
+}
+/** A name as a whole value or key anywhere in an answer. A longer word that merely contains it is no mention. */
+function mentions(value, names) {
+  if (typeof value === "string") return names.has(value);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, inner]) => names.has(key) || mentions(inner, names));
 }
 const writes = new Map(); // conversation, or "" for any -> how often the user's writing there began or ended
 /** What the user writes in a conversation shows there; from any other screen it may show anywhere. What was only read is no writing. */
@@ -396,15 +433,166 @@ const writtenAt = (id) => `${writes.get("") ?? 0}.${writes.get(id) ?? 0}`;
 const chatPath = (r) => `chats/${r.id}${/^\d+$/.test(r.message) ? `?since=${r.message}` : ""}`;
 const READ_AT = Symbol("mark"); // on an answer: the version of the records it was read at (X-Mark)
 let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; // writes under way, when the last one began, and how many the user's doing has had answered
-async function api(path, body, signal) {
-  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, seq = write ? 0 : ++fetchSeq, gen = cacheGen;
+
+// A state answer is the only scheduler. Work is serialized, yields to the open
+// screen, and never calls seen. An evicted branch is not warmed again until its
+// state changes; otherwise a cache smaller than the branch set would churn.
+const prefetchSignals = new Map(), prefetchQueue = new Map(), deniedBranches = new Set();
+let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchEpoch = 0, prefetchIdentity = "";
+function prefetchReset() {
+  prefetchEpoch += 1;
+  prefetching?.abort();
+  clearTimeout(prefetchTimer);
+  prefetchTimer = null;
+  prefetchQueue.clear();
+  prefetchSignals.clear();
+  deniedBranches.clear();
+  prefetchIdentity = "";
+}
+function purgeBranch(id) {
+  deniedBranches.add(id);
+  visits.delete(id);
+  lastWindow.delete(id);
+  writes.set(id, (writes.get(id) ?? 0) + 1); // in-flight answers from before the refusal cannot restore it
+  for (const [path] of answers) if (path === `chats/${id}` || path.startsWith(`chats/${id}?`)) answers.delete(path);
+  for (const [path, item] of prefetchQueue) if (item.id === id) prefetchQueue.delete(path);
+  if (route().screen === "chat" && route().id === id && (current?.chat?.id === id || earlyData?.id === id)) {
+    saveViewPlace();
+    current = earlyData = null;
+    shown = onScreen = null;
+    main.replaceChildren(h("div", { class: "calm" }, h("p", {}, "지금은 이 대화를 확인할 수 없어요."), h("a", { class: "btn", href: "#chats" }, "대화로")));
+  }
+}
+function eligibleBranch(row, snapshot = state) {
+  return row && !row.archived && snapshot.assistants.includes(row.who) && !(snapshot.hidden || []).includes(row.who);
+}
+/** The conversation in front of the user, which the screen reads for itself. One that something covers is warmed like the others. */
+function inFront(path) {
+  const r = route();
+  return r.screen === "chat" && chatPath(r) === path && !isChatMasked();
+}
+/** Whether an answer was read before the records the list speaks of, or cannot be told apart from one that was. */
+function behind(answer, list) {
+  const read = answer?.mark, told = list[READ_AT];
+  return !read || !told || startOf(read) !== startOf(told) || countOf(read) < countOf(told);
+}
+function rankPrefetch() {
+  const sorted = [...prefetchQueue].sort((a, b) => a[1].priority - b[1].priority);
+  prefetchQueue.clear();
+  for (const [path, item] of sorted) prefetchQueue.set(path, item);
+}
+function scheduleBranches(next) {
+  const identity = JSON.stringify([next.assistants, next.hidden, next.assistant_order?.seen]);
+  if (prefetchIdentity && prefetchIdentity !== identity) {
+    // Registration or visibility changes can invalidate old authorization.
+    clearAnswers();
+  }
+  prefetchIdentity = identity;
+  const ids = new Set(next.chats.filter((row) => eligibleBranch(row, next)).map((row) => row.id));
+  // One the user opened stays readable when it is put away or its assistant is disconnected. It is not warmed, and hiding it or its end drops it.
+  const kept = new Set(next.chats.filter((row) => ids.has(row.id) || visits.has(row.id) && !(next.hidden || []).includes(row.who)).map((row) => row.id));
+  for (const [path] of answers) {
+    const id = conversationOf(path);
+    if (id && !kept.has(id)) answers.delete(path);
+  }
+  for (const id of prefetchSignals.keys()) if (!ids.has(id)) prefetchSignals.delete(id);
+  for (const [path, item] of prefetchQueue) if (!ids.has(item.id)) prefetchQueue.delete(path);
+  const rows = next.chats.filter((row) => ids.has(row.id)), here = route();
+  rows.sort((a, b) => Number(Boolean(b.unread || b.turns || b.active)) - Number(Boolean(a.unread || a.turns || a.active)));
+  for (const row of rows) {
+    let signal = JSON.stringify(row);
+    // The open conversation is read beside this list, not after it. An older answer does not settle the change: it is read again once left.
+    if (here.screen === "chat" && here.id === row.id && inFront(chatPath(here)) && behind(answers.get(chatPath(here)), next)) signal += " behind";
+    const previous = prefetchSignals.get(row.id);
+    if (previous === signal) continue;
+    prefetchSignals.set(row.id, signal);
+    deniedBranches.delete(row.id);
+    // One window of history at most, the last one asked for: the others would each be read again at every change.
+    const standard = `chats/${row.id}`, window = lastWindow.get(row.id);
+    if (previous !== undefined) {
+      for (const [path] of answers) if (path.startsWith(`${standard}?since=`) && path !== window) answers.delete(path);
+      for (const [path, item] of prefetchQueue) if (item.id === row.id && path !== standard && path !== window) prefetchQueue.delete(path);
+    }
+    const paths = [standard, ...(window && answers.has(window) ? [window] : [])];
+    const priority = previous !== undefined ? 0 : row.unread || row.turns || row.active ? 1 : visits.has(row.id) ? 2 : 3;
+    for (const path of paths) if (!inFront(path)) {
+      prefetchQueue.set(path, { id: row.id, signal, priority: Math.min(priority, prefetchQueue.get(path)?.priority ?? priority) });
+    }
+  }
+  rankPrefetch();
+  void prefetchNext();
+}
+async function prefetchNext() {
+  if (prefetchRunning) return; // one loop, also while it rests between two reads
+  prefetchRunning = true;
+  try {
+    while (prefetchQueue.size && state && document.visibilityState === "visible" && navigator.onLine) {
+      if (Date.now() < busyUntil) { // looked at before every read: any answer meanwhile may have asked to be left alone
+        if (!prefetchTimer) prefetchTimer = setTimeout(() => { prefetchTimer = null; void prefetchNext(); }, busyUntil - Date.now());
+        return;
+      }
+      const [path, item] = prefetchQueue.entries().next().value, { id, signal } = item;
+      prefetchQueue.delete(path);
+      if (!eligibleBranch(chat(id)) || inFront(path)) continue;
+      const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController(), full = crowded;
+      controller.path = path;
+      prefetching = controller;
+      try {
+        await api(path, undefined, controller.signal, true);
+        // No room left for what is merely warmed: the rest of those would only be read and dropped.
+        if (crowded !== full) for (const [other] of prefetchQueue) if (worth(other) === 0) prefetchQueue.delete(other);
+        if (epoch === prefetchEpoch && (!eligibleBranch(chat(id)) || chat(id).who !== who)) {
+          const held = answers.get(path), currentOwner = chat(id)?.who;
+          if (held && (!eligibleBranch(chat(id)) || JSON.parse(held.text).chat?.who !== currentOwner)) answers.delete(path);
+        }
+      } catch (err) {
+        if (err.status === 404 || err.status === 403) purgeBranch(id);
+        if (controller.signal.aborted || err.status === 503) {
+          if (epoch === prefetchEpoch && eligibleBranch(chat(id))) prefetchQueue.set(path, item);
+        } else if (!err.status || err.status >= 500) { // a later state/online event can retry; no tight loop on an offline server
+          prefetchSignals.delete(id);
+          return;
+        }
+      } finally {
+        prefetching = null;
+      }
+      if (epoch === prefetchEpoch && prefetchSignals.get(id) !== signal && eligibleBranch(chat(id))) {
+        prefetchQueue.set(path, { id, signal: prefetchSignals.get(id), priority: 0 });
+        rankPrefetch();
+      }
+      await new Promise((done) => setTimeout(done, 0));
+    }
+  } finally {
+    prefetchRunning = false;
+  }
+}
+const readsPending = new Map(); // path -> { latest, active }, retained only while reads for that path are in flight
+async function api(path, body, signal, background = false) {
+  const write = body !== undefined, seq = write ? 0 : ++fetchSeq;
+  if (!write && !background && /^chats\/H-\d+\?since=/.test(path)) lastWindow.set(conversationOf(path), path);
+  if (!write) {
+    const pending = readsPending.get(path) || { latest: 0, active: 0 };
+    pending.latest = seq;
+    pending.active += 1;
+    readsPending.set(path, pending);
+  }
+  try { return await answerApi(path, body, signal, background, seq); }
+  finally {
+    if (!write) {
+      const pending = readsPending.get(path);
+      if (pending && --pending.active === 0) readsPending.delete(path);
+    }
+  }
+}
+async function answerApi(path, body, signal, background, seq) {
+  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, gen = cacheGen;
   if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
   const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1", "X-Chat-Delta": "1" }), ...(background && { "X-Background": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
     if (write) { underway -= 1; noteWrite(path); if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
@@ -417,27 +605,40 @@ async function api(path, body, signal) {
   }
   if (r.status === 304 && had) { // nothing but the time has changed
     const prev = answers.get(path);
-    const stale = gen !== cacheGen || (prev && prev.seq > seq) || (by && writtenAt(by) !== before);
-    if (!stale) keepAnswer(path, { ...had, had: before, seq: Math.max(had.seq || 0, seq), mark: read || had.mark || "" });
+    const stale = gen !== cacheGen || readsPending.get(path)?.latest !== seq || (prev && prev.seq > seq) || (by && writtenAt(by) !== before);
+    if (!stale) { keepAnswer(path, { ...had, had: before, seq: Math.max(had.seq || 0, seq), mark: read || had.mark || "" }); if (by) deniedBranches.delete(by); }
     const same = JSON.parse(had.text), now = r.headers.get("X-Now");
     return marked(now ? { ...same, now } : same);
   }
-  const text = await r.text();
+  let text = await r.text();
   let data = {};
   try { data = JSON.parse(text); } catch { /* no words then */ }
+  if (r.ok && r.headers.get("X-Chat-Delta") === "1") {
+    if (!had) throw new Error("대화의 이전 내용을 확인할 수 없어요.");
+    const base = JSON.parse(had.text), delta = data, messages = new Map(base.messages.map((m) => [m.id, m]));
+    for (const m of delta.messages.set) messages.set(m.id, m);
+    for (const key of delta.remove) delete base[key];
+    Object.assign(base, delta.set);
+    base.messages = delta.messages.order.map((id) => {
+      if (!messages.has(id)) throw new Error("대화의 일부를 확인할 수 없어요.");
+      return messages.get(id);
+    });
+    data = base;
+    text = JSON.stringify(base);
+  }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
   // The list panel shows the lists before the new state is here: one the server has just taken to be hidden is not shown in them again.
   const hid = r.ok && body !== undefined && state && /^hide\/(.+)$/.exec(path);
   if (hid) state.hidden = [...state.hidden.filter((n) => n !== decodeURIComponent(hid[1])), ...(body.hidden ? [decodeURIComponent(hid[1])] : [])];
   if (r.status === 503 && !write) busyUntil = Math.max(busyUntil, Date.now() + 1000 * Math.min(60, Number(r.headers.get("Retry-After")) || 5)); // so long the server asks to be left alone
-  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status });
+  if (!r.ok) throw Object.assign(new Error(data.message || "저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."), { told: Boolean(data.message), left: data.left, status: r.status, path });
   const tag = body === undefined && r.headers.get("ETag");
   if (tag && gen === cacheGen) {
     const prev = answers.get(path);
-    const staleSeq = prev && prev.seq > seq;
+    const staleSeq = readsPending.get(path)?.latest !== seq || (prev && prev.seq > seq);
     const staleMark = prev?.mark && read && startOf(prev.mark) === startOf(read) && countOf(read) < countOf(prev.mark);
     const wroteDuring = by && writtenAt(by) !== before;
-    if (!staleSeq && !staleMark && !wroteDuring) keepAnswer(path, { tag, text, had: before, seq, mark: read || "" });
+    if (!staleSeq && !staleMark && !wroteDuring) { keepAnswer(path, { tag, text, had: before, seq, mark: read || "" }); if (by) deniedBranches.delete(by); }
   }
   return marked(data);
 }
@@ -2160,6 +2361,7 @@ function spotSelector(el) {
   if (el.matches(".diag-fold > summary")) return ".diag-fold > summary";
   if (href) return `[href="${CSS.escape(href)}"]`;
   if (el.matches(".keep input")) return ".keep input";
+  if (el.matches(".list-toggle")) return ".list-toggle";
   if (el.matches("[data-tucked]")) return "[data-tucked]";
   return null;
 }
@@ -2845,9 +3047,9 @@ function bubbles(data, target) {
   const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
   const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
-  const cards = (list) => (list.length ? [h("li", { class: "asked" }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
+  const cards = (list) => (list.length ? [h("li", { class: `asked ${list.some((d) => d.permission) ? "permission-card" : ""}` }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
     list.map((d) => h("div", { id: `ask-${d.id}`, tabIndex: -1 }, decisionBox(d, tasks[d.task])))))] : []);
-  const results = (list) => list.map((r) => h("li", { class: "asked" }, resultCard(r, data)));
+  const results = (list) => list.map((r) => h("li", { class: `asked ${consentOn(r, data) ? "permission-card" : ""}` }, resultCard(r, data)));
   const after = (from, upto) => [...cards(data.decisions.filter((d) => d.after >= from && d.after < upto)), ...results(data.results.filter((r) => r.after >= from && r.after < upto))];
   const many = data.own.length > 1; // where there is only one task, what is said about it needs no name
   const early = data.questions.filter((q) => !messages.some((m) => m.contact === q.id && m.from !== "user")); // asked before the first message shown
@@ -2855,7 +3057,7 @@ function bubbles(data, target) {
   let last = null, line = false, subject = null; // subject: the task the words above are plainly about
   const shownResult = (id) => data.results.some((r) => r.task === id), end = messages.findLast((m) => m.from !== "system" && !m.threads.length && !data.questions.some((q) => q.id === m.contact))?.id;
   items.push(...cards(data.decisions.filter((d) => d.after < first && (whole || WAITS.includes(d.status)))), ...results(data.results.filter((r) => r.after < first && (whole || r.live || consentOn(r, data)))));
-  items.push(...early.map((q) => h("li", { class: "asked" }, questionCard(q, tasks[q.ref], `say/${here}`))));
+  items.push(...early.map((q) => h("li", { class: `asked ${q.permission ? "permission-card" : ""}` }, questionCard(q, tasks[q.ref], `say/${here}`))));
   for (const [i, m] of messages.entries()) {
     const label = day(new Date(m.at));
     if (label !== last) items.push(h("li", { class: "day" }, label));
@@ -2874,17 +3076,17 @@ function bubbles(data, target) {
     subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
     const back = m.asks_about && (data.decisions.find((d) => d.id === m.asks_about)?.title || "질문");
     if (question) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
+      items.push(h("li", { class: `asked ${question.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
       continue;
     }
     const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
     if (gone) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      items.push(h("li", { class: `asked ${gone.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const answered = !mine && m.contact && answeredBy.get(m.contact);
     if (answered) {
-      items.push(h("li", { class: `asked ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
+      items.push(h("li", { class: `asked ${answered.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
         m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
         h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
@@ -2997,21 +3199,19 @@ const loadingPanelBody = (c, closer) => [h("div", { class: "panel-head" }, h("di
   h("h2", {}, !c.base && c.steps ? "걸음" : "이 대화의 작업"),
   h("p", { class: "dim steps-count" }, "불러오는 중…")), closer), h("div", { class: "tasks" }, h("p", { class: "dim" }, "불러오는 중…"))];
 /** Read-only task card for cached preview: identical outer geometry, no stale action buttons or links. */
-function earlyTaskItem(t) {
-  return h("div", { class: `task ${needsMe(t) ? "mine" : t.view === "stalled" ? "bad" : ""}`, id: `own-${t.id}` },
-    h("div", { class: "early-task-row" }, h("span", { class: "row-top" }, h("strong", {}, t.title), badge(t)), aimLine(t), h("span", { class: "dim" }, next(t))));
-}
+function earlyTaskItem(t, data) { return unverified(taskItem(t, data)); }
 /** What the branch is after, kept below the steps however far they are scrolled. */
 const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
 function taskList(data, readonly = false) {
   const { busy, done } = own(data), left = loose(data);
-  const questions = !readonly && left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: "link", type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
+  const questionList = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: `link ${q.permission ? "permission-card" : ""}`, type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
+  const questions = readonly && questionList ? unverified(questionList) : questionList;
   if (walks(data)) return h("div", { class: "tasks by-step", "data-chat": data.chat.id, "data-now": nowSteps(data).join(" "), tabIndex: 0 }, questions, !wide.matches && h("p", { class: "steps-count" }, stepCounts(data)), stepList(data, readonly));
   if (readonly) {
     return h("div", { class: "tasks" },
-      left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`)),
-      busy.map(earlyTaskItem), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
-      done.length > 0 && (busy.length || left.length ? h("p", { class: "dim" }, `완료한 작업 ${done.length}`) : done.map(earlyTaskItem)));
+      questions,
+      busy.map((t) => earlyTaskItem(t, data)), !busy.length && h("p", { class: "dim" }, "진행 중인 작업이 없어요."),
+      done.length > 0 && (busy.length || left.length ? unverified(fold(`own-done/${data.chat.id}`, `완료한 작업 ${done.length}`, done.map((t) => taskItem(t, data)))) : done.map((t) => earlyTaskItem(t, data))));
   }
   const past = done.map((t) => taskItem(t, data));
   return h("div", { class: "tasks" }, questions,
@@ -3293,10 +3493,10 @@ function aimedCards(data, about, selected) {
   return cards;
 }
 const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
-function endsTag(aimed) {
+function endsTag(aimed, data = current) {
   if (!aimed.length) return null;
   const going = aimed.filter((c) => !keptCards.has(c.id)), kept = !going.length, told = kept ? aimed : going; // one that was kept before does not end with the others
-  const first = `‘${told[0].title}’ ${told[0].kind === "review" && current.tasks[told[0].task]?.view === "failed" ? "요청" : CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
+  const first = `‘${told[0].title}’ ${told[0].kind === "review" && data.tasks[told[0].task]?.view === "failed" ? "요청" : CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
   return h("div", { class: `tag ends ${kept ? "kept" : ""}`, role: "status" }, h("span", { id: "ends" }, kept ? `보내도 ${josa(what, "은", "는")} 그대로 기다려요` : `보내면 ${josa(what, "은", "는")} 답 없이 끝나요`),
     h("button", { class: "link", type: "button", onmousedown: (e) => e.preventDefault(), onclick: (e) => { // pressed while writing, the box keeps the keyboard
       const here = document.activeElement === e.currentTarget;
@@ -3449,6 +3649,7 @@ function stepState(x, t) {
 }
 /** One line until it is picked; then what it says in full and the tasks on it. */
 function stepItem(x, data, rank, lead, together, readonly = false) {
+  if (readonly) return unverified(stepItem(x, data, rank, lead, together));
   const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
@@ -3469,7 +3670,6 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
     h("span", { class: "sr-only step-state" }, `상태: ${states.join(", ")}`),
   ];
   const cls = `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
-  if (readonly) return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls }, h("div", { class: "early-step-row", title: tip }, line));
   return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
       h("summary", { title: tip }, line),
@@ -3500,9 +3700,9 @@ function stepList(data, readonly = false) {
   const out = (list) => list.filter((t) => !placed.has(t.id)), rest = out(busy), past = out(done);
   return [rows.length > 0 && h("ol", { class: "progress-steps", "aria-label": "걸음 목록" }, rows.map((x, i) => stepItem(x, data, rank, rows[i - 1]?.sequence !== x.sequence, size(x.sequence) > 1, readonly))),
     rest.length + past.length > 0 && h("div", { class: "off-steps" }, h("b", {}, "걸음 밖 작업"),
-      rest.map((t) => (readonly ? earlyTaskItem(t) : taskItem(t, data))),
-      past.length > 0 && (readonly ? h("p", { class: "dim" }, `완료한 작업 ${past.length}`) : fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data))))),
-    s.removed.length > 0 && (readonly ? h("p", { class: "dim" }, `뺀 걸음 ${s.removed.length}`) : fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`))))))];
+      rest.map((t) => (readonly ? earlyTaskItem(t, data) : taskItem(t, data))),
+      past.length > 0 && (readonly ? unverified(fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data)))) : fold(`own-done/${data.chat.id}`, `완료한 작업 ${past.length}`, past.map((t) => taskItem(t, data))))),
+    s.removed.length > 0 && (readonly ? unverified(fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`)))))) : fold(`steps-removed/${data.chat.id}`, `뺀 걸음 ${s.removed.length}`, h("ul", {}, s.removed.map((r) => h("li", {}, h("span", { class: "step-text" }, r.text), h("p", { class: "dim" }, `뺀 까닭: ${r.reason}`))))))];
 }
 
 /* ---------- one task ---------- */
@@ -4594,11 +4794,17 @@ function loadingScreen(r) {
 
 /** What this page read of the conversation before, unless the user has written there since: then it would seem that those words were lost. */
 function remembered(r) {
-  if (r.screen !== "chat" || !state || !chat(r.id)) return null;
+  if (r.screen !== "chat" || !state || !chat(r.id) || deniedBranches.has(r.id)) return null;
   const kept = answers.get(chatPath(r));
   if (!kept || kept.had !== writtenAt(r.id)) return null;
   const data = JSON.parse(kept.text);
-  return data.chat?.id === r.id && data.messages?.length ? data : null;
+  const row = chat(r.id);
+  // A branch can be reassigned. Never put its previous owner's cached view under the new identity.
+  if (data.chat?.id !== r.id || data.chat.who !== row.who || !Array.isArray(data.messages)) return null;
+  // A cached card may name someone the current list deliberately conceals. Wait for the server
+  // instead of exposing that old card; the whole answer is checked, including nested references.
+  if (state.hidden?.length && mentions(data, new Set(state.hidden))) return null;
+  return data;
 }
 
 function earlyStrip(data) {
@@ -4612,11 +4818,8 @@ function earlyStrip(data) {
 }
 
 function earlyStandingBox(data) {
-  const list = data.standing || [];
-  if (!list.length) return null;
-  const active = list.filter((x) => x.active);
-  return h("div", { class: "standing-box early-standing", id: "standing" },
-    h("b", {}, "지속 역할"), h("span", { class: "dim" }, `유한 작업과 분리 · 완료/검수/기한 없음 · 활성 ${active.length}`));
+  const box = standingBox(data);
+  return box && unverified(box);
 }
 
 function earlyComposerForm(c, key) {
@@ -4637,49 +4840,42 @@ function earlyComposerForm(c, key) {
   return form;
 }
 
-/** In what was read before: what the line under a message holds once the server has answered (bubbles), so that nothing moves then. Only what is
- * always to be seen there is seen; the rest keeps its room. None of it can be pressed. */
-function rowRoom(m, adjacent, c, open, end) {
-  const mine = m.from === "user", room = (css, text) => h("span", { class: `room ${css}`, "aria-hidden": "true" }, text);
-  return [mine && (m.waiting ? !m.late && room("", m.read ? "읽음" : "아직 안 읽음") : m.how === "noted" && room("", m.asks_about ? "답을 기다리지 않기로 함" : "확인함")),
-    adjacent && room("link short-ref", "↩ 원문"),
-    open && !m.auto && (mine || m.from === c.who) && room("link act", "답장"),
-    open && room(`link act ${m.id === end ? "stays" : ""}`, "갈래로 이어가기"),
-    open && mine && m.how !== "taken" && !m.asks_about && !m.contact && room("link act", "작업으로 맡기기")];
+/** Clone the very same rendering, without its event listeners or authority to act. The cached
+ * markup never starts a file fetch; the server must confirm access before a thumbnail is loaded. */
+function unverified(node) {
+  const copy = node.cloneNode(true);
+  if (copy.matches("a")) { copy.removeAttribute("href"); copy.removeAttribute("download"); copy.tabIndex = -1; copy.setAttribute("aria-disabled", "true"); }
+  for (const el of copy.querySelectorAll("[data-message]")) el.dataset.early = el.dataset.message;
+  for (const a of copy.querySelectorAll("a")) { a.removeAttribute("href"); a.removeAttribute("download"); a.tabIndex = -1; a.setAttribute("aria-disabled", "true"); }
+  for (const el of copy.querySelectorAll("button, input, textarea, select")) el.disabled = true;
+  for (const el of copy.querySelectorAll("summary")) el.tabIndex = -1;
+  for (const el of copy.querySelectorAll("[data-thumb]")) el.removeAttribute("data-thumb");
+  // A permission or file may have been revoked while offline. Preserve its
+  // geometry but disclose neither its stale contents nor an actionable control.
+  for (const el of copy.querySelectorAll(".permission-card, .file-card")) {
+    el.style.visibility = "hidden";
+    el.setAttribute("aria-hidden", "true");
+  }
+  copy.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); }, true);
+  copy.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); } }, true);
+  return copy;
 }
-/** Same outer shell as chatScreen while the server confirms current state: no stale actions, links, cards, files, or mark-read. */
+/** Same message rendering as chatScreen while the server confirms current state. */
 function earlyScreen(r, data) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = [], open = !c.archived && here; // as bubbles() has them
-  const end = data.messages.findLast((m) => m.from !== "system" && !m.threads.length && !(data.questions || []).some((q) => q.id === m.contact))?.id;
-  let last = "";
-  for (const [i, m] of data.messages.entries()) {
-    const label = day(new Date(m.at));
-    if (label !== last) items.push(h("li", { class: "day" }, label));
-    last = label;
-    const adjacent = m.from !== "user" && m.previews?.length === 1 && m.previews[0].id === data.messages[i - 1]?.id;
-    if (m.from === "system") {
-      items.push(h("li", { class: "moved off", "data-early": m.id, "data-message": m.id }, h("p", {}, h("span", { class: "name" }, m.began?.text || m.text)), h("time", {}, clock(new Date(m.at)))));
-      continue;
-    }
-    items.push(h("li", { class: `message ${m.from === "user" ? "from-me" : "theirs"}`, "data-early": m.id, "data-message": m.id }, h("span", { class: "sr-only" }, m.from === "user" ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(c.id, p)),
-      written(m.text, "bubble", "div", "div", {}), m.files?.length > 0 && h("p", { class: "dim" }, `첨부 ${m.files.length}개`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), rowRoom(m, adjacent, c, open, end)), branches(m, data.tasks || {}, c.id)));
+  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message));
+  const none = !data.messages.length && !data.decisions.length && !data.results.length;
+  const startStub = word && unverified(startCard(c, word, !none));
+  const knownCards = firstShown.has(c.id), aimed = aimedCards(data, about, selected).filter((x) =>
+    (!knownCards || firstShown.has(x.id)) && Date.now() - (firstShown.get(x.id) || 0) >= FRESH_CARD);
+  const tag = endsTag(aimed, data), stagedTray = tray(c, data.staged || [], uploads.get(c.id) || []);
+  const safeTag = tag && unverified(tag);
+  if (safeTag && aimed.some((x) => x.kind === "consent" || data.decisions.some((d) => d.id === x.id && d.permission) || data.questions.some((q) => q.id === x.id && q.permission))) {
+    safeTag.style.visibility = "hidden";
+    safeTag.setAttribute("aria-hidden", "true");
   }
-  for (const li of items) { // a link or a button to copy, which the words themselves can hold
-    for (const b of li.querySelectorAll("button")) b.remove();
-    for (const a of li.querySelectorAll("a")) { // a quoted message and a way into a branch keep their look and room, and lead nowhere yet
-      a.replaceWith(...(a.matches(".quote, .branch") ? [h("div", { class: a.className }, ...a.childNodes)] : a.childNodes));
-    }
-  }
-  const startStub = word && (() => {
-    const from = chat(word.chat), now = c.parent !== word.chat && chat(c.parent), text = word.text.length > 300 ? `${word.text.slice(0, 300)}…` : word.text;
-    return h("div", { class: "start small" },
-      h("small", {}, `처음 갈라진 말 · ${from?.base ? "기본 대화에서 " : from ? `‘${nameOf(from)}’에서 ` : ""}${word.from === "user" ? "나" : word.from}`),
-      h("span", {}, text),
-      now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
-  })();
   const top = above ? headTop(above, movedOriginOf(c, data), true) : null;
   const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
@@ -4687,6 +4883,7 @@ function earlyScreen(r, data) {
       : h("footer", { class: "foot" },
         about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", disabled: true, "aria-label": "작업 표시 빼기" }, "×")),
         selected && h("div", { class: "tag replying", role: "status" }, h("span", { class: "quote" }, "↩ " + excerpt(selected)), h("button", { type: "button", disabled: true, "aria-label": "답장 취소" }, "×")),
+        safeTag, stagedTray && unverified(stagedTray),
         earlyComposerForm(c, key));
   return [
     branchHead(nameOf(c), top, sub, r.from ? taskHash(r.from) : cameFrom, rootAvatarLink(c.who, c.id),
@@ -4698,9 +4895,11 @@ function earlyScreen(r, data) {
     earlyStandingBox(data),
     h("div", { class: "scroll early", "data-early-of": r.key },
       h("div", { class: "early-status-wrap" }, h("span", { class: "early-status", role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요.")),
-      word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, h("div", { class: "dim early-ancestry-stub" }, "앞선 답장 보기")),
+      word?.ancestors?.length > 0 && unverified(h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
+        [...word.ancestors].reverse().map((p) => replyLink(p.chat, p))))),
       startStub,
-      h("ol", { class: "messages" }, items)),
+      !none ? items : unverified(h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+        !own(data).busy.length && !c.base && !c.archived && above && button("원래 대화에서 계속", () => {}, "small")))),
     foot,
   ];
 }
@@ -4751,6 +4950,9 @@ let seenEpoch = 0; // increments on route/visibility/mask transitions so stale f
 const bumpSeenEpoch = () => { seenEpoch += 1; };
 let drawnChatId = null, drawnTop = 0; // live chat & highest non-user message ID actually committed to #main DOM (never .scroll.early)
 const sentSeen = new Map(); // chatId -> highest upto already dispatched via /api/seen
+const readAck = new Map(); // chatId -> highest upto the server has acknowledged to this page; never goes back
+/** Where the "new" line belongs. A kept answer may be older than what has been read since; this only draws, and marks nothing. */
+const readTo = (id, read = 0) => Math.max(read, readAck.get(id) ?? 0, sentSeen.get(id) ?? 0);
 let mobileListOpen = false, mobileListOpenedTop = 0; // presentation-only mobile list overlay (<=760px); never a route or history entry
 let panelClosedAt = 0, panelCloseTimer = null; // guards #main against accidental click-through after double-tapping panel close
 const PANEL_CLOSE_SHIELD_MS = 350;
@@ -4798,9 +5000,10 @@ function setMobileListOpen(open, opts = {}) {
       ((sel && side.querySelector(sel)) || side.querySelector(".mobile-list-close"))?.focus({ preventScroll: true });
     }
   } else if (!mobileListOpen) {
+    const r = route();
+    if (r.screen === "chat" && prefetching?.path === chatPath(r)) prefetching.abort();
     if (!opts.skipFocus) main.querySelector(".head .list-toggle")?.focus({ preventScroll: true });
     if (!opts.skipSeen) {
-      const r = route();
       const curTop = current?.chat?.id === r.id ? (current.messages?.findLast((m) => m.from !== "user")?.id ?? 0) : 0;
       if (state && r.screen === "chat" && (later || (curTop > drawnTop && hasDetail(r)))) draw(true);
       else if (noteSeen() && state) drawSidebar();
@@ -4837,7 +5040,7 @@ function noteSeen(expectedEpoch = seenEpoch) {
   current.chat.read = upto;
   const row = chat(id);
   if (row) row.unread = 0;
-  api(`seen/${id}`, { upto }).catch(() => {
+  api(`seen/${id}`, { upto }).then(() => readAck.set(id, Math.max(readAck.get(id) ?? 0, upto)), () => {
     if (sentSeen.get(id) === upto) sentSeen.delete(id);
   });
   return true;
@@ -4847,7 +5050,7 @@ function noteSeen(expectedEpoch = seenEpoch) {
 const seatNow = () => { const r = route(); return r.screen === "new" ? r.key : r.id; };
 function syncSidebarChats(seat) {
   if (!state) return;
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, cache_revision, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side === listed) return;
   const box = $("chats"), sideAt = box.scrollTop;
   const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -4893,14 +5096,16 @@ async function ask(force, heard = false) {
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
+    scheduleBranches(next);
     known = had;
     current = detail;
     keepShownAt(next, detail);
     for (const [id, at] of overCards) if (at < mine) { overCards.delete(id); drawn = ""; } // asked after they ended
     document.body.classList.remove("offline");
     if (r.screen === "chat") {
-      if (shown !== r.key || !firstRead.has(r.id)) firstRead.set(r.id, detail.chat.read);
+      if (shown !== r.key || !firstRead.has(r.id)) firstRead.set(r.id, readTo(r.id, detail.chat.read));
       detail.read0 = firstRead.get(r.id);
+      noteVisit(r.id);
     }
     draw(force);
     if (unsure.size) lookUp();
@@ -4909,7 +5114,9 @@ async function ask(force, heard = false) {
     mayStop.abort(); // one of the two questions failed: the other is of no use alone and would go on beside the next ones
     if (route().key !== r.key) return;
     document.body.classList.add("offline");
-    if (state && (shown === r.key || onScreen === r.key)) return;
+    const refusedChat = r.screen === "chat" && (err.status === 403 || err.status === 404) && err.path?.startsWith("chats/");
+    if (refusedChat) purgeBranch(r.id);
+    if (!refusedChat && state && (shown === r.key || onScreen === r.key)) return;
     if (earlyShown(r)) {
       if (!err.status || err.status >= 500) return; // not reached, or too busy: what was read before stays, under the line that says so
       answers.delete(chatPath(r)); // it may not be read any more
@@ -5192,7 +5399,7 @@ function draw(force = false) {
   }
   drawSidebarBanner();
   drawSidebarTurn(turnItems);
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, cache_revision, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -5257,7 +5464,7 @@ function draw(force = false) {
     clearDrawnChat();
     return;
   }
-  const quietChat = ({ moved_at, last, last_word, ...c }) => c; // last and last_word are drawn in the lists only, and moved_at is updated in place by drawTimes
+  const quietChat = ({ moved_at, last, last_word, cache_revision, ...c }) => c; // last, last_word and cache_revision are not drawn here, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
   const beside = r.screen === "chat" && panelShown(current);
@@ -5323,7 +5530,7 @@ function draw(force = false) {
       if (on) el?.focus({ preventScroll: true });
     }
   }
-  if (same && active && !key && active.closest(".chats, .page, .home-wrap")) sameIn(main, active)?.focus({ preventScroll: true });
+  if ((same || wasEarly) && active && !key && active.closest(".chats, .page, .home-wrap, .head")) sameIn(main, active)?.focus({ preventScroll: true });
   onFold?.()?.focus({ preventScroll: true });
   if (low && $("drop")) scrolls($("drop")).scrollTop = low;
   if ($("drop")) placeSteps(scrolls($("drop")), was);
@@ -5395,6 +5602,7 @@ function draw(force = false) {
 
 function applyRouteChange(from) {
   const r = route();
+  if (r.screen === "chat" && prefetching?.path === chatPath(r) && !isChatMasked()) prefetching.abort();
   if (["chat", "new"].includes(r.screen) && !/^#(chat|new)\//.test(from)) cameFrom = "#chats";
   if (sought !== r.message) sought = null;
   picked = null;
@@ -5510,20 +5718,26 @@ addEventListener("keydown", (e) => {
 });
 phone.addEventListener("change", () => {
   if (!phone.matches && mobileListOpen) setMobileListOpen(false, { skipFocus: true, skipShield: true });
+  trimAnswers();
   if (state) draw(true);
 });
-wide.addEventListener("change", () => state && draw(true));
+wide.addEventListener("change", () => { trimAnswers(); if (state) draw(true); });
 document.addEventListener("visibilitychange", () => {
   bumpSeenEpoch();
   if (document.visibilityState === "visible") {
     if (noteSeen()) syncSidebarChats(route().screen === "new" ? route().key : route().id);
-    if (asking && Date.now() - askedAt >= 2 * EVERY) askInstead(); // a phone that slept: that answer may never come
+    if (asking) askInstead(); // the identity and visibility seen before sleep may no longer be current
     else if (!asking && Date.now() >= busyUntil) refresh();
     listen();
     return;
   }
+  prefetching?.abort();
   question?.abort("hidden"); // a screen nobody looks at keeps no connection
   question = null;
+});
+addEventListener("online", () => {
+  if (document.visibilityState !== "visible") return;
+  if (asking) askInstead(); else refresh();
 });
 setInterval(() => { // an answer still on its way gets time to arrive: asking again would throw it away
   if (document.visibilityState !== "visible") return;

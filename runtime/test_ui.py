@@ -4455,8 +4455,8 @@ class Attached(Page):
                     self.until(400, lambda: message.locator("img").evaluate("e => e.naturalWidth"))
                 self.assertEqual(fetched(), once)
                 answered, real = [], web.answered
-                def seen(request, value):  # what the server sends: a browser's own tools may show a 304 as the 200 it stands for
-                    answered.append((request.url.path, real(request, value)))
+                def seen(request, value, *more):  # what the server sends: a browser's own tools may show a 304 as the 200 it stands for
+                    answered.append((request.url.path, real(request, value, *more)))
                     return answered[-1][1]
                 with mock.patch.object(web, "answered", seen):
                     page.evaluate("refresh()")
