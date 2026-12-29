@@ -4632,6 +4632,60 @@ function syncEarlyPanel(r) {
 
 let sought = null; // the message a menu leads to, until it is on the screen
 let wrote = 0, known = 0; // what the user changed here, and how much of it was done before the state in the page was asked for
+let seenEpoch = 0; // increments on route/visibility/mask transitions so stale fetches never advance /api/seen
+const bumpSeenEpoch = () => { seenEpoch += 1; };
+let drawnChatId = null, drawnTop = 0; // live chat & highest non-user message ID actually committed to #main DOM (never .scroll.early)
+const sentSeen = new Map(); // chatId -> highest upto already dispatched via /api/seen
+let isChatMasked = () => false; // narrow hook for overlay masking (wired by mobile list panel)
+
+function clearDrawnChat() {
+  drawnChatId = null;
+  drawnTop = 0;
+}
+
+/** True only when chat `id` is live-rendered in #main DOM, unmasked, and the page is visible. */
+function isChatVisiblyActive(id) {
+  if (!id || document.visibilityState !== "visible") return false;
+  if (isChatMasked()) return false;
+  const r = route();
+  if (r.screen !== "chat" || r.id !== id) return false;
+  if (shown !== r.key || onScreen !== r.key || earlyShown(r)) return false;
+  if (current?.chat?.id !== id || drawnChatId !== id) return false;
+  return true;
+}
+
+/** Single read-receipt entrypoint: sends /api/seen only up to the message ID actually drawn in #main DOM, once per upto. */
+function noteSeen(expectedEpoch = seenEpoch) {
+  if (expectedEpoch !== seenEpoch) return false;
+  const id = current?.chat?.id;
+  if (!id || !isChatVisiblyActive(id)) return false;
+  const currentTop = current.messages?.findLast((m) => m.from !== "user")?.id ?? 0;
+  const upto = Math.min(drawnTop, currentTop);
+  const already = Math.max(current.chat.read ?? 0, sentSeen.get(id) ?? 0);
+  if (upto <= already) return false;
+  sentSeen.set(id, upto);
+  current.chat.read = upto;
+  const row = chat(id);
+  if (row) row.unread = 0;
+  api(`seen/${id}`, { upto }).catch(() => {
+    if (sentSeen.get(id) === upto) sentSeen.delete(id);
+  });
+  return true;
+}
+
+function syncSidebarChats(seat) {
+  if (!state) return;
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  if (side === listed) return;
+  const box = $("chats"), sideAt = box.scrollTop;
+  const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
+  box.replaceChildren(...chatList(seat).filter(Boolean));
+  box.scrollTop = sideAt;
+  if (on) (sameIn(box, on) || (on.matches(".put, .row-more, .sprout") ? null : spots()[at]))?.focus({ preventScroll: true }); // never the button of another branch
+  listed = side;
+  keepRowMenu();
+}
+
 let asking = 0, askedAt = 0; // requests under way, and when the last one began
 // What the screen asks for by itself is asked once at a time, and the longer the answer takes the longer it rests: asking a slow server more often makes it
 // slower for everybody. What the user has just done or opened is asked for at once all the same.
@@ -4665,12 +4719,6 @@ async function ask(force, heard = false) {
     if (r.screen === "chat") {
       if (shown !== r.key || !firstRead.has(r.id)) firstRead.set(r.id, detail.chat.read);
       detail.read0 = firstRead.get(r.id);
-      const top = detail.messages.findLast((m) => m.from !== "user")?.id ?? 0;
-      if (top > detail.chat.read && document.visibilityState === "visible") {
-        api(`seen/${r.id}`, { upto: top }).catch(() => {});
-        const row = chat(r.id);
-        if (row) row.unread = 0;
-      }
     }
     draw(force);
     if (unsure.size) lookUp();
@@ -4924,6 +4972,7 @@ function draw(force = false) {
       later = false;
       drawn = "";
       shown = onScreen = null;
+      clearDrawnChat();
       return;
     }
     stopChatScrollWatch();
@@ -4963,6 +5012,7 @@ function draw(force = false) {
     later = false;
     drawn = "";
     shown = onScreen = null;
+    clearDrawnChat();
     return;
   }
   const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
@@ -5090,6 +5140,13 @@ function draw(force = false) {
     stopChatScrollWatch();
   }
   shown = onScreen = r.key;
+  if (r.screen === "chat" && current?.chat?.id === r.id) {
+    drawnChatId = r.id;
+    drawnTop = current.messages?.findLast((m) => m.from !== "user")?.id ?? 0;
+    if (noteSeen()) syncSidebarChats(seat);
+  } else {
+    clearDrawnChat();
+  }
   if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
 }
@@ -5120,6 +5177,8 @@ function onRouteTransition(oldHash = null) {
   const st = history.state;
   if (location.hash === lastHandledHash && isOwnNavState(st) && st.entryId === lastHandledEntryId) return;
   const from = oldHash !== null ? oldHash : (navCurrent?.hash || "");
+  bumpSeenEpoch();
+  clearDrawnChat();
   saveViewPlace();
   const r = route();
   if (isOwnNavState(st) && st.routeKey === r.key) {
@@ -5176,7 +5235,9 @@ document.addEventListener("click", (e) => {
 });
 for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
+  bumpSeenEpoch();
   if (document.visibilityState === "visible") {
+    if (noteSeen()) syncSidebarChats(route().screen === "new" ? route().key : route().id);
     if (asking && Date.now() - askedAt >= 2 * EVERY) askInstead(); // a phone that slept: that answer may never come
     else if (!asking && Date.now() >= busyUntil) refresh();
     listen();
