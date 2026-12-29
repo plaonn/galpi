@@ -5083,7 +5083,7 @@ function draw(force = false) {
     clearDrawnChat();
     return;
   }
-  const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
+  const quietChat = ({ moved_at, last, last_word, ...c }) => c; // last and last_word are drawn in the lists only, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
   const beside = r.screen === "chat" && panelShown(current);
