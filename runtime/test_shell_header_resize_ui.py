@@ -473,8 +473,8 @@ class ShellHeaderResize(Page):
                 page.locator("#drop").wait_for(state="detached")
                 self.fits(page)
 
-                # Back to mobile home: dark CSS tokens keep brand & header icons high-contrast
-                page.locator(".head .back").click()
+                # Navigate to mobile home: dark CSS tokens keep brand & header icons high-contrast
+                page.evaluate("() => { location.hash = '#chats'; }")
                 page.locator("#main .home-head .brand").wait_for()
                 page.evaluate("""() => {
                   document.documentElement.style.setProperty('--bg', '#171716');

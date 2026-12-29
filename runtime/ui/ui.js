@@ -336,6 +336,12 @@ function boxIcon(filled = false) {
   if (!filled) svg.append(make("path", { class: "handle", d: "M6 8.75h4" }));
   return svg;
 }
+function listToggleIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 20, height: 20, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M3.5 5.5h13" }), make("path", { d: "M3.5 10h13" }), make("path", { d: "M3.5 14.5h13" }));
+  return svg;
+}
 function recordsIcon() {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 20 20", width: 18, height: 18, fill: "none", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
@@ -1610,12 +1616,12 @@ function openStandaloneQuestion(item) {
 }
 
 /** One compact navigation row for a single real user action. Pure navigation only: never auto-answers, accepts, grants or completes. */
-function turnRow(item, currentHash) {
+function turnRow(item, currentHash, stale = false) {
   const active = Boolean(item.href) && currentHash === item.href;
   const badgeEl = h("span", { class: `badge mine ${item.permission ? "perm" : ""}` }, item.verb);
   const body = [avatar(item.who), h("span", { class: "turn-body" }, h("strong", {}, item.title), h("small", {}, item.context)), badgeEl];
   if (!item.href) {
-    return h("li", {}, h("button", { class: "turn-row", type: "button", "data-turn-key": item.key, onclick: () => openStandaloneQuestion(item.standalone) }, body));
+    return h("li", {}, h("button", { class: "turn-row", type: "button", disabled: stale, "aria-disabled": stale ? "true" : null, "data-turn-key": item.key, onclick: () => !stale && openStandaloneQuestion(item.standalone) }, body));
   }
   return h("li", {}, h("a", {
     class: "turn-row",
@@ -1623,15 +1629,22 @@ function turnRow(item, currentHash) {
     "data-turn-key": item.key,
     "data-turn-kind": item.kind,
     "aria-current": active ? "location" : null,
+    "aria-disabled": stale ? "true" : null,
+    tabindex: stale ? -1 : null,
     onclick: (e) => {
+      if (stale) { e.preventDefault(); return; }
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       if (item.chat && item.targetId) {
-        sought = String(item.targetId);
-        if (location.hash === item.href) {
+        const cur = route();
+        if (cur.screen === "chat" && cur.id === item.chat) {
           e.preventDefault();
-          sought = null;
-          jump(item.targetId);
+          sought = String(item.targetId);
+          if (mobileListOpen && phone.matches) setMobileListOpen(false);
+          if (state) draw(true);
+          if (/^[DCRP]-/.test(String(item.targetId))) jump(item.targetId);
+          return;
         }
+        sought = String(item.targetId);
       }
     },
   }, body));
@@ -1642,6 +1655,7 @@ function turnRow(item, currentHash) {
  * whole-panel collapse/expand header with count, plus a separate 3-vs-all toggle when open with >3 items. */
 function turnAssistContent(items, inMain = false) {
   if (!items.length) return [];
+  const stale = isListStale();
   const expanded = turnExpanded || items.length <= TURN_TOP;
   const visible = expanded ? items : items.slice(0, TURN_TOP);
   const hiddenCount = items.length - visible.length;
@@ -1667,10 +1681,10 @@ function turnAssistContent(items, inMain = false) {
         },
         h("span", { class: "turn-chevron", "aria-hidden": "true" }, turnFolded ? "▸" : "▾"),
         h("span", { class: "turn-title" }, "내 차례", h("span", { class: "count" }, `${items.length}건`)),
-        h("span", { class: "turn-state" }, turnFolded ? "펼치기" : "접기")))),
-    h("div", { class: "turn-panel", id: panelId, hidden: turnFolded },
+        h("span", { class: "turn-state" }, stale ? "갱신 중" : (turnFolded ? "펼치기" : "접기"))))),
+    h("div", { class: `turn-panel ${stale ? "is-stale-actions" : ""}`, id: panelId, hidden: turnFolded, "aria-busy": stale ? "true" : null },
       !turnFolded && [
-        h("ul", { class: `turn-list ${turnExpanded ? "expanded" : ""}`, id: listId, role: "list" }, visible.map((item) => turnRow(item, currentHash))),
+        h("ul", { class: `turn-list ${turnExpanded ? "expanded" : ""}`, id: listId, role: "list" }, visible.map((item) => turnRow(item, currentHash, stale))),
         items.length > TURN_TOP && h("button", {
           class: "link turn-toggle",
           type: "button",
@@ -1690,10 +1704,11 @@ function turnAssistContent(items, inMain = false) {
 }
 
 function lookCheckCard() {
-  return state.look_check === "owner" && h("section", { class: "card mine look-check" },
+  const stale = isListStale();
+  return state.look_check === "owner" && h("section", { class: `card mine look-check ${stale ? "is-stale-actions" : ""}`, "aria-busy": stale ? "true" : null },
     h("h2", {}, "기록을 복원했어요"),
     h("p", {}, "숨길 비서를 확인하기 전에는 비서에게 비서 모양을 보여 주지 않아요."),
-    h("div", { class: "buttons end" }, button("숨길 비서 확인하기", () => lookCheckDialog(), "primary")));
+    h("div", { class: "buttons end" }, h("button", { class: "btn primary", type: "button", disabled: stale, onclick: () => !stale && lookCheckDialog() }, "숨길 비서 확인하기")));
 }
 
 /** A line too, which opens into what can be done about it. Preserves original warning text and diagnostic actions. */
@@ -1732,15 +1747,18 @@ function diagData(data = state) {
 
 function diagBody(d) {
   const { stalled, standing, own, others, done, unplaced } = d;
-  return h("div", { class: "diag-body" },
+  const stale = isListStale();
+  const body = h("div", { class: `diag-body ${stale ? "is-stale-actions" : ""}`, "aria-busy": stale ? "true" : null },
     stalled.length > 0 && h("section", { class: "diag-group g-stuck", "aria-label": "지연 및 진단 경고" },
       h("h3", {}, "지연·진단", h("span", {}, String(stalled.length))),
       stalled.map(stuckRow)),
     unplaced.length > 0 && fold("unplaced-now", `대화 없는 진행 중 작업 ${unplaced.length}`, unplaced.map(taskRow)),
     standing.length > 0 && fold("standing-now", `지속 역할 ${standing.length}개 (유한 작업과 분리 · 완료/검수/기한 없음)`, h("ul", { class: "standing-now" }, standing.map(standingItem))),
-    own.length > 0 && h("button", { class: "link more", type: "button", onclick: () => adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
+    own.length > 0 && h("button", { class: "link more", type: "button", disabled: stale, onclick: () => !stale && adoptDialog(own) }, `비서가 스스로 등록한 작업 ${own.length}개 ›`),
     others > 0 && h("a", { class: "more", href: "/records" }, `비서끼리 하는 작업 ${others}개 ›`),
     done.length > 0 && fold("done", `최근 7일 동안 완료한 작업 ${done.length}`, done.map(taskRow)));
+  if (stale) for (const btn of body.querySelectorAll(".whole button")) btn.disabled = true;
+  return body;
 }
 
 function diagSection(inMain = false) {
@@ -1806,8 +1824,9 @@ function homeScreen(items) {
           }, settingsIcon(), h("span", { class: "icon-dot", "aria-hidden": "true", hidden: !alert })))),
       h("div", { class: "scroll" },
         h("div", { class: "home-wrap" },
+          isListStale() && h("div", { class: "list-stale", role: "status", "data-stale-list": "true" }, "방금 처리한 내용을 반영하고 있어요."),
           lookCheckCard(),
-          items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
+          !isListStale() && items.length > 0 && h("section", { class: `turn-assist turn-mobile ${turnFolded ? "is-folded" : ""}`, "aria-label": "내 차례" }, turnAssistContent(items, true)),
           h("div", { class: "chats" }, state.chats.length ? chatList() : h("p", { class: "calm" }, NOBODY)),
           diagSection(true))),
     ];
@@ -2882,11 +2901,22 @@ function bubbles(data, target) {
   return h("ol", { class: "messages" }, items);
 }
 
+function listToggleButton() {
+  return h("button", {
+    class: "list-toggle",
+    type: "button",
+    "aria-label": "대화 목록",
+    title: "대화 목록",
+    "aria-controls": "sidebar",
+    "aria-expanded": String(mobileListOpen),
+    onclick: () => setMobileListOpen(!mobileListOpen),
+  }, listToggleIcon());
+}
 function head(title, sub, back, face, ...tools) {
   return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, h("h1", {}, title), sub), tools);
 }
 function branchHead(title, top, sub, back, face, ...tools) {
-  return h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), face, h("div", { class: "head-text" }, top, h("h1", {}, title), sub), tools);
+  return h("header", { class: "head" }, listToggleButton(), face, h("div", { class: "head-text" }, top, h("h1", {}, title), sub), tools);
 }
 /** Existing assistant avatar linked to that assistant's root conversation. */
 function rootAvatarLink(who, currentId = null) {
@@ -4538,7 +4568,8 @@ function saveViewPlace() {
 }
 function loadingScreen(r) {
   const back = r.screen === "chat" ? (r.from ? taskHash(r.from) : cameFrom) : "#chats";
-  return [h("header", { class: "head" }, h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹"), h("div", { class: "head-text" }, h("p", { class: "dim" }, "불러오는 중…"))),
+  const left = r.screen === "task" ? h("a", { class: "back", href: back, "aria-label": "뒤로" }, "‹") : listToggleButton();
+  return [h("header", { class: "head" }, left, h("div", { class: "head-text" }, h("p", { class: "dim" }, "불러오는 중…"))),
     h("div", { class: "scroll" }, h("div", { class: "calm", role: "status", "aria-live": "polite" }, h("p", {}, "불러오는 중…")))];
 }
 
@@ -4701,7 +4732,62 @@ let seenEpoch = 0; // increments on route/visibility/mask transitions so stale f
 const bumpSeenEpoch = () => { seenEpoch += 1; };
 let drawnChatId = null, drawnTop = 0; // live chat & highest non-user message ID actually committed to #main DOM (never .scroll.early)
 const sentSeen = new Map(); // chatId -> highest upto already dispatched via /api/seen
-let isChatMasked = () => false; // narrow hook for overlay masking (wired by mobile list panel)
+let mobileListOpen = false, mobileListOpenedTop = 0; // presentation-only mobile list overlay (<=760px); never a route or history entry
+let panelClosedAt = 0, panelCloseTimer = null; // guards #main against accidental click-through after double-tapping panel close
+const PANEL_CLOSE_SHIELD_MS = 350;
+const isListStale = () => known !== wrote;
+let isChatMasked = () => phone.matches && mobileListOpen; // narrow hook wired to mobile list overlay
+
+function syncMobileListButtons() {
+  for (const btn of document.querySelectorAll(".list-toggle")) btn.setAttribute("aria-expanded", String(mobileListOpen));
+}
+
+function setMobileListOpen(open, opts = {}) {
+  const next = Boolean(open) && phone.matches && route().screen !== "chats";
+  if (next === mobileListOpen) return;
+  const side = $("sidebar");
+  if (!next && side) {
+    if (Math.abs(side.scrollTop - mobileListOpenedTop) > 1) listScroll.set("chats", side.scrollTop);
+    const active = side.contains(document.activeElement) ? document.activeElement : null;
+    const sel = spotSelector(active);
+    if (sel) listFocus.set("chats", sel);
+  }
+  mobileListOpen = next;
+  bumpSeenEpoch();
+  document.body.classList.toggle("mobile-list-open", mobileListOpen);
+  if (side) {
+    if (mobileListOpen) side.setAttribute("aria-modal", "true");
+    else side.removeAttribute("aria-modal");
+  }
+  if (!mobileListOpen && phone.matches && !opts.skipShield) {
+    panelClosedAt = Date.now();
+    document.body.classList.add("mobile-list-closing");
+    clearTimeout(panelCloseTimer);
+    panelCloseTimer = setTimeout(() => document.body.classList.remove("mobile-list-closing"), PANEL_CLOSE_SHIELD_MS);
+  } else if (mobileListOpen) {
+    clearTimeout(panelCloseTimer);
+    document.body.classList.remove("mobile-list-closing");
+  }
+  syncMobileListButtons();
+  if (state) drawSidebar();
+  if (mobileListOpen && side) {
+    const saved = listScroll.get("chats");
+    if (typeof saved === "number") side.scrollTop = saved;
+    mobileListOpenedTop = side.scrollTop;
+    if (!opts.skipFocus) {
+      const sel = listFocus.get("chats");
+      ((sel && side.querySelector(sel)) || side.querySelector(".mobile-list-close"))?.focus({ preventScroll: true });
+    }
+  } else if (!mobileListOpen) {
+    if (!opts.skipFocus) main.querySelector(".head .list-toggle")?.focus({ preventScroll: true });
+    if (!opts.skipSeen) {
+      const r = route();
+      const curTop = current?.chat?.id === r.id ? (current.messages?.findLast((m) => m.from !== "user")?.id ?? 0) : 0;
+      if (state && r.screen === "chat" && (later || (curTop > drawnTop && hasDetail(r)))) draw(true);
+      else if (noteSeen() && state) drawSidebar();
+    }
+  }
+}
 
 function clearDrawnChat() {
   drawnChatId = null;
@@ -4774,7 +4860,17 @@ async function ask(force, heard = false) {
       lent = { all, answered: answeredWrites, at: Date.now() };
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
-    const [next, detail] = await Promise.all([all, r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null]);
+    const detailReq = r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null;
+    if (detailReq) {
+      // Let /api/state refresh the list and clear stale-action guards independently of slow chat/task detail
+      all.then((nextState) => {
+        if (mine !== turn || route().key !== r.key) return;
+        state = nextState;
+        known = had;
+        drawSidebar();
+      }).catch(() => {});
+    }
+    const [next, detail] = await Promise.all([all, detailReq]);
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
@@ -4948,8 +5044,10 @@ function putAround(box, parts) {
 
 function drawSidebarTurn(items) {
   const box = $("my-turn");
-  const listItems = phone.matches ? [] : items;
-  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
+  const showSide = !phone.matches || mobileListOpen;
+  const stale = isListStale();
+  const listItems = showSide && !stale ? items : [];
+  const sig = JSON.stringify([listItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, stale, !turnFolded && listItems.some((x) => x.href === location.hash) ? location.hash : ""]);
   if (sig === turnListed) return;
   const list = box.querySelector(".turn-list"), at = list?.scrollTop ?? 0;
   const on = box.contains(document.activeElement) ? document.activeElement : null;
@@ -4972,15 +5070,16 @@ function diagSignature() {
   const d = diagData(state);
   if (!d) return "none";
   const openKeys = [...opened].filter((k) => k === "diag" || k.startsWith("stuck/") || k === "standing-now" || k === "done" || k === "unplaced-now").sort();
-  return JSON.stringify([d.stalled, d.standing, d.own, d.others, d.done, d.unplaced, state.assistants, openKeys, state.now.slice(0, 16)]);
+  return JSON.stringify([d.stalled, d.standing, d.own, d.others, d.done, d.unplaced, state.assistants, openKeys, isListStale(), state.now.slice(0, 16)]);
 }
 
 function drawSidebarDiag() {
-  const slot = $("diag-slot"), sig = phone.matches ? "phone" : diagSignature();
+  const showSide = !phone.matches || mobileListOpen;
+  const slot = $("diag-slot"), sig = showSide ? diagSignature() : "phone";
   if (sig === diagListed) return;
   const body = slot.querySelector(".diag-body"), at = body?.scrollTop ?? 0;
   const on = slot.contains(document.activeElement) ? document.activeElement : null;
-  const el = phone.matches ? null : diagSection(false);
+  const el = showSide ? diagSection(false) : null;
   if (!el) {
     slot.hidden = true;
     slot.replaceChildren();
@@ -4992,6 +5091,35 @@ function drawSidebarDiag() {
     if (on) sameIn(slot, on)?.focus({ preventScroll: true });
   }
   diagListed = sig;
+}
+
+function drawSidebarBanner() {
+  const staleEl = $("sidebar-stale");
+  if (staleEl) staleEl.hidden = !(mobileListOpen && phone.matches && isListStale());
+  const lookEl = $("sidebar-look-check");
+  if (lookEl) {
+    const cardEl = mobileListOpen && phone.matches ? lookCheckCard() : null;
+    if (cardEl) {
+      lookEl.hidden = false;
+      lookEl.replaceChildren(cardEl);
+    } else {
+      lookEl.hidden = true;
+      lookEl.replaceChildren();
+    }
+  }
+}
+
+function drawSidebar() {
+  if (!state) return;
+  const r = route(), seat = r.screen === "new" ? r.key : r.id;
+  const turnItems = myTurnItems(state);
+  if (turnItems.length <= TURN_TOP) turnExpanded = false;
+  $("give-open").hidden = !state.assistants.length;
+  syncSettingsButton($("settings-open"));
+  drawSidebarBanner();
+  drawSidebarTurn(turnItems);
+  syncSidebarChats(seat);
+  drawSidebarDiag();
 }
 
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
@@ -5017,6 +5145,7 @@ function draw(force = false) {
     const looksTitle = dialog.querySelector(".looks-open b");
     if (looksTitle) looksTitle.textContent = looksLabel();
   }
+  drawSidebarBanner();
   drawSidebarTurn(turnItems);
   const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
@@ -5087,9 +5216,9 @@ function draw(force = false) {
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
   const beside = r.screen === "chat" && panelShown(current);
-  const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded]);
+  const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, isListStale()]);
   const look = phoneChats
-    ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent])
+    ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent, isListStale()])
     : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside]);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
@@ -5227,7 +5356,7 @@ function applyRouteChange(from) {
   if (state) {
     if (r.screen === "new" && shown !== r.key) startNew(r.id);
     else if (isList(r)) {
-      if (shown !== r.key && known === wrote) { // else what the user has just settled would stand there as still to do
+      if (shown !== r.key) { // render cached list immediately; stale actionable cards stay suppressed/disabled until live state arrives
         current = null;
         draw();
       }
@@ -5246,6 +5375,7 @@ function onRouteTransition(oldHash = null) {
   if (location.hash === lastHandledHash && isOwnNavState(st) && st.entryId === lastHandledEntryId) return;
   const from = oldHash !== null ? oldHash : (navCurrent?.hash || "");
   bumpSeenEpoch();
+  if (mobileListOpen) setMobileListOpen(false, { skipFocus: true, skipSeen: true, skipShield: true });
   clearDrawnChat();
   saveViewPlace();
   const r = route();
@@ -5282,6 +5412,12 @@ function onRouteTransition(oldHash = null) {
 addEventListener("popstate", () => { if (location.hash === lastHandledHash) onRouteTransition(); });
 addEventListener("hashchange", (e) => onRouteTransition(new URL(e.oldURL).hash));
 document.addEventListener("click", (e) => {
+  if (phone.matches && Date.now() - panelClosedAt < PANEL_CLOSE_SHIELD_MS && main.contains(e.target)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+document.addEventListener("click", (e) => {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   const a = e.target?.closest?.('a[href^="#"]');
   if (!a) return;
@@ -5289,6 +5425,26 @@ document.addEventListener("click", (e) => {
   if (a.classList.contains("back") && phone.matches) {
     e.preventDefault();
     goBack(href || "#chats");
+    return;
+  }
+  if (mobileListOpen && phone.matches && a.closest(".sidebar")) {
+    if (a.id === "brand-home") {
+      e.preventDefault();
+      return;
+    }
+    const dest = routeOfHash(href), cur = route();
+    if (isSameDestination(href) || (cur.screen === "chat" && dest.screen === "chat" && dest.id === cur.id)) {
+      e.preventDefault();
+      setMobileListOpen(false);
+      if (dest.message) {
+        sought = String(dest.message);
+        if (state) draw(true);
+        if (/^[DCRP]-/.test(dest.message)) jump(dest.message);
+      }
+      return;
+    }
+    setMobileListOpen(false, { skipFocus: true, skipSeen: true, skipShield: true });
+    pendingNavOrigin = "list";
     return;
   }
   if (isSameDestination(href)) {
@@ -5301,7 +5457,17 @@ document.addEventListener("click", (e) => {
   else if (a.closest(".sidebar, .home-wrap")) pendingNavOrigin = "list";
   else if (navCurrent) pendingNavOrigin = navCurrent.type;
 });
-for (const width of [phone, wide]) width.addEventListener("change", () => state && draw(true));
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && mobileListOpen && !dialog.open) {
+    e.preventDefault();
+    setMobileListOpen(false, { skipShield: true });
+  }
+});
+phone.addEventListener("change", () => {
+  if (!phone.matches && mobileListOpen) setMobileListOpen(false, { skipFocus: true, skipShield: true });
+  if (state) draw(true);
+});
+wide.addEventListener("change", () => state && draw(true));
 document.addEventListener("visibilitychange", () => {
   bumpSeenEpoch();
   if (document.visibilityState === "visible") {
@@ -5325,6 +5491,7 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
 }, 500);
 $("give-open").addEventListener("click", giveDialog);
 $("settings-open").addEventListener("click", (e) => settingsDialog(e.currentTarget));
+$("mobile-list-close").addEventListener("click", () => setMobileListOpen(false));
 bindResizeHandles();
 initNav();
 refresh();

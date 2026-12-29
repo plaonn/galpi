@@ -92,7 +92,7 @@ class InstantRoute(Page):
                     dest = "#chats"
                     selector = "main .chats .chat-row" if width < 500 else "main .home-empty"
                     if width < 500:
-                        page.evaluate("() => document.querySelector('.head a.back').click()")
+                        page.evaluate("() => history.back()")
                     else:
                         page.evaluate("() => { location.hash = '#chats'; }")
                     page.wait_for_function(
@@ -138,7 +138,7 @@ class InstantRoute(Page):
                     )
 
                     if width < 500:
-                        page.locator(".head a.back").click()
+                        page.go_back()
                         page.locator("main .chats .chat-row").first.wait_for()
                         # Capture exact DOM node identity right after instant paint (before 250ms /api/state returns)
                         page.evaluate("() => { window.__rowRef = document.querySelector('main .chats .chat-row'); }")
@@ -272,7 +272,7 @@ class InstantRoute(Page):
                 page.wait_for_function("() => typeof window.__releaseDetail === 'function'")
 
                 # Immediately go back to #chats before detail responds
-                page.locator(".head a.back").click()
+                page.go_back()
                 page.locator("main .chats .chat-row").first.wait_for()
 
                 # Now release the stale in-flight detail response
@@ -326,10 +326,10 @@ class InstantRoute(Page):
                 # Let initial seen/state settle so only the post-back background revalidation hits 401
                 page.wait_for_function("() => !underway && !asking")
 
-                # Expire session for revalidation before returning to #chats (keep /api/wait from detaching .back mid-click)
+                # Expire session for revalidation before returning to #chats
                 self.web._logged_in = lambda request: request.url.path == "/api/wait"
                 try:
-                    page.locator(".head a.back").click()
+                    page.go_back()
                     page.wait_for_url("**/login", timeout=5000)
                     self.assertTrue(page.url.endswith("/login"))
                 finally:
@@ -349,7 +349,7 @@ class InstantRoute(Page):
 
                 # Simulate offline network failure on /api/state and detail
                 page.route("**/api/**", lambda route: route.abort())
-                page.locator(".head a.back").click()
+                page.go_back()
                 # Cached list renders immediately and is NOT wiped by failed /api/state
                 page.locator("main .chats .chat-row").first.wait_for()
                 page.locator("body.offline").wait_for()
@@ -393,7 +393,7 @@ class InstantRoute(Page):
                 page.evaluate(f"() => {{ location.hash = '#chat/{unseen}'; }}")
                 page.wait_for_function("() => typeof window.__failDetail === 'function'")
                 page.evaluate("() => { window.__countingBack = true; }")
-                page.locator(".head a.back").click()
+                page.go_back()
                 page.locator("main .chats .chat-row").first.wait_for()
                 page.wait_for_function("() => window.__backStateDone >= 1")
                 page.evaluate("() => window.__failDetail()")
@@ -513,7 +513,7 @@ class InstantRoute(Page):
                       };
                     }"""
                 )
-                page.evaluate("() => document.querySelector('.head a.back').click()")
+                page.evaluate("() => history.back()")
                 page.locator("main .chats .chat-row").first.wait_for()
                 self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
                 self.assertAlmostEqual(page.evaluate("() => document.querySelector('main .scroll').scrollTop"), list_scroll, delta=2)
@@ -565,7 +565,7 @@ class InstantRoute(Page):
                 page.evaluate(self.HOLD)
                 name = f"그사이 갈래 {engine}"
                 self.below("H-1", name)
-                page.locator(".head a.back").click()
+                page.go_back()
                 page.wait_for_function("() => window.__held.length > 0")
                 row = page.locator(f'main .chat-row[href="#chat/{ids[1]}"]')
                 at = row.bounding_box()
