@@ -568,10 +568,10 @@ async function prefetchNext() {
         if (err.status === 404 || err.status === 403) purgeBranch(id);
         if (controller.signal.aborted || err.status === 503) {
           if (epoch === prefetchEpoch && eligibleBranch(chat(id))) prefetchQueue.set(path, item);
-        } else if (!err.status) { // a later state/online event can retry; no tight loop on an offline server
+        } else if (!err.status && !err.invalid) { // not reached: a later state/online event can retry; no tight loop on an offline server
           prefetchSignals.delete(id);
           return;
-        } else if (err.status >= 500 && epoch === prefetchEpoch) { // this branch waits; the others are still read
+        } else if ((err.invalid || err.status >= 500) && epoch === prefetchEpoch) { // this branch waits; the others are still read
           const count = (prefetchFailures.get(id)?.count ?? 0) + 1;
           prefetchFailures.set(id, { count, until: Date.now() + backoff(count - 1) });
           if (count < PREFETCH_TRIES) prefetchQueue.set(path, item);
@@ -609,15 +609,31 @@ async function api(path, body, signal, background = false) {
     }
   }
 }
-async function answerApi(path, body, signal, background, seq) {
-  const had = body === undefined ? answers.get(path) : null, write = body !== undefined, gen = cacheGen;
+/** A conversation's answer that can be used. Less than this is neither drawn nor kept. */
+const wholeChat = (d) => typeof d?.chat?.id === "string" && Array.isArray(d.messages) && d.messages.every((m) => m?.id !== undefined);
+/** The kept answer with a delta on it, or null where the two do not fit: nothing put together in part is used. */
+function patched(kept, delta) {
+  const { set, remove, messages } = delta ?? {};
+  if (!set || typeof set !== "object" || Array.isArray(set) || "messages" in set || !Array.isArray(remove) || remove.includes("messages")
+    || !Array.isArray(messages?.order) || !Array.isArray(messages.set)) return null;
+  const base = JSON.parse(kept), known = new Map(base.messages.map((m) => [m.id, m]));
+  for (const m of messages.set) known.set(m?.id, m);
+  if (!messages.order.every((id) => known.has(id))) return null;
+  for (const key of remove) delete base[key];
+  Object.assign(base, set);
+  base.messages = messages.order.map((id) => known.get(id));
+  return wholeChat(base) ? base : null;
+}
+/** full: asked without naming what is kept, after a delta to it could not be used. */
+async function answerApi(path, body, signal, background, seq, full = false) {
+  const had = body === undefined && !full ? answers.get(path) : null, write = body !== undefined, gen = cacheGen;
   if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
   const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
   try {
     r = await fetch(`/api/${path}`, write ? {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1", "X-Chat-Delta": "1" }), ...(background && { "X-Background": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
+    } : { cache: "no-store", signal, headers: { ...(had && { "If-None-Match": had.tag }), ...(path.startsWith("chats/") && { "X-Step-Homes": "1" }), ...(path.startsWith("chats/") && !full && { "X-Chat-Delta": "1" }), ...(background && { "X-Background": "1" }) } }); // Chrome lets a second question for the same address wait for the first answer otherwise
   } finally {
     if (write) { underway -= 1; noteWrite(path); if (!path.startsWith("seen/")) answeredWrites += 1; } // what was read is marked without the user's doing anything
   }
@@ -638,18 +654,17 @@ async function answerApi(path, body, signal, background, seq) {
   let text = await r.text();
   let data = {};
   try { data = JSON.parse(text); } catch { /* no words then */ }
-  if (r.ok && r.headers.get("X-Chat-Delta") === "1") {
-    if (!had) throw new Error("대화의 이전 내용을 확인할 수 없어요.");
-    const base = JSON.parse(had.text), delta = data, messages = new Map(base.messages.map((m) => [m.id, m]));
-    for (const m of delta.messages.set) messages.set(m.id, m);
-    for (const key of delta.remove) delete base[key];
-    Object.assign(base, delta.set);
-    base.messages = delta.messages.order.map((id) => {
-      if (!messages.has(id)) throw new Error("대화의 일부를 확인할 수 없어요.");
-      return messages.get(id);
-    });
-    data = base;
-    text = JSON.stringify(base);
+  if (r.ok && !write && path.startsWith("chats/")) {
+    const delta = r.headers.get("X-Chat-Delta") === "1", whole = delta ? had && patched(had.text, data) : wholeChat(data) && data;
+    if (!whole) {
+      const unusable = { path, invalid: true }; // answered, so the server is there: this conversation's trouble alone
+      if (delta && !full) { // read whole, once, as the same request: whatever is newer or was cleared meanwhile still wins
+        if (background && Date.now() < busyUntil) Object.assign(unusable, { status: 503 });
+        else return answerApi(path, body, signal, background, seq, true);
+      }
+      throw Object.assign(new Error("대화 내용을 확인할 수 없어요."), unusable);
+    }
+    if (delta) { data = whole; text = JSON.stringify(whole); }
   }
   if (r.ok && body !== undefined && !/^(seen|say)\//.test(path)) wrote += 1;
   // The list panel shows the lists before the new state is here: one the server has just taken to be hidden is not shown in them again.

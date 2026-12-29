@@ -294,5 +294,140 @@ class Asked(test_ui.Page):
         self.assertEqual(len(tries), 3, "nothing about it changed")
 
 
+# What a delta can be that cannot be put together with what was kept.
+BAD_DELTAS = {
+    "a message that is nowhere": '{"set":{},"remove":[],"messages":{"order":[999999],"set":[]}}',
+    "cut short": '{"set":{',
+    "no messages": '{"set":{},"remove":[]}',
+    "nothing set": '{"remove":[],"messages":{"order":[],"set":[]}}',
+    "messages replaced": '{"set":{"messages":"x"},"remove":[],"messages":{"order":[],"set":[]}}',
+    "chat taken away": '{"set":{},"remove":["chat"],"messages":{"order":[],"set":[]}}',
+}
+
+
+@unittest.skipUnless(test_ui.sync_playwright, "playwright is not installed")
+class BadDelta(test_ui.Page):
+    """A successful answer that cannot be used is that branch's trouble alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.c.state()
+        self.bad, self.good = self.below("H-1", "합성 깨진 갈래"), self.below("H-1", "합성 성한 갈래")
+        for branch in (self.bad, self.good):
+            self.c.say(branch, "합성 처음 말", cards=[])
+        self.page = page = self.browser.new_page()
+        self.addCleanup(page.close)
+        page.set_default_timeout(8000)
+        page.goto(self.url + "#chat/H-1")
+        page.locator(".composer [type=submit]:not([disabled])").wait_for()
+        page.wait_for_function("ids => ids.every(id => answers.has(`chats/${id}`)) && !asking && !prefetching && !prefetchQueue.size", arg=[self.bad, self.good])
+        self.asked = []  # (when, asked as a delta)
+
+    def route(self, delta, full=None):
+        """delta, full: the body a successful answer of the bad branch is given in place of the server's; None leaves a full one alone."""
+        def answer(route):
+            as_delta = route.request.headers.get("x-chat-delta") == "1"
+            self.asked.append((time.monotonic(), as_delta))
+            body = delta if as_delta else full
+            if body is None:
+                return route.continue_()
+            if body is False:
+                return route.abort()
+            route.fulfill(status=200, body=body, headers={"content-type": "application/json", "etag": '"synthetic"'} | ({"x-chat-delta": "1"} if as_delta else {}))
+
+        self.page.route(f"**/api/chats/{self.bad}", answer)
+
+    def change(self):
+        for branch in (self.bad, self.good):
+            self.c.say(branch, "합성 다음 말", cards=[])
+        self.page.evaluate("() => refresh()")
+
+    def held(self, branch, words="합성 다음 말"):
+        return self.page.evaluate("([id, words]) => answers.get(`chats/${id}`).text.includes(words)", [branch, words])
+
+    def wait_held(self, branch):
+        self.page.wait_for_function("id => answers.get(`chats/${id}`).text.includes('합성 다음 말')", arg=branch)
+
+    def test_it_is_read_whole_once_and_the_next_branch_is_read(self):
+        for name, body in BAD_DELTAS.items():
+            with self.subTest(name):
+                self.page.unroute_all()
+                del self.asked[:]
+                self.route(body)
+                out = self.page.evaluate("id => api(`chats/${id}`, undefined, undefined, true).then((d) => [d.chat.id, d.messages.length], (e) => e.message)", self.bad)
+                self.assertEqual(out, [self.bad, len(self.c.show(self.bad)["messages"])])
+                self.assertEqual([as_delta for _, as_delta in self.asked], [True, False])
+                self.assertTrue(self.page.evaluate("id => JSON.parse(answers.get(`chats/${id}`).text).chat.id === id", self.bad))
+        self.page.unroute_all()
+        del self.asked[:]
+        self.route(BAD_DELTAS["a message that is nowhere"])
+        self.change()
+        self.wait_held(self.good)
+        self.wait_held(self.bad)
+        self.assertEqual([as_delta for _, as_delta in self.asked], [True, False])
+
+    def test_one_that_stays_unusable_is_tried_a_few_times_and_nothing_of_it_is_kept(self):
+        self.route(BAD_DELTAS["a message that is nowhere"], full="{}")
+        self.change()
+        self.wait_held(self.good)  # without another state answer
+        self.page.wait_for_timeout(8000)
+        self.assertEqual([as_delta for _, as_delta in self.asked], [True, False] * 3)
+        whole = [when for when, as_delta in self.asked if as_delta]
+        self.assertGreaterEqual(whole[1] - whole[0], .9)
+        self.assertGreaterEqual(whole[2] - whole[1], 1.9)
+        self.assertFalse(self.held(self.bad))
+        self.assertTrue(self.held(self.bad, "합성 처음 말"))
+
+    def test_a_server_that_cannot_be_reached_for_the_whole_one_stops_everything_quietly(self):
+        warmed = []
+        self.page.on("request", lambda r: warmed.append(r.url) if r.headers.get("x-background") else None)
+        self.route(BAD_DELTAS["no messages"], full=False)
+        self.change()
+        self.page.wait_for_timeout(3000)
+        self.assertEqual([as_delta for _, as_delta in self.asked], [True, False])
+        self.assertEqual(len(warmed), 2, warmed)
+        self.assertFalse(self.held(self.good))
+
+    def test_the_whole_one_waits_while_the_server_asks_to_be_left_alone(self):
+        waiting = []
+        self.page.route(f"**/api/chats/{self.bad}", lambda r: waiting.append(r))
+        self.change()
+        for _ in range(100):
+            if waiting:
+                break
+            self.page.wait_for_timeout(50)
+        self.page.evaluate("() => { busyUntil = Date.now() + 2500; }")
+        self.route(BAD_DELTAS["no messages"])  # for those from now on; the held one stays held
+        began = time.monotonic()
+        waiting[0].fulfill(status=200, body="{}", headers={"content-type": "application/json", "x-chat-delta": "1"})
+        self.wait_held(self.bad)
+        self.assertGreaterEqual(min(when for when, as_delta in self.asked if not as_delta) - began, 2.3, self.asked)
+
+    def test_it_does_not_replace_a_newer_answer_nor_outlast_a_cleared_cache(self):
+        for what in ("newer", "cleared"):
+            with self.subTest(what):
+                self.page.unroute_all()
+                waiting = []
+                self.page.route(f"**/api/chats/{self.bad}", lambda r: r.fulfill(status=200, body="{}", headers={"content-type": "application/json", "x-chat-delta": "1"}) if r.request.headers.get("x-chat-delta") else waiting.append(r))
+                self.page.evaluate("id => { window.__old = null; api(`chats/${id}`, undefined, undefined, true).then(() => { window.__old = 'done'; }, (e) => { window.__old = e.message; }); }", self.bad)
+                for _ in range(100):
+                    if waiting:
+                        break
+                    self.page.wait_for_timeout(50)
+                old = waiting[0].fetch()  # the whole one, as the server has it now
+                self.page.route(f"**/api/chats/{self.bad}", lambda r: r.continue_())  # for those from now on
+                if what == "newer":
+                    self.c.say(self.bad, "합성 더 새 말", cards=[])
+                    self.page.evaluate("id => api(`chats/${id}`)", self.bad)
+                else:
+                    self.page.evaluate("() => clearAnswers()")
+                waiting[0].fulfill(response=old)
+                self.page.wait_for_function("() => window.__old === 'done'")
+                if what == "newer":
+                    self.assertTrue(self.held(self.bad, "합성 더 새 말"))
+                else:
+                    self.assertFalse(self.page.evaluate("id => answers.has(`chats/${id}`)", self.bad))
+
+
 if __name__ == "__main__":
     unittest.main()
