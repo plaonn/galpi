@@ -186,17 +186,17 @@ class CombinedH144H145H146(test_ui.Page):
                 self.assertEqual(page.locator(".head p.path a").all_inner_texts(), ["현재부모"])
                 self.assertIn("원래 출발: 출발부모", page.locator(".head .origin-link").inner_text())
 
-                # Scroll 이동갈래 mid-read, hop via header assistant icon -> root H-1, then in-app Back -> 이동갈래 -> Back -> list
+                # Scroll 이동갈래 mid-read, hop via header assistant icon -> root H-1, then native Back -> 이동갈래 -> Back -> list
                 page.evaluate("() => { const sc = document.querySelector('#main .scroll'); sc.scrollTop = 200; }")
                 mid_top = page.evaluate("() => document.querySelector('#main .scroll').scrollTop")
                 self.press(page.locator(".head .head-root-link"))
                 page.locator(".head h1", has_text="elm").wait_for()
-                self.press(page.locator(".head a.back"))
+                page.go_back()
                 page.locator(".head h1", has_text="이동갈래").wait_for()
                 page.locator(".composer [type=submit]:not([disabled])").wait_for()
                 self.assertAlmostEqual(page.evaluate("() => document.querySelector('#main .scroll').scrollTop"), mid_top, delta=6)
 
-                self.press(page.locator(".head a.back"))
+                page.go_back()
                 page.locator(".home-wrap .chat-row").first.wait_for()
                 self.assertAlmostEqual(page.evaluate("() => document.querySelector('#main .scroll').scrollTop"), list_top, delta=6)
                 self.assertEqual(page.locator(".chat-row[aria-current]").count(), 0)
@@ -269,7 +269,7 @@ class CombinedH144H145H146(test_ui.Page):
                 page.locator(".head h1", has_text="조식").wait_for()
                 self.assertEqual(page.evaluate("() => localStorage.getItem('branches')"), folds_before)
                 if width < 500:
-                    self.press(page.locator(".head a.back"))
+                    page.go_back()
                     page.locator(".chats:visible .chat-row").first.wait_for()
 
                 # Compact mobile 56px row + 44x28 menu below title (no overlap) + target spacing + keyboard focus

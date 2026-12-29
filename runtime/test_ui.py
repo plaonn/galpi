@@ -2669,7 +2669,9 @@ class Aimed(Page):
                     self.assertLess(line.bounding_box()["height"], 30)  # one line, the rest cut off
                     self.fits(page)
                     path = page.locator(".head p.path")
-                    self.assertLessEqual(path.evaluate("(e) => e.getBoundingClientRect().right"), page.locator(".head button").first.bounding_box()["x"])
+                    toggle = page.locator(".head .list-toggle").bounding_box()  # the way to the list stands at the left
+                    self.assertGreaterEqual(path.evaluate("(e) => e.getBoundingClientRect().left"), toggle["x"] + toggle["width"])
+                    self.assertLessEqual(path.evaluate("(e) => e.getBoundingClientRect().right"), page.locator(".head button:not(.list-toggle)").first.bounding_box()["x"])
                     path.locator("a.up").last.click(trial=True)  # the one above can still be reached
                     self.assertTrue(page.get_by_role("button", name="갈래 메뉴").is_visible())
                     page.get_by_role("button", name="갈래 메뉴").click()
@@ -4187,7 +4189,7 @@ class HiddenAssistants(Page):
             group.wait_for()
             self.assertEqual(shown.count(), 0)
             page.goto(self.url + "#chats")
-            self.assertEqual(page.locator(".turn-assist:visible").count(), 0)
+            self.assertEqual(page.locator(".turn-assist:not(.is-empty):visible").count(), 0)
             diag = page.locator(".diag-fold:visible")
             diag.wait_for()
             if diag.get_attribute("open") is None:
