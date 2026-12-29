@@ -531,7 +531,7 @@ class Rows(Page):
                 page.locator(".chat-row:visible").first.wait_for()
                 self.assertEqual(names(), sorted(["elm", "lark"]))
                 row("elm").locator(".arrow").click()
-                row("elm").locator(".avatar").click()  # the face, the name or the key: the same conversation as ever
+                row("elm").locator(".chat-row").click()  # the name still leads to the root conversation
                 page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
                 self.assertTrue(page.url.endswith("#chat/H-1"))
                 page.go_back()

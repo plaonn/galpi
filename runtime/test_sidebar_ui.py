@@ -247,6 +247,51 @@ class Sidebar(SidebarBase):
         self.assertNotIn("provisional", next(c for c in self.c.state()["chats"] if c["id"] == first))
 
 
+class RootAvatarFold(SidebarBase):
+    names = {"elm", "lark"}
+
+    def test_avatar_folds_without_changing_root_navigation(self):
+        ids = self.grow("여행", ("숙소", "여행"))
+        for chat in ids.values():
+            self.c.seen(chat, 1 << 40)
+        for width in (390, 1280):
+            with self.subTest(width=width):
+                page, errors, row = self.open_at(width)
+                root = lambda: row("elm")
+                button = lambda: root().locator('[data-fold="H-1"]')
+                self.assertEqual((button().get_attribute("aria-expanded"), button().locator(".avatar").count(), root().locator(".root-fold-indicator").count()), ("true", 1, 0))
+                self.assertTrue(button().get_attribute("aria-label"))
+                self.assertEqual((row("lark").locator(".avatar").count(), row("lark").locator("[data-fold]").count()), (1, 0))
+                self.assertEqual(root().locator(".acts button").count(), 3)
+                if width < 500:
+                    button().tap()
+                else:
+                    button().focus(); page.keyboard.press("Enter")
+                    self.assertEqual(page.evaluate("document.activeElement.dataset.fold"), "H-1")
+                self.assertEqual((button().get_attribute("aria-expanded"), root().locator(".root-fold-indicator").count(), row("여행").count()), ("false", 1, 0))
+                page.reload(); button().wait_for()
+                self.assertEqual((button().get_attribute("aria-expanded"), root().locator(".root-fold-indicator").count()), ("false", 1))
+                page.goto(self.url + f"#chat/{ids['숙소']}")
+                page.locator(".head h1").wait_for()
+                if width >= 500:
+                    self.assertEqual((button().get_attribute("aria-expanded"), row("숙소").count()), ("false", 1))
+                header = page.locator(".head .head-root-link")
+                header.tap() if width < 500 else header.click()
+                page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
+                self.assertTrue(page.url.endswith("#chat/H-1"))
+                page.goto(self.url + "#chats"); button().wait_for(); button().click()
+                root().locator(".chat-row").click()
+                page.locator(".head h1", has_text=re.compile("^elm$")).wait_for()
+                self.assertTrue(page.url.endswith("#chat/H-1"))
+                self.assertEqual(errors, [])
+                page.context.close()
+
+
+@unittest.skipUnless(sync_playwright, "playwright is not installed")
+class RootAvatarFoldInWebKit(RootAvatarFold):
+    engine = "webkit"
+
+
 class FoldedAndPinned(SidebarBase):
     def test_a_folded_one_lists_what_needs_the_user_and_what_is_pinned_once_each(self):
         ids = self.grow("여행", ("숙소", "여행"), ("조식", "숙소"), ("창가", "숙소"), ("맛집", "여행"), ("교통", "여행"))
