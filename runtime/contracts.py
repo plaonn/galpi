@@ -161,13 +161,37 @@ class Contracts:
         self.s._log(db, now, me, f"T-{ident}", "업무 범위", 1, plan=plan.model_dump(),
                     sources=sorted(m["id"] for m in asked), chat=t["chat"], worker=me, **({"origin": origin} if origin else {}))
 
-    def _held_task(self, db, now, me, chat, ref, turn, words=()):
-        """words: the messages a reply answers. A task put into a branch is held where it was asked for only towards that request."""
+    def _rooted(self, db, t, me):
+        """A task of mine with its contract and the moves, all borne out, from where it was taken on to where it is. None without them."""
+        plan = plan_for(db, t["id"])
+        if not plan or not plan["worker"] == t["worker"] == me:
+            return None
+        try:
+            path = self._task_path(db, t)
+        except Refused:  # a line not borne out holds nothing elsewhere; the caller says what it refuses
+            return None
+        return (plan, path) if (path[0]["was"] if path else t["chat"]) == plan["chat"] else None
+
+    def _asked_here(self, db, t, me, chat, words):
+        """Are these words the very ones a since moved task was taken on with, in the conversation that was in?"""
+        root = self._rooted(db, t, me)
+        return bool(root and root[0]["chat"] == chat and set(words) <= set(root[0]["sources"]))
+
+    def _moved_apart(self, db, t, other, me):
+        """Were two tasks taken on in one place, and has a move since set them apart?"""
+        a, b = self._rooted(db, t, me), self._rooted(db, other, me)
+        where = lambda plan: (plan["chat"], (plan.get("origin") or {}).get("chat"))
+        return bool(a and b and (a[1] or b[1]) and where(a[0]) == where(b[0]))
+
+    def _held_task(self, db, now, me, chat, ref, turn, words=(), beside=None):
+        """words: the messages a reply answers. A task put into a branch, or moved from where it was taken on, is held there only
+        towards that request. beside: a task whose result names this one as its follow-up; a move may have set the two apart."""
         require(ref and turn)
         t = self.s._row(db, "tasks", ref, "T")
         self.s._my_turn(t, me, turn)
         origin = words and self._origin_of(db, t, self._asked(db, t["id"]))
-        require((t["chat"] == chat or origin and origin["chat"] == chat and set(words) <= set(origin["messages"]))
+        require((t["chat"] == chat or origin and origin["chat"] == chat and set(words) <= set(origin["messages"])
+                 or words and self._asked_here(db, t, me, chat, words) or beside and self._moved_apart(db, t, beside, me))
                 and t["worker"] == me and t["acked_at"] is not None
                 and (t["next_check"] or 0) > now, "지금 이 대화에서 맡고 있는 작업과 차례를 확인하세요.")
         return t
@@ -413,7 +437,7 @@ class Contracts:
             require(r.pending and r.follow_up == "review", "남은 항목을 적고 사용자 검수로 넘기세요.")
         require(r.follow_up.startswith("T-") == bool(r.follow_turn))
         if r.follow_turn:
-            other = self._held_task(db, now, me, t["chat"], r.follow_up, r.follow_turn)
+            other = self._held_task(db, now, me, t["chat"], r.follow_up, r.follow_turn, beside=t)
             require(other["id"] != t["id"] and other["requester"] == USER and
                     set(r.sources).intersection(m["id"] for m in self._asked(db, other["id"])))
         if complete:

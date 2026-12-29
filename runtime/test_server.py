@@ -907,6 +907,17 @@ class Live(unittest.TestCase):
         self.assertEqual(send("place/" + task, to=other, **{"from": way["chat"]}, turn=1, seen=0).status_code, 200)
         classify(task)
         self.assertEqual(self.ok("elm", "done", **report)["task"]["result"], "completed")
+        send("say/" + home["elm"], text="설계를 다시 검토해 줘")  # still unanswered when the work moves on
+        asked = read(home["elm"])
+        task = self.ok("elm", "create_task", user_messages=[asked], title=f"재검토 {asked}", goal="g", done_when="d", worker="elm",
+                       next_check="2099-01-01T00:00:00+09:00", contract=dict(v=1, scope="delivery", outside="none", review="unknown"))["task"]["id"]
+        got = self.ok("elm", "get_record", ref=task)
+        self.assertEqual(send("place/" + task, to=other, **{"from": got["chat"]}, turn=1, seen=0).status_code, 200)
+        held = dict(chat=home["elm"], messages=[asked], result="answered", text="옮긴 곳에서 이어 볼게요", task=task,
+                    contract=dict(v=1, responsibility="held", turn=1))
+        self.assertTrue(self.call("elm", ("reply", held | {"contract": dict(v=1, responsibility="held", turn=2)}))[0].isError)
+        self.assertEqual(self.ok("elm", "reply", **held)["chat"], home["elm"])
+        self.assertEqual(self.ok("elm", "get_record", ref=task)["chat"], other)
 
     def test_what_kind_of_work_it_is_is_said_over_the_wire(self):
         client = self.browser()

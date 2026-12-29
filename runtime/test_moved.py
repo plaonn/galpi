@@ -454,6 +454,111 @@ class Reported(ReportCase):
         self.assertEqual((len({x["message"] for x in out}), sum(bool(x.get("already_done")) for x in out), self.actions(self.task).count("끝냄")), (1, 3, 1))
 
 
+class Held(ReportCase):
+    """A request left unanswered where it was made, after its work moved on."""
+
+    def registered(self, title="설계 검토", chat=None, source=None, review="unknown"):
+        if source is None:
+            source = self.word(ASK, chat or self.a)
+        task = self.c.register("elm", [source], title, "목표", "기준", "elm", next_check=self.at(5),
+                               contract=PLAN | {"review": review})["task"]["id"]
+        return task, source
+
+    def hold(self, chat, words, task, turn=1):
+        return self.c.reply("elm", chat, words, "맡고 있어요.", "answered", task=task,
+                            contract=dict(v=1, responsibility="held", turn=turn))
+
+    def not_held(self, *args, **more):
+        before = self.rows()
+        with self.assertRaises(Refused):
+            self.hold(*args, **more)
+        self.assertEqual(self.rows(), before)
+
+    def test_the_very_request_is_answered_where_it_was_made(self):
+        for ways in (("b",), ("b", "c_")):
+            with self.subTest(ways):
+                self.setUp()
+                task, source = self.registered()
+                for way in ways:
+                    self.move(getattr(self, way), task=task)
+                out = self.hold(self.a, [source], task)
+                self.assertEqual((out["chat"], self.c.task(task)["chat"]), (self.a, getattr(self, ways[-1])))
+                self.assertFalse(self.c.read(self.a)["waiting"])
+                self.assertEqual(self.s.get(task)["state"], "open")  # nothing is submitted or reviewed by it
+
+    def test_only_those_words_there_in_the_present_turn_and_hands(self):
+        task, source = self.registered()
+        self.move(self.b, task=task)
+        later = self.word("나중에 덧붙인 말", self.a)
+        self.not_held(self.a, [later], task)
+        self.not_held(self.a, [source, later], task)
+        self.move(self.c_, task=task)
+        self.not_held(self.b, [self.word("지나온 곳의 말", self.b)], task)
+        self.not_held(self.a, [source], task, turn=2)
+        elsewhere = self.c.start("elm", "x", title="다른 시작")["id"]
+        self.c.reply("elm", elsewhere, [self.c.read(elsewhere)["waiting"][-1]["id"]], "네.", "answered")
+        other, _ = self.registered("딴 데서 맡은 일", chat=elsewhere)
+        self.move(self.b, task=other)
+        self.not_held(self.a, [source], other)
+
+    def test_a_line_that_is_not_borne_out_answers_nothing_elsewhere(self):
+        task, source = self.registered()
+        self.task = task
+        self.forge(row=False)
+        self.not_held(self.a, [source], task)
+
+    def test_the_request_answered_after_a_move_leaves_the_task_reportable_as_before(self):
+        source = self.word(ASK, self.a)
+        task = self.c.register("elm", [source], "설계 검토", "목표", "기준", "elm", next_check=self.at(5),
+                               report_only=True, contract=PLAN | {"review": "report"})["task"]["id"]
+        self.task, self.source, self.kind = task, source, "delivery"
+        self.classify(task)
+        self.ask_move(self.b)
+        self.held_back("미답")
+        self.hold(self.a, [source], task)
+        self.classify(task)
+        self.assertEqual(self.report()["task"]["state"], "closed")
+
+    def follow(self, task, source, next_one):
+        if any(m["id"] == source for m in self.c.read(self.a)["waiting"]):
+            self.hold(self.a, [source], task)
+        return self.c.done("elm", task, 1, "completed", SUMMARY, PROOF, contract=result(source, follow_up=next_one, follow_turn=1))
+
+    def test_a_follow_up_taken_on_in_the_same_place_may_have_moved_apart(self):
+        for moved in ("first", "follow-up", "both"):
+            with self.subTest(moved):
+                self.setUp()
+                task, source = self.registered()
+                next_one, _ = self.registered("후속 확인", source=source)
+                if moved != "follow-up":
+                    self.move(self.b, task=task)
+                if moved != "first":
+                    self.move(self.c_, task=next_one)
+                out = self.follow(task, source, next_one)["task"]
+                self.assertEqual((out["holder"], out["state"]), ("user", "open"))  # the ordinary review, as ever
+                self.c.act(task, out["turn"], "accept")
+                self.assertEqual(self.s.get(task)["state"], "closed")
+
+    def test_no_follow_up_from_another_place_or_over_a_line_not_borne_out(self):
+        task, source = self.registered()
+        elsewhere = self.c.start("elm", "x", title="다른 시작")["id"]
+        self.c.reply("elm", elsewhere, [self.c.read(elsewhere)["waiting"][-1]["id"]], "네.", "answered")
+        other, _ = self.registered("딴 데서 맡은 일", chat=elsewhere)
+        self.hold(self.a, [source], task)
+        self.move(self.b, task=task)
+        before = self.rows()
+        with self.assertRaisesRegex(Refused, "차례"):
+            self.follow(task, source, other)
+        self.assertEqual(self.rows(), before)
+        next_one, _ = self.registered("후속 확인", source=source)
+        self.task = next_one
+        self.forge(to=self.c_, event=False)
+        before = self.rows()
+        with self.assertRaisesRegex(Refused, "차례"):
+            self.follow(task, source, next_one)
+        self.assertEqual(self.rows(), before)
+
+
 def program(seed):
     """Deterministic: what is said, answered, classified, noted and moved. Places are letters: the task is taken on in `a`, may be
     moved between a, b and c, and is never in d. Words are named by their order, which is the same in both runs. Everything is first
