@@ -46,15 +46,15 @@ class Trace:
 
 
 class _Stage:
-    def __init__(self, trace, name):
-        self.trace, self.name = trace, name
+    def __init__(self, trace, name, counts=True):
+        self.trace, self.name, self.counts = trace, name, counts
 
     def __enter__(self):
         self.began = time.monotonic()
 
     def __exit__(self, kind, error, tb):
         self.trace.add(self.name, time.monotonic() - self.began)
-        if self.name == "db_lock" and kind is None:
+        if self.name == "db_lock" and kind is None and self.counts:
             self.trace.tx += 1
         elif self.name == "db_read":
             self.trace.reads += 1
@@ -62,10 +62,11 @@ class _Stage:
             self.trace.failed = self.name  # which step, never what it said
 
 
-def stage(name):
-    """Time a block as part of the request being served, if any is being timed. name is one of STAGES."""
+def stage(name, counts=True):
+    """Time a block as part of the request being served, if any is being timed. name is one of STAGES.
+    counts=False: time of a step that is counted elsewhere, as waiting one's turn before a transaction is."""
     trace = _current.get()
-    return _nothing if trace is None else _Stage(trace, name)
+    return _nothing if trace is None else _Stage(trace, name, counts)
 
 
 def route(name):

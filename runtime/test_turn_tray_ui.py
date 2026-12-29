@@ -35,6 +35,15 @@ class TurnTray(SidebarBase):
         while self.asked:
             self.c.withdraw_request("elm", self.asked.pop(), "필요 없어졌어요")
 
+    def told(self, page):
+        """Everything asked and withdrawn so far, drawn. One more answer may not be it: the screen can take one it had asked for between two writes."""
+        count = lambda: page.evaluate("document.querySelector('#my-turn .count')?.textContent")
+        for _ in range(3):
+            self.again(page)
+            if count() == f"{len(self.asked)}건":
+                break
+        self.assertEqual(count(), f"{len(self.asked)}건")
+
     def scroll(self, page, where):
         page.evaluate("(w) => { const l = document.getElementById('chats'); l.scrollTop = w * (l.scrollHeight - l.clientHeight); }", where)
         page.wait_for_timeout(50)
@@ -52,11 +61,11 @@ class TurnTray(SidebarBase):
                 place = page.evaluate(PLACE)
                 for n in (1, 5):
                     self.ask(n)
-                    self.again(page)
+                    self.told(page)
                     self.assertEqual(page.evaluate(PLACE), place, f"+{n}")
                 self.assertGreater(page.evaluate(SIZES)["tray"], 150)
                 self.withdraw()
-                self.again(page)
+                self.told(page)
                 page.locator("#my-turn.is-empty").wait_for()
                 self.assertEqual(page.evaluate(PLACE), place, "none left")
         self.assertEqual((errors, page.url.split("#")[1]), ([], "chats"))
@@ -68,7 +77,7 @@ class TurnTray(SidebarBase):
         self.scroll(page, 1)
         place = page.evaluate(PLACE)
         self.withdraw()
-        self.again(page)
+        self.told(page)
         self.assertEqual(page.evaluate(PLACE), place)
         room = lambda: page.evaluate("parseFloat(document.getElementById('chats').style.getPropertyValue('--hold')) || 0")
         self.assertGreater(room(), 0)
@@ -82,7 +91,7 @@ class TurnTray(SidebarBase):
         self.assertEqual(page.evaluate("document.getElementById('chats').scrollTop"), 0)
         self.assertEqual(room(), 0)
         self.ask(3)
-        self.again(page)
+        self.told(page)
         self.scroll(page, 1)
         last = page.locator("#chats .chat-row").last.bounding_box()
         self.assertLessEqual(last["y"] + last["height"], page.locator("#my-turn").bounding_box()["y"])
@@ -120,13 +129,13 @@ class TurnTray(SidebarBase):
         foot = page.evaluate("document.activeElement.getBoundingClientRect().bottom")
         self.assertAlmostEqual(foot, page.evaluate("document.getElementById('chats').getBoundingClientRect().bottom"), delta=2)
         self.ask(5)
-        self.again(page)
+        self.told(page)
         self.assertLess(page.evaluate("document.getElementById('chats').getBoundingClientRect().bottom"), foot)  # where the row was is the tray now
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), target)
         self.assertTrue(page.evaluate("document.activeElement.getBoundingClientRect().bottom <= document.getElementById('chats').getBoundingClientRect().bottom + 1"))
         page.locator("#my-turn .turn-row").first.focus()
         self.withdraw()
-        self.again(page)
+        self.told(page)
         self.assertEqual(page.evaluate("document.activeElement.id"), "my-turn")
         self.assertEqual(errors, [])
         page.context.close()
@@ -188,12 +197,12 @@ class TurnTrayInListPanel(TurnTray):
                 before = page.evaluate(self.PANEL)
                 self.assertLessEqual(before["height"], 48)
                 self.ask(5)
-                self.again(page)
+                self.told(page)
                 grown = page.evaluate(self.PANEL)
                 self.assertEqual((grown["at"], grown["y"], grown["bottom"]), (before["at"], before["y"], 700))
                 self.assertGreater(grown["height"], 150)
                 self.withdraw()
-                self.again(page)
+                self.told(page)
                 page.locator("#my-turn.is-empty").wait_for()
                 after = page.evaluate(self.PANEL)
                 self.assertEqual((after["at"], after["y"], after["height"]), (before["at"], before["y"], before["height"]))
@@ -225,12 +234,12 @@ class TurnTrayInListPanel(TurnTray):
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), rows.nth(25).get_attribute("href"))
         # a row just above the tray, which then grows over where it was
         self.withdraw()
-        self.again(page)
+        self.told(page)
         page.evaluate("() => { const s = document.getElementById('sidebar'); s.scrollTop += document.activeElement.getBoundingClientRect().bottom - document.getElementById('my-turn').getBoundingClientRect().top; }")
         target = page.evaluate("document.activeElement.getAttribute('href')")
         foot = page.evaluate("document.activeElement.getBoundingClientRect().bottom")
         self.ask(5)
-        self.again(page)
+        self.told(page)
         self.assertLess(page.evaluate(self.PANEL)["top"], foot)
         self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), target)
         self.assertLessEqual(page.evaluate(self.UNDER), 1)

@@ -596,6 +596,8 @@ syntax    web.py:Web._logged_in  re.fullmatch*1
 syntax    web.py:Web._numbered  re.fullmatch*1
 syntax    web.py:Web._version_history  re.fullmatch*2
 syntax    web.py:Web.upload  re.fullmatch*1
+syntax    view_marks.py:<module>  re.compile*1
+syntax    view_marks.py:shown  _NAMED.fullmatch*2
 syntax    work_view.py:<module>  re.compile*1
 syntax    work_view.py:page  CURSOR.fullmatch*1
 migration review_migration.py:<module>  re.compile*6
