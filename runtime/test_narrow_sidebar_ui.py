@@ -111,6 +111,8 @@ class NarrowSidebarRows(SidebarBase):
             "(w) => Math.round(document.querySelector('#sidebar').getBoundingClientRect().width) === w",
             arg=target,
         )
+        # ResizeObserver applies row tiers before paint; wait for that paint.
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
     def age_all(self, hours=23):
         delta = hours * 3600
@@ -212,6 +214,58 @@ class NarrowSidebarRows(SidebarBase):
         }
         self.assertEqual(after_state, before_state)
         self.assertEqual(seen_calls, [])
+
+    def test_first_paint_and_boundary_time_fit_without_row_containment(self):
+        names = [f"검증갈래{i:02d} 충분히 긴 합성 이름" for i in range(1, 13)]
+        ids = self.grow(names[0], *[(b, a) for a, b in zip(names, names[1:])])
+        for name, cid in ids.items():
+            if name is not None:
+                self.c.pin(cid, True)
+        self.age_all(hours=23)
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 850})
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.add_init_script("""(() => {
+          window.firstRows = [];
+          window.observedRows = new Set();
+          const observe = ResizeObserver.prototype.observe, unobserve = ResizeObserver.prototype.unobserve;
+          ResizeObserver.prototype.observe = function(el, ...args) { if (el.matches('.branch-row')) window.observedRows.add(el); return observe.call(this, el, ...args); };
+          ResizeObserver.prototype.unobserve = function(el) { window.observedRows.delete(el); return unobserve.call(this, el); };
+          document.addEventListener('DOMContentLoaded', () => {
+            new MutationObserver(changes => {
+              const added = changes.flatMap(c => [...c.addedNodes]).filter(n => n.nodeType === 1);
+              const rows = added.flatMap(n => [...(n.matches('.branch-row') ? [n] : []), ...n.querySelectorAll('.branch-row')]);
+              if (rows.length) requestAnimationFrame(() => {
+                for (const row of rows) if (row.isConnected && row.getBoundingClientRect().width) {
+                  const w = row.getBoundingClientRect().width;
+                  window.firstRows.push({w, compact: row.classList.contains('row-w264'), container: getComputedStyle(row).containerType});
+                }
+              });
+            }).observe(document.body, {childList: true, subtree: true});
+          });
+        })()""")
+        page.goto(self.url + "#chats")
+        page.locator(".chat-row:visible").first.wait_for()
+        page.wait_for_function("() => window.firstRows.length > 0")
+        first = page.evaluate("window.firstRows")
+        self.assertTrue(any(r["w"] <= 264 for r in first), first)
+        self.assertTrue(all(r["compact"] == (r["w"] <= 264) and r["container"] == "normal" for r in first), first)
+        # A 235px row used to retain all three controls with too little time space.
+        target = page.locator(".branch-row").filter(has=page.locator("strong", has_text=names[3])).first
+        width = target.bounding_box()["width"]
+        self.assertTrue(225 <= width <= 245, width)
+        target.locator("time").evaluate("e => e.style.fontSize = '20px'")
+        audit = next(r for r in page.evaluate(ROW_AUDIT) if r["name"] == names[3])
+        self.assertEqual(audit["issues"], [], audit)
+        fits = target.locator("time").evaluate("""e => {
+          const p = e.parentElement.getBoundingClientRect();
+          const range = document.createRange(); range.selectNodeContents(e.lastElementChild);
+          return [...range.getClientRects()].every(r => r.left >= p.left - .5 && r.right <= p.right + .5);
+        }""")
+        self.assertTrue(fits)
+        self.c.pin(ids[names[3]], False)
+        self.again(page)
+        page.wait_for_function("() => window.observedRows.size > 0 && [...window.observedRows].every(e => e.isConnected)")
 
     def test_compact_actions_hover_focus_no_shift_and_menu_actions_preserve_data(self):
         ids = self.grow("상위갈래", ("중간갈래", "상위갈래"), ("깊은갈래", "중간갈래"))

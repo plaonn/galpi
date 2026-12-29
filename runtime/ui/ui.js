@@ -5537,6 +5537,50 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
 $("give-open").addEventListener("click", giveDialog);
 $("settings-open").addEventListener("click", (e) => settingsDialog(e.currentTarget));
 $("mobile-list-close").addEventListener("click", () => setMobileListOpen(false));
+// A row's width is fixed by its tree indentation, not by the tiers below. Keeping
+// size containment off rows also lets WebKit preserve the mobile panel's scroll.
+const responsiveRows = new Set();
+const rowWidths = [264, 234, 230, 200, 162, 142, 132];
+function setResponsiveWidth(el, width) {
+  if (!width) return; // a hidden panel will be measured when it becomes visible
+  if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
+  else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
+}
+const responsiveWatch = new ResizeObserver((entries) => {
+  for (const entry of entries) if (entry.target.isConnected) setResponsiveWidth(entry.target, entry.contentRect.width);
+});
+function responsiveNodes(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  return [...(node.matches(".chats, .branch-row") ? [node] : []), ...node.querySelectorAll(".chats, .branch-row")];
+}
+function watchResponsive(nodes) {
+  const fresh = nodes.filter((el) => el.isConnected && !responsiveRows.has(el));
+  // Read the whole batch before writing any classes. Mutation observers run
+  // before paint, so newly drawn rows do not first appear in the wide layout.
+  const lists = fresh.filter((el) => el.classList.contains("chats"));
+  const rows = fresh.filter((el) => !el.classList.contains("chats"));
+  const measure = (el) => {
+    const rect = el.getBoundingClientRect();
+    if (!el.classList.contains("chats")) return rect.width;
+    const css = getComputedStyle(el);
+    return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
+  };
+  const listWidths = lists.map(measure);
+  lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
+  const widths = rows.map(measure);
+  rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
+}
+new MutationObserver((changes) => {
+  const added = new Set(), removed = new Set();
+  for (const change of changes) {
+    for (const node of change.addedNodes) for (const el of responsiveNodes(node)) added.add(el);
+    for (const node of change.removedNodes) for (const el of responsiveNodes(node)) removed.add(el);
+  }
+  for (const el of removed) if (!el.isConnected && responsiveRows.delete(el)) responsiveWatch.unobserve(el);
+  watchResponsive([...added]);
+}).observe(document.body, { childList: true, subtree: true });
+watchResponsive(responsiveNodes(document.body));
 bindResizeHandles();
 initNav();
 refresh();
