@@ -55,6 +55,7 @@ import look_back
 from look_back import DECIDED
 import recovery
 import review as rv
+import view_marks
 from kept import Told
 from branches import SHOWN_UNCONFIRMED, Branches
 from work_view import WorkView
@@ -537,6 +538,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         with closing(store._connect()) as db:
             prepare(db)
             rv.initialize(db, int(store.clock()))
+        self.marks = view_marks.attach(store)  # TEMP triggers on Store's kept writer; zero persistent schema objects
         store.on_reassign = self._follow
         store.on_succeed = self._follow_succeed
 
@@ -3786,6 +3788,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def show(self, ref, since=None):
         """The latest 300 messages, or as far back as `since` with a few before it."""
         self._ready()  # before the transaction: what may be shown of sent files depends on it
+        upto = self.marks.upto()  # before BEGIN, so any concurrent write not in this snapshot has seq > upto
 
         def work(db, now):
             c = self._chat(db, ref)
@@ -3817,7 +3820,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     word.update(self._reply_view(db, m, c["who"], visible=()))
                 return word
             on, staged = self._files_shown(db, now, c["id"])
-            return {"now": stamp(now), "chat": self._place_of(db, c) | {"read": c["read"]}, "moves": self._moves(db, c["id"]), "questions": open_questions,
+            out = {"now": stamp(now), "chat": self._place_of(db, c) | {"read": c["read"]}, "moves": self._moves(db, c["id"]), "questions": open_questions,
                     "start": origin(start) if start else None,
                     "first": origin(first) if first and not (start and start["id"] == first["id"]) else None,  # where it started before it was moved
                     "ended_questions": [f"C-{q['id']}" for q in asked if self._over(db, q) and not q["gone_at"]],
@@ -3831,8 +3834,28 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     "messages": self._messages_view(db, now, c, rows, on, under),
                     "tasks": {f"T-{i}": self._task_view(db, t, now, review_terms=True) | ({"past": self._past(db, t)} if t["chat"] == c["id"] else {}) for i, t in tasks.items()},
                     "context": look_back.summary(db, c["id"])} | ({"steps": listed} if listed else {}) | ({"staged": staged} if staged else {}) | self._purpose_screen(db, c)
+            self.marks.watch(c["id"], out, [m["id"] for m in rows], self._view_until(db, now, c["id"], rows, tasks.values(), staged), upto)
+            return out
 
         return self._read(work)
+
+    def _view_until(self, db, now, chat, rows, tasks, staged):
+        """When a conversation is next told differently though nothing is written: somebody becomes late, or a file not yet sent goes."""
+        ends = [m["at"] + REPLY_STALL + 1 for m in rows if m["sender"] == USER and m["handled_at"] is None and now - m["at"] <= REPLY_STALL]
+        for t in tasks:
+            if t["state"] == "open":
+                ends += [t["next_check"] + 1] if t["next_check"] is not None and t["next_check"] >= now else []
+                ends += [t["handed_at"] + wait + 1 for wait in (REPLY_STALL, UNACKED_STALL)
+                         if t["handed_at"] is not None and now - t["handed_at"] <= wait]
+        if staged:
+            ends.append(db.execute("SELECT MIN(expires_at) FROM files WHERE chat=? AND state='staged' AND expires_at>?", (chat, now)).fetchone()[0])
+        return min((e for e in ends if e is not None), default=None)
+
+    def view_signals(self, chats):
+        """For the list: chat number -> a mark that changes when its conversation may be told differently. See view_marks."""
+        self._ready()  # as show() does: a list made before it is known whether sent files can be trusted would not agree with the next
+        return {f"H-{c}": mark + ("" if self.trusted else ".untrusted")
+                for c, mark in self.marks.signals(int(self.s.clock()), chats).items()}
 
     def _noted(self, db, chat):
         """Message -> the tasks its words were noted for."""

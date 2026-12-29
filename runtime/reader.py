@@ -136,6 +136,8 @@ class Reader:
         try:
             if os.path.getsize(os.path.realpath(self.store.path) + "-wal"):
                 self.emptied = self.tick()
+                if self.store.watcher is not None and self.store.watcher.checkpoint() is not None:
+                    return
                 with closing(self.store._connect(timeout=0)) as db:
                     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except (OSError, sqlite3.Error):

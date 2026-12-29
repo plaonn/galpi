@@ -43,7 +43,7 @@ class EarlyRows(Page):
                 page.locator("#main .scroll.early li.message").first.wait_for()
                 page.wait_for_timeout(200)
                 early = page.evaluate(ROWS)
-                self.assertEqual(page.locator("#main .scroll.early").locator("a, button").count(), 0)
+                self.assertEqual(page.locator("#main .scroll.early").locator("a[href], button:not([disabled])").count(), 0)  # drawn, but nothing to act on
                 shown = "() => [...document.querySelectorAll('#main .scroll :is(.quote, .branch, .short-ref, .meta .stays)')].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => e.innerText)"
                 before = page.evaluate(shown)  # seen at the first paint, not a beat later
                 for words in ("갈래로 이어가기", "지어낸 곁갈래", "↩ 원문", "지어낸 물음 1"):

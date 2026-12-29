@@ -116,8 +116,8 @@ class HiddenAndInstant(Page):
                     page.evaluate("refresh()")
                     page.evaluate("() => { window.__row = document.querySelector('.chat-row'); }")
                     answered, real = [], web.answered
-                    def seen(request, value):  # what the server sends: a browser may show a 304 as the 200 it stands for
-                        answered.append((request.url.path, real(request, value)))
+                    def seen(request, value, *more):  # what the server sends: a browser may show a 304 as the 200 it stands for
+                        answered.append((request.url.path, real(request, value, *more)))
                         return answered[-1][1]
                     with mock.patch.object(web, "answered", seen):
                         page.evaluate("refresh()")

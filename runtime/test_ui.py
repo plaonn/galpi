@@ -202,6 +202,8 @@ class Tree(Page):
                 self.assertTrue(left[0] + 15 < left[1] and left[1] + 15 < left[2], left)
                 page.goto(self.url + f"#chat/{trip}")
                 page.locator("#ask-D-1").wait_for()
+                # The card may be that of what was read before; a step opened there is closed again when the answer is drawn.
+                page.locator("#main .scroll.early").wait_for(state="detached")
                 self.assertEqual(page.locator("#panel").is_visible(), width == 1440)
                 if width < 1440:
                     self.assertRegex(page.locator("#strip").inner_text(), r"0/2\s+1")
@@ -1968,26 +1970,50 @@ class PutAway(Page):
                 self.until(False, lambda: self.away(ids["일"]))
                 page.close()
 
+    def put_and_keep(self, page, row, name):
+        """The pointer rests on the notice, so that it does not run out while something else is done."""
+        self.put(page, row, name)
+        page.locator(".went", has_text=name).hover()
+
+    def take_back_unaware(self, page, elsewhere):
+        """Presses the way back on a page that has not yet heard of what happens elsewhere. One that has heard drops the notice itself."""
+        page.wait_for_function("() => !asking")
+        held = []
+        page.route("**/api/state", held.append)
+        elsewhere()
+        page.locator(".went button").click()  # the button is off while its answer is on the way: what is heard now leaves the notice
+        for request in held:
+            request.continue_()
+        page.unroute("**/api/state")
+
     def test_two_pages_and_the_assistant_at_the_same_time(self):
-        ids = self.grow("가", "나")
+        ids = self.grow("가", "나", "다")
         one, _, row1 = self.list_at(1440)
         two, _, row2 = self.list_at(390)
-        self.put(one, row1, "가")
-        one.locator(".went").wait_for()
+        self.put_and_keep(one, row1, "가")
         self.put(two, row2, "가")  # still on this page
         two.locator("#toast", has_text="이미 보관한").wait_for()
         self.assertEqual(two.locator(".went").count(), 0)
-        self.c.change("elm", ids["가"], archived=False)  # the assistant opens it again
-        one.locator(".went button").click()
+        self.take_back_unaware(one, lambda: self.c.change("elm", ids["가"], archived=False))  # the assistant opens it again
         one.locator("#toast", has_text="이미 다시 열려 있어요").wait_for()
-        self.assertFalse(self.away(ids["가"]))
-        self.put(one, row1, "나")
-        one.locator(".went").wait_for()
-        self.c.change("elm", ids["나"], archived=False)
-        self.s._run(lambda db, now: db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now + 9, int(ids["나"][2:]))))  # and it was put away once more
-        one.locator(".went button").click()
+        self.assertEqual((self.away(ids["가"]), one.locator(".went").count()), (False, 0))
+        self.put_and_keep(one, row1, "나")
+
+        def open_and_away_once_more():
+            self.c.change("elm", ids["나"], archived=False)
+            self.s._run(lambda db, now: db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now + 9, int(ids["나"][2:]))))
+
+        self.take_back_unaware(one, open_and_away_once_more)
         one.locator("#toast", has_text="그 사이 다시 보관").wait_for()
         self.assertEqual((self.away(ids["나"]), one.locator(".went").count()), (True, 0))
+        self.put_and_keep(one, row1, "다")
+        sent = []
+        one.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+        self.c.change("elm", ids["다"], archived=False)
+        one.evaluate("refresh()")  # heard of: nothing is left to take back, and the page does nothing about it
+        one.locator(".went").wait_for(state="detached")
+        row1("다").wait_for()
+        self.assertEqual((self.away(ids["다"]), sent), (False, []))
 
     def test_the_focus_never_lands_on_the_button_of_another(self):
         ids = self.grow("가", "나", "다")
@@ -4068,7 +4094,9 @@ class BrandsShown(AskedAgain.__base__):
     def looks(self, page, within):
         page.locator(f"{within} .avatar").first.wait_for()
         page.wait_for_function("() => [...document.images].every((i) => i.complete)")
-        return page.locator(f"{within} .avatar").evaluate_all(f"(all) => all.map({LOOKS})")  # at once: the screen redraws
+        # Found and read in one step of the page: the screen redraws, and a face drawn over between two steps has no colours left.
+        return page.evaluate(f"""(within) => [...document.querySelectorAll(within)].filter((e) => e.checkVisibility({{ visibilityProperty: true }}))
+          .flatMap((e) => [...e.querySelectorAll(".avatar")]).map({LOOKS})""", within.removesuffix(":visible"))
 
     def marked(self, seen, name):
         kind = MARKED[name]
@@ -4107,6 +4135,8 @@ class BrandsShown(AskedAgain.__base__):
                             self.assertGreaterEqual(seen["initial"], 4.5)
                     self.fits(page)
                     page.goto(self.url + f"#chat/{branch}")
+                    page.locator(".head:visible h1", has_text="갈래").wait_for()
+                    page.locator("#main .scroll.early").wait_for(state="detached")  # the conversation as the server has it now, not as it was read before
                     self.marked(self.looks(page, ".head:visible")[0], "gamma")
                     page.goto(self.url + f"#task/{task}")
                     page.locator(".history:visible").wait_for()
@@ -4455,8 +4485,8 @@ class Attached(Page):
                     self.until(400, lambda: message.locator("img").evaluate("e => e.naturalWidth"))
                 self.assertEqual(fetched(), once)
                 answered, real = [], web.answered
-                def seen(request, value):  # what the server sends: a browser's own tools may show a 304 as the 200 it stands for
-                    answered.append((request.url.path, real(request, value)))
+                def seen(request, value, *more):  # what the server sends: a browser's own tools may show a 304 as the 200 it stands for
+                    answered.append((request.url.path, real(request, value, *more)))
                     return answered[-1][1]
                 with mock.patch.object(web, "answered", seen):
                     page.evaluate("refresh()")

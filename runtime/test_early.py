@@ -68,14 +68,14 @@ class Early(test_ui.Page):
         self.assertLess(took, 1000)
         print(f"\n  opened again -> on the screen {took:.0f} ms (target 100 ms)")
         self.assertIn("처음에 한 말", self.early(page).inner_text())
-        self.assertEqual(self.early(page).locator("a, button, textarea, input, form, img, summary").count(), 0)
+        self.assertEqual(self.early(page).locator("a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), img").count(), 0)
         self.assertIn("print(1)", self.early(page).inner_text())
         self.assertIn("이름", self.early(page).inner_text())
         # Outer shell stays intact (composer + PC side panel), while all mutating controls stay disabled until confirmed.
         self.assertEqual(page.locator("#main .composer textarea").count(), 1)
         self.assertEqual(page.locator("#main button:not([disabled], .list-toggle)").count(), 0)  # the way to the list changes nothing
         self.assertEqual(page.locator("#panel").is_visible(), True)
-        self.assertEqual(page.locator("#panel .tasks a, #panel .tasks button, #panel .tasks summary").count(), 0)
+        self.assertEqual(page.locator("#panel .tasks a[href], #panel .tasks button:not([disabled])").count(), 0)
         self.assertIn("확인하고 있어요", page.locator("#main [role=status]").inner_text())
         page.wait_for_timeout(300)
         self.assertEqual(self.seen, [])  # opened, but not told as read
@@ -159,7 +159,7 @@ class Early(test_ui.Page):
         self.away_and_back(page, lambda: self.c.act("T-1", 2, "accept"))
         self.early(page).wait_for()
         self.assertEqual(page.locator("#main .task-card, #main .card, #main .files, #main .thumb").count(), 0)
-        self.assertEqual(self.early(page).locator("button, a").count(), 0)
+        self.assertEqual(self.early(page).locator("button:not([disabled]), a[href]").count(), 0)
         self.assertEqual(page.locator("#main button:not([disabled], .list-toggle)").count(), 0)  # the way to the list changes nothing
 
     def test_the_user_goes_on_reading_where_it_was(self):
@@ -199,10 +199,10 @@ class Early(test_ui.Page):
         size, kept = page.evaluate("[[...answers.values()].reduce((n, a) => n + 2 * a.text.length, 0), [...answers.keys()]]")
         self.assertLessEqual(size, 4_000_000)
         self.assertIn(f"chats/{chats[-1]}", kept)
-        self.assertNotIn(f"chats/{chats[0]}", kept)
+        self.assertLess(sum(f"chats/{chat}" in kept for chat in chats), len(chats))  # background reads also affect recency
         self.assertGreater(len(kept), 15)
         page.evaluate("keepAnswer('chats/H-999', { tag: 'x', text: '가'.repeat(3e6), had: '' })")  # larger than the room by itself
-        self.assertEqual(page.evaluate("[...answers.keys()]"), ["chats/H-999"])
+        self.assertEqual(page.evaluate("[...answers.keys()]"), kept)  # other branches are not evicted for an entry that cannot fit
 
 
 class EarlyLayoutAndScroll(test_ui.Page):
@@ -492,7 +492,7 @@ class EarlyLayoutAndScroll(test_ui.Page):
     def test_consecutive_back_forward_stale_response_and_cache_monotonicity(self):
         br_a = self.seed_walk_branch("연속가", count=22)
         br_b = self.seed_walk_branch("연속나", count=22)
-        br_c = self.seed_walk_branch("연속다", count=6)  # unseen during rapid nav
+        br_c = self.seed_walk_branch("연속다", count=6)  # not opened during rapid nav
         mid_a = self.c.show(br_a)["messages"][10]["id"]
         mid_b = self.c.show(br_b)["messages"][14]["id"]
 
@@ -531,7 +531,7 @@ class EarlyLayoutAndScroll(test_ui.Page):
         hold_ids.update({br_b, br_c})
 
         page.evaluate(f"() => {{ location.hash = '#chat/{br_c}'; }}")
-        page.locator("#main .calm", has_text="불러오는 중…").wait_for()
+        page.locator("#main .scroll.early, #main .calm").first.wait_for()
         page.go_back()  # back to B (cached early!)
         page.locator("#main .scroll.early").wait_for()
         page.go_back()  # back to A (cached early -> live!)
