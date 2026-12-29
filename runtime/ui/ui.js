@@ -1837,20 +1837,43 @@ const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).l
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
 /** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
- * one envelope for what is read or not, and after them what can be done with the row. under: the same of the branches folded away below. */
-function marks(own, under = NONE) {
-  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
-  const turns = said("내 차례", own.turns, under.turns), unread = said("새 메시지", own.unread, under.unread) || "읽음";
-  return h("span", { class: "marks" },
-    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: `badge mine ${own.turns ? "" : "below"}`, role: "img", "aria-label": turns, title: turns }, "내 차례")),
-    h("span", { class: "slot", "data-slot": "new" }, mail(own.unread ? "is-new" : under.unread ? "is-new is-below" : "is-read", unread)));
-}
-function mail(state, label) {
+ * delivery and unread, followed by the row actions. under: values of branches folded away below. */
+function statusIcon(kind) {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
-  const svg = make("svg", { viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true" });
-  svg.append(...(state === "is-read" ? [make("path", { d: "M2 6.5 8 2.5l6 4v7H2z M2 6.5l6 4 6-4" })]
-    : [make("rect", { x: 1.5, y: 3.5, width: 13, height: 9, rx: 1.5 }), make("path", { class: "flap", d: "m2 4.5 6 4.5 6-4.5" })]));
-  return h("span", { class: `mail ${state}`, role: "img", "aria-label": label, title: label }, svg);
+  const svg = make("svg", { viewBox: "0 0 20 20", width: 16, height: 16, "aria-hidden": "true" });
+  if (kind === "person") svg.append(make("circle", { cx: 10, cy: 5, r: 3.5 }), make("path", { d: "M3 18c0-4.5 2.8-7 7-7s7 2.5 7 7z" }));
+  else if (kind === "sending") svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 5v5l3 2" }));
+  else if (kind === "ack" || kind === "read") svg.append(make("path", { d: kind === "read" ? "M1 10l4 4 7-8 M8 14l3 0 7-8" : "M3 10l4 4 10-9" }));
+  else svg.append(make("circle", { cx: 10, cy: 10, r: 7 }), make("path", { d: "M10 6v5 M10 14v.1" }));
+  return svg;
+}
+const deliveryLocal = new Map(); // only this page's sends, the latest of each conversation; no claim is made from network silence
+/** What became of one attempt, told by its `once`: one that was overtaken says nothing over the newer one. */
+function noteDelivery(id, once, status, more) {
+  const at = deliveryLocal.get(id);
+  if (!at || at.once === once || status === "sending") deliveryLocal.set(id, { ...(at?.once === once && at), once, status, ...more });
+}
+function deliveryOf(c) {
+  if (!c) return null;
+  const local = deliveryLocal.get(c.id), word = c.last_word;
+  if (local) {
+    const newer = word && word.id > (local.id || local.after || 0);
+    // Words that came in meanwhile say nothing of what became of these. Only newer words of the user's own do away with a refused one.
+    if (local.status === "sending" || local.status === "unknown" || (local.status === "failed" && !(newer && word.from === "user"))) return local.status;
+    if (local.status === "ack" && !newer) return local.id && word?.id === local.id && word.from === "user" && word.assistant_fetched ? "read" : "ack";
+  }
+  if (!Object.hasOwn(c, "last_word")) return "unknown";
+  if (!word || word.from !== "user") return null;
+  return word.assistant_fetched === true ? "read" : word.assistant_fetched === false ? "ack" : "unknown";
+}
+function marks(own, under = NONE, c = null) {
+  const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
+  const turns = said("내 차례", own.turns, under.turns), unread = own.unread + under.unread;
+  const delivery = deliveryOf(c), labels = { sending: "메시지 전송 중", ack: "서버에 저장됨", read: "비서가 메시지를 가져감 (이해 여부는 알 수 없음)", failed: "메시지 전송 실패", unknown: "메시지 전송 또는 읽음 상태 미확인" };
+  return h("span", { class: "marks" },
+    h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: "action-mark", role: "img", "aria-label": turns, title: turns }, statusIcon("person"))),
+    h("span", { class: "slot", "data-slot": "delivery" }, delivery && h("span", { class: `delivery ${delivery}`, role: "img", "aria-label": labels[delivery], title: labels[delivery] }, statusIcon(delivery))),
+    h("span", { class: "slot", "data-slot": "new" }, h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": said("새 메시지", own.unread, under.unread) || "새 메시지 0", title: said("새 메시지", own.unread, under.unread) || "새 메시지 0" }, unread > 9 ? "9+" : String(unread))));
 }
 /** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
 const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };
@@ -1872,10 +1895,6 @@ function drawTimes() {
 const num = (kind, n, text, shown = String(n)) => h("span", { class: `num ${kind}`, title: text, role: "img", "aria-label": text }, shown);
 const works = (c) => c.active > 0 && !c.turns && !talksIn(c) && `진행 중인 작업 ${c.active}개`;
 const below = (c) => state.chats.filter((x) => x.parent === c.id); // in the order chosen under this parent
-/** A branch put away is shown when the user wants to see those too, while it is open, and for as long as one still in use hangs below it. */
-const inTree = (c, current) => !c.archived || tree.kept || c.id === current || draftsUnder(c, current).length > 0 || below(c).some((x) => inTree(x, current));
-/** Branches that are only first words so far. An empty one is there only while it is on the screen. */
-const draftsUnder = (c, current) => [...new Set([...Object.keys(sprouts), ...(current?.startsWith("new/") ? [current.slice(4)] : [])])].map(origin).filter((o) => o.at?.id === c.id);
 const draftRow = (o, current, passed) => h("li", { class: `${draftKey(o.id) === current ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row draft ${draftKey(o.id) === current ? "here" : ""}` }, h("span", { class: "node", "aria-hidden": "true" }),
   h("a", { class: "chat-row", href: newHash(o.id), "aria-current": draftKey(o.id) === current ? "page" : null }, h("span", { class: "row-body" }, h("span", { class: "row-top" }, h("strong", {}, newName(o))), h("span", { class: "row-sub" }, sprouts[o.id] ? "쓰는 중 · 아직 보내지 않음" : "아직 비어 있음")), marks(NONE))));
 const isMap = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -1906,6 +1925,7 @@ readFolds();
 addEventListener("storage", (e) => {
   if (e.storageArea !== localStorage || (e.key !== FOLDS && e.key !== null)) return;
   readFolds();
+  projectionOpen.clear();
   if (state && shown === route().key) draw(route().screen === "chats"); // on the way to another screen, that one draws it
 });
 function setTree(change) {
@@ -1913,9 +1933,41 @@ function setTree(change) {
   try { sessionStorage.setItem("tree", JSON.stringify(tree)); } catch { /* until the page is closed */ }
   draw(true);
 }
-/** What a folded branch still lists: what waits for the user or is unread, and what is pinned. Flat, each once: the ones below before
- * the one they are below, siblings in their order. */
-const listedBelow = (x, current) => [...below(x).filter((y) => inTree(y, current)).flatMap((y) => listedBelow(y, current)), ...(x.turns > 0 || x.unread > 0 || x.pinned ? [x] : [])];
+// Temporary expansions belong only to the current folded projection and route.
+let projectionRoute = null;
+const projectionOpen = new Map();
+/** The tree as one drawing of the list reads it, worked out once: asking all conversations again at every row, and again for all below it, takes too long
+ * where there are many. A branch put away is shown (inTree) when the user wants to see those too, while it is open, and for as long as one still in use
+ * hangs below it. Branches that are only first words so far (drafts) are there as long as they are written, an empty one only while it is on the screen.
+ * needed: what a folded one does not fold away. total: all below, folded or not; one put away counts only where those are asked to be seen, those below it count all the same. */
+function treeIndex(current) {
+  const byId = new Map(state.chats.map((c) => [c.id, c])), kids = new Map(), drafts = new Map(), total = new Map(), shown = new Set(), needed = new Set(), order = [];
+  const add = (map, key, value) => (map.get(key) || map.set(key, []).get(key)).push(value);
+  for (const c of state.chats) if (byId.has(c.parent)) add(kids, c.parent, c); else order.push(c); // siblings in the order chosen under their parent
+  for (const o of [...new Set([...Object.keys(sprouts), ...(current?.startsWith("new/") ? [current.slice(4)] : [])])].map(origin)) if (o.at) add(drafts, o.at.id, o);
+  const below = (c) => kids.get(c.id) || [], way = wayTo(current, (id) => byId.get(id));
+  for (let i = 0; i < order.length; i++) for (const x of below(order[i])) order.push(x);
+  for (let i = order.length - 1; i >= 0; i--) { // the ones below first
+    const c = order[i], under = below(c);
+    total.set(c.id, under.reduce((n, x) => n + Number(tree.kept || !x.archived) + total.get(x.id), 0));
+    if (!c.archived || tree.kept || c.id === current || drafts.has(c.id) || under.some((x) => shown.has(x.id))) shown.add(c.id);
+    if (way.has(c.id) || c.turns > 0 || c.unread > 0 || c.pinned || under.some((x) => shown.has(x.id) && needed.has(x.id))) needed.add(c.id);
+  }
+  return { byId, way, below, inTree: (c) => shown.has(c.id), needed: (c) => needed.has(c.id), total: (c) => total.get(c.id), drafts: (c) => drafts.get(c.id) || [] };
+}
+function projectedIds(c, ix, expanded, ids = new Set()) {
+  for (const child of ix.below(c)) {
+    if (ix.inTree(child) && (expanded.has(c.id) || ix.needed(child))) {
+      ids.add(child.id);
+      projectedIds(child, ix, expanded, ids);
+    }
+  }
+  return ids;
+}
+function clearProjectionBelow(c, ix, expanded) {
+  expanded.delete(c.id);
+  for (const child of ix.below(c)) clearProjectionBelow(child, ix, expanded);
+}
 function pinMark() {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
@@ -1923,48 +1975,56 @@ function pinMark() {
   return h("span", { class: "pin-mark", role: "img", "aria-label": "Pin한 갈래", title: "Pin한 갈래" }, svg);
 }
 /** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
-function inside(kids, current, shown) {
-  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { if (!shown.has(x.id)) all.push(x); below(x).filter((y) => inTree(y, current)).forEach(add); };
+function inside(kids, ix, shown) {
+  const all = [], sum = (get) => all.reduce((n, x) => n + get(x), 0), add = (x) => { if (!shown.has(x.id)) all.push(x); ix.below(x).filter(ix.inTree).forEach(add); };
   kids.forEach(add);
   const turns = sum((x) => x.turns), unread = sum((x) => x.unread), over = sum(talksIn), active = sum((x) => x.active);
   return [{ turns, unread, over },
     all.length > 0 && num("kids", all.length, `접힌 하위 갈래 ${all.length}개${active ? `, 진행 중인 작업 ${active}개` : ""}`)];
 }
 /** The branches from the first one down to the one on the screen. */
-function wayTo(id) {
+function wayTo(id, get = chat) {
   const way = new Set(id?.startsWith("new/") ? [id] : []);
-  for (let c = id?.startsWith("new/") ? origin(id.slice(4)).at : chat(id); c && !way.has(c.id); c = chat(c.parent)) way.add(c.id);
+  for (let c = id?.startsWith("new/") ? origin(id.slice(4)).at : get(id); c && !way.has(c.id); c = get(c.parent)) way.add(c.id);
   return way;
 }
 /** A node on the line of the one above. Folded, it still shows the way to the open one and nothing else: going somewhere never undoes what the user folded.
  * The first one is the assistant itself: its face is the node, and it leads to the conversation every branch comes from. */
-function branchRow(c, current, way = wayTo(current), depth = 0, passed = false, flat = null) { // flat: listed under a folded one, without what is below it
-  const kids = flat ? [] : below(c).filter((x) => inTree(x, current)), open = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
-  const seen = open ? kids : kids.filter((x) => way.has(x.id)), rest = kids.filter((x) => !seen.includes(x)), begun = flat ? [] : draftsUnder(c, current);
-  const shown = kids.flatMap((x) => (seen.includes(x) ? [{ x }] : listedBelow(x, current).map((y) => ({ x: y, flat: { under: y.parent === c.id ? null : nameOf(chat(y.parent)) } }))));
-  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id)), some = shown.some((y) => y.flat);
-  const [hidden, count] = inside(rest, current, new Set(shown.map((y) => y.x.id)));
+function branchRow(c, current, ix, depth = 0, passed = false, projection = null) {
+  const way = ix.way, kids = ix.below(c).filter(ix.inTree), storedOpen = foldOf(c) ?? true, name = nameOf(c), here = state.assistants.includes(c.who);
+  const open = projection ? projection.expanded.has(c.id) : storedOpen;
+  const boundary = !projection && !open;
+  const expanded = projection?.expanded || (boundary ? (projectionOpen.get(c.id) || new Set()) : null);
+  if (boundary) projectionOpen.set(c.id, expanded);
+  const visible = projection?.visible || (boundary ? projectedIds(c, ix, expanded) : null);
+  const shown = (visible ? kids.filter((x) => visible.has(x.id)) : kids).map((x) => ({ x }));
+  const begun = ix.drafts(c).filter((x) => !visible || way.has(draftKey(x.id)));
+  const all = [...shown, ...begun.map((x) => ({ x }))], next = all.findIndex(({ x }) => way.has(x.at ? draftKey(x.id) : x.id));
+  const some = visible && shown.some(({ x }) => !way.has(x.id));
+  const [hidden] = projection ? [NONE] : inside(open ? [] : kids, ix, visible || new Set());
+  const total = ix.total(c);
+  const count = total > 0 && num("kids", total, `하위 갈래 ${total}개`, total > 99 ? "99+" : String(total));
   const walk = c.walk && WALK[c.walk];
-  const arrow = kids.length > 0 && h("button", { class: `arrow ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && seen.length ? ", 지금 보는 갈래만 보임" : ""}`,
-    onclick: (e) => { const box = e.currentTarget.closest(".chats"); keepFold(c, !open); draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, !c.base && ring(c.walk));
+  const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
+    onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, ix, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = ix.byId.get(id); node; node = ix.byId.get(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), flat?.under && h("span", { class: "under", title: `‘${flat.under}’ 아래` }, h("span", { "aria-hidden": "true" }, "‹ "), flat.under, h("span", { class: "sr-only" }, " 아래")), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
-  const places = marks({ turns: c.turns, unread: c.unread }, hidden);
+  const places = marks({ turns: c.turns, unread: c.unread }, hidden, c);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
-    !c.base && (arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, ring(c.walk))),
-    h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, c.base && h("span", { class: "node", "aria-hidden": "true" }, avatar(c.who)), text, places),
+    arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
+    h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
     count,
-    c.base && h("span", { class: "acts" }, arrow, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
+    c.base && h("span", { class: "acts" }, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
       h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
     !c.base && rowActs(c, name)),
-  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x, flat }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, way, depth + 1, i < next, flat)))));
+  all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, ix, depth + 1, i < next, visible ? { expanded, visible } : null)))));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
@@ -2196,12 +2256,12 @@ function dropAway(item) {
 const NOBODY = "아직 연결된 비서가 없어요. 비서를 연결하면 여기서 대화하고 일을 맡길 수 있어요.";
 
 function chatList(current) {
-  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), hidden = past.filter((c) => !inTree(c, current)).reduce((n, c) => n + c.turns, 0);
+  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), ix = treeIndex(current), hidden = past.filter((c) => !ix.inTree(c)).reduce((n, c) => n + c.turns, 0);
   const away = new Set(state.hidden), seen = names.filter((n) => !away.has(n)), tucked = names.filter((n) => away.has(n));
   const who = (name) => {
     const root = state.chats.find((c) => c.who === name && c.base), here = state.assistants.includes(name);
     const section = root && h("section", { class: `who ${lookOf(name, "hue")}`, "aria-label": name },
-    h("ul", { class: "branches", role: "list" }, branchRow(root, current)),
+    h("ul", { class: "branches", role: "list" }, branchRow(root, current, ix)),
     name === seen[0] && here && state.chats.every((c) => c.base) && h("p", { class: "hint" }, "이야기가 길어지는 주제는 갈래로 따로 이어 가세요."));
     if (section && ownOf(name)?.color) section.style.setProperty("--hue", ownOf(name).line); // the lines of its tree
     return section;
@@ -2861,7 +2921,8 @@ function headTop(above, origin = null, readonly = false) {
       onclick: (e) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey) sought = String(origin.message); },
     }, label);
   })();
-  return h("div", { class: "head-top" }, pathTo(above), originEl);
+  const path = pathTo(above);
+  return (path || originEl) && h("div", { class: "head-top" }, path, originEl);
 }
 
 /** Questions that belong to no task beside this conversation. */
@@ -3123,11 +3184,11 @@ dialog.addEventListener("click", (e) => {
 const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세요.`), h("ul", { class: "intro" }, [["●", "여기", "비서 이름을 누르면 언제든 돌아오는 곳"], ["⑂", "갈래", "한 주제를 따로 이어 가는 대화"], ["✓", "작업", "맡기면 끝날 때까지 지켜보는 일"]].map(([mark, name, what]) =>
   h("li", {}, h("span", { "aria-hidden": "true" }, mark), h("b", {}, name), h("span", {}, what))))];
 
-/** From the base conversation down to the one above. */
+/** From below the base conversation down to the one above; the avatar beside it is the way to the base one. Nothing where that is all there is. */
 function pathTo(above) {
   const path = [];
-  for (let x = above; x; x = chat(x.parent)) path.unshift(x);
-  return h("p", { class: "path", "aria-label": "현재 갈래 위치" }, h("span", { "aria-hidden": "true" }, "↩"), path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+  for (let x = above; x && !x.base; x = chat(x.parent)) path.unshift(x);
+  return path.length > 0 && h("p", { class: "path", "aria-label": "현재 갈래 위치" }, path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
 }
 /** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
 function newScreen({ id }) {
@@ -3214,14 +3275,17 @@ function chatScreen(data, route) {
   const say = async (text, raw) => { // what goes along is what this screen shows waiting
     if (uploads.get(c.id)?.length) throw Object.assign(new Error("파일을 다 올린 뒤에 보내 주세요."), { told: true });
     const before = unsure.get(c.id), again = before?.text === text; // other words, another name
-    const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true };
+    const it = { once: again ? before.once : newOnce(), text, raw, about: talkingOf.get(c.id), reply: selected, files: staged.map((f) => f.id), flying: true, after: chat(c.id)?.last_word?.id || 0 };
+    noteDelivery(c.id, it.once, "sending", { after: it.after }); syncSidebarChats(c.id);
     unsure.set(c.id, it);
     try {
       const out = await api(`say/${c.id}`, { naming: 1, text, task: about?.id, reply_to: selected?.id, files: staged.length ? it.files : undefined,
         cards: aimed.filter((x) => !keptCards.has(x.id)).map((x) => x.id), once: it.once }, AbortSignal.timeout?.(SAY_WAIT));
+      noteDelivery(c.id, it.once, "ack", { id: out.message?.id });
       return { out, it };
     } catch (err) {
       it.flying = false;
+      noteDelivery(c.id, it.once, err.told && err.status === 409 && !again ? "failed" : "unknown"); syncSidebarChats(seatNow()); // the user may have gone elsewhere meanwhile
       if (!err.told) refresh(); // which asks about it, if the server can be reached
       else if (!again) before ? unsure.set(c.id, before) : unsure.delete(c.id); // refused at once, so nothing of it was saved; what went before is still not known
       throw err;
@@ -3260,6 +3324,7 @@ const SAY_WAIT = 30_000; // so long for an answer to words, then it counts as no
  * out.message is how the server shows it; a server from before sends none. direct: this is the answer to the sending itself. */
 function saved(id, out, it, direct) {
   if (unsure.get(id)?.once === it.once) unsure.delete(id);
+  if (out.message?.id) noteDelivery(id, it.once, "ack", { id: out.message.id });
   const m = out.message, ended = out.ended || [];
   if (talkingOf.get(id) === it.about && (!m || m.task === it.about?.id)) talkingOf.delete(id);
   if (replyingTo.get(id) === it.reply && (!m || m.reply_to?.[0] === it.reply?.id)) replyingTo.delete(id);
@@ -4673,9 +4738,11 @@ function noteSeen(expectedEpoch = seenEpoch) {
   return true;
 }
 
+/** The row marked as open in the list. */
+const seatNow = () => { const r = route(); return r.screen === "new" ? r.key : r.id; };
 function syncSidebarChats(seat) {
   if (!state) return;
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side === listed) return;
   const box = $("chats"), sideAt = box.scrollTop;
   const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -4931,6 +4998,7 @@ function drawSidebarDiag() {
 function draw(force = false) {
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
+  if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
   if (same && !force && (resizing || (pressed && Date.now() - pressedAt < PRESS))) { later = true; return; } // the click or resize would be lost with what it began on
   document.body.dataset.screen = r.screen === "new" ? "chat" : r.screen;
   const turnItems = myTurnItems(state);
@@ -4950,7 +5018,7 @@ function draw(force = false) {
     if (looksTitle) looksTitle.textContent = looksLabel();
   }
   drawSidebarTurn(turnItems);
-  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds]);
+  const side = JSON.stringify([state.assistants, state.assistant_order, state.hidden, state.brands, state.looks, state.look_proposals, state.look_check, state.projects, state.sibling_order, Object.keys(sprouts), state.chats.map(({ moved_at, last, ...c }) => ({ ...c, over: talksIn(c) })), seat, tree, folds, [...deliveryLocal], [...projectionOpen].map(([id, open]) => [id, [...open]])]);
   if (side !== listed) { // left alone while nothing in it changed, so the keyboard does not lose its place
     const box = $("chats"), sideAt = box.scrollTop;
     const on = box.contains(document.activeElement) ? document.activeElement : null, spots = () => [...box.querySelectorAll("a, button:not(.put, .row-more, .sprout), input")], at = spots().indexOf(on);
@@ -5015,7 +5083,7 @@ function draw(force = false) {
     clearDrawnChat();
     return;
   }
-  const quietChat = ({ moved_at, last, ...c }) => c; // last is not drawn here, and moved_at is updated in place by drawTimes
+  const quietChat = ({ moved_at, last, last_word, ...c }) => c; // last and last_word are drawn in the lists only, and moved_at is updated in place by drawTimes
   const { now, chats, ...facts } = state, phoneChats = r.screen === "chats" && phone.matches;
   const shownData = current && (current.chat ? { ...current, now: 0, chat: quietChat(current.chat) } : { ...current, now: 0 });
   const beside = r.screen === "chat" && panelShown(current);

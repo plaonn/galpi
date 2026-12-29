@@ -3662,6 +3662,18 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         ]
         return min(t for t in ends if t is not None)
 
+    def _last_conversation_word(self, db, row):
+        """Only facts the user's sidebar needs; a read mark means fetched, not understood."""
+        chat = number(row["id"], "H")
+        last = db.execute("SELECT id,sender FROM messages WHERE chat=? AND sender<>? ORDER BY id DESC LIMIT 1", (chat, SYSTEM)).fetchone()
+        if not last:
+            return {"last_word": None}
+        word = {"id": last["id"], "from": last["sender"]}
+        if last["sender"] == USER:
+            seen = db.execute("SELECT upto FROM reads WHERE chat=? AND who=?", (chat, row["who"])).fetchone()
+            word["assistant_fetched"] = bool(seen and seen["upto"] >= last["id"])
+        return {"last_word": word}
+
     def state(self):
         """Everything the first screen and the list of conversations need."""
         def work(db, now):
@@ -3721,7 +3733,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     "moving": sorted(moving, key=lambda v: v["next_check"] or ""), "own": own, "others": others,
                     "done": [self._task_view(db, t, now) for t in closed], "projects": self._projects(db),
                     "standing": self._standing_list(db, active_only=True),
-                    "chats": [r | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) | ({"pinned": True} if r["id"] in pins else {}) for r in chats]})
+                    "chats": [r | self._last_conversation_word(db, r) | self._guided(db, r) | {"active": active.get(r["id"], 0), "turns": turns.get(r["id"], 0)} | self._stepped(db, r) | self._provisional(db, r) | ({"pinned": True} if r["id"] in pins else {}) for r in chats]})
 
         return self._read(work)
 

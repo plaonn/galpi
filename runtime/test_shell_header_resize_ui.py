@@ -169,8 +169,8 @@ class ShellHeaderResize(Page):
                 self.assertLess(geom["pathSize"], geom["h1Size"], geom)
                 self.assertGreaterEqual(geom["purposeTop"], geom["h1Bottom"] - 2, geom)
 
-                # Actual lineage (.path a) contains ONLY current parents: elm -> 새부모갈래
-                self.assertEqual(page.locator(".head p.path a").all_inner_texts(), ["elm", "새부모갈래"])
+                # Actual lineage (.path a) contains ONLY current parents below the root: 새부모갈래
+                self.assertEqual(page.locator(".head p.path a").all_inner_texts(), ["새부모갈래"])
 
                 # Original origin is visibly distinct (.origin-link) and jumps to original fork message
                 origin_link = page.locator(".head .origin-link")
@@ -415,6 +415,48 @@ class ShellHeaderResize(Page):
         # Browser Back still goes straight back to 보존갈래나 (resize never pushed history)
         page.go_back()
         page.locator(".head h1", has_text="보존갈래나").wait_for()
+
+    def test_breadcrumb_starts_below_the_root_which_only_the_avatar_leads_to(self):
+        self.c.state()
+        child = self.below("H-1", "합성 프로젝트 " + "아주 긴 이름 " * 3)
+        grand = self.below(child, "합성 갈래 " + "아주 긴 이름 " * 3)
+        deep = self.below(grand, "합성 끝 갈래")
+        root_href = "#chat/H-1"
+        cases = [("#chat/H-1", []), (f"#chat/{child}", []), (f"#chat/{grand}", [child]), (f"#chat/{deep}", [child, grand]),
+                 ("#new/H-1", []), (f"#new/{child}", [child])]
+
+        for width in (344, 390, 700, 1280):
+            _ctx, page = self.open_page(width, url_hash="#chat/H-1")
+            for where, above in cases:
+                with self.subTest(width=width, where=where):
+                    page.goto(self.url + where)
+                    page.locator(f"#main .head h1").wait_for()
+                    page.wait_for_function("(n) => document.querySelectorAll('#main .head a.up').length === n", arg=len(above))
+                    head = page.locator("#main .head")
+                    self.assertEqual([a.get_attribute("href") for a in head.locator("a.up").all()], [f"#chat/{x}" for x in above])
+                    self.assertEqual(head.locator(".head-top").count(), 1 if above else 0)
+                    self.assertEqual(head.locator(f'a[href="{root_href}"]').count(), 1)
+                    self.assertEqual(head.locator(f'a.head-root-link[href="{root_href}"]').count(), 1)
+                    self.assertIn("elm 기본 대화", head.locator(".head-root-link").get_attribute("aria-label"))
+                    self.assertNotRegex(head.inner_text(), "↩|뿌리")
+                    self.fits(page)
+
+            with self.subTest(width=width, part="keys and history"):
+                page.goto(self.url + f"#chat/{deep}")
+                up = page.locator(f'#main .head a.up[href="#chat/{grand}"]')
+                self.assertTrue(up.get_attribute("aria-label").endswith("로 돌아가기"))
+                up.focus()
+                page.keyboard.press("Enter")
+                page.wait_for_url(f"**/#chat/{grand}")
+                page.locator("#main .head h1", has_text="합성 갈래").wait_for()
+                page.go_back()  # the browser's own way back goes where one was, not to the one above
+                page.wait_for_url(f"**/#chat/{deep}")
+                page.locator("#main .head h1", has_text="합성 끝 갈래").wait_for()
+                page.locator("#main .head .head-root-link").focus()
+                page.keyboard.press("Enter")
+                page.wait_for_url("**/#chat/H-1")
+                page.go_back()
+                page.wait_for_url(f"**/#chat/{deep}")
 
     def test_mobile_drawer_and_dark_theme_tokens_remain_accessible(self):
         br, _ = self.seed_branch_with_tasks("모바일갈래", messages=4)
