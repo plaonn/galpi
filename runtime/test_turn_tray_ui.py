@@ -146,5 +146,108 @@ class TurnTrayInWebKit(TurnTray):
     engine = "webkit"
 
 
+class TurnTrayInListPanel(TurnTray):
+    """On a narrow screen the list is a panel over the conversation and all of it scrolls: there the tray sticks to the foot."""
+    PANEL = """() => {
+      const side = document.getElementById("sidebar"), tray = document.getElementById("my-turn").getBoundingClientRect(), row = side.querySelectorAll(".chat-row")[12];
+      return { at: Math.round(side.scrollTop), y: Math.round(row.getBoundingClientRect().y), top: Math.round(tray.top), bottom: Math.round(tray.bottom), height: Math.round(tray.height) };
+    }"""
+    # how far the row with the keyboard reaches under the tray
+    UNDER = "() => Math.round(document.activeElement.getBoundingClientRect().bottom - document.getElementById('my-turn').getBoundingClientRect().top)"
+
+    def panel(self, height=700):
+        context = self.browser.new_context(viewport={"width": 390, "height": height}, has_touch=True)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(self.url + f"#chat/{self.ids['갈래 01']}")
+        page.locator("#main .scroll.early").wait_for(state="detached")  # a press on the early screen may be lost
+        page.locator(".composer [type=submit]:not([disabled])").wait_for()
+        page.locator(".head .list-toggle").click()
+        page.locator("body.mobile-list-open #sidebar .chat-row").first.wait_for()
+        return page, errors
+
+    def scroll(self, page, where):
+        page.evaluate("(w) => { const s = document.getElementById('sidebar'); s.scrollTop = w * (s.scrollHeight - s.clientHeight); }", where)
+        page.wait_for_timeout(50)
+
+    def test_the_place_in_the_list_stays_while_the_tray_comes_goes_and_grows(self):
+        page, errors = self.panel()
+        for where in (0, 0.5, 1):
+            with self.subTest(where=where):
+                self.scroll(page, where)
+                before = page.evaluate(self.PANEL)
+                self.assertLessEqual(before["height"], 48)
+                self.ask(5)
+                self.again(page)
+                grown = page.evaluate(self.PANEL)
+                self.assertEqual((grown["at"], grown["y"], grown["bottom"]), (before["at"], before["y"], 700))
+                self.assertGreater(grown["height"], 150)
+                self.withdraw()
+                self.again(page)
+                page.locator("#my-turn.is-empty").wait_for()
+                after = page.evaluate(self.PANEL)
+                self.assertEqual((after["at"], after["y"], after["height"]), (before["at"], before["y"], before["height"]))
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_room_left_at_the_end_is_given_up_and_the_last_row_is_never_covered(self):
+        self.ask(20)
+        page, errors = self.panel()
+        self.scroll(page, 1)
+        last = page.locator("#sidebar .chat-row").last.bounding_box()
+        self.assertLessEqual(last["y"] + last["height"], page.locator("#my-turn").bounding_box()["y"])
+        self.assertLessEqual(page.evaluate(self.PANEL)["height"], 0.4 * 700 + 1)
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_the_keyboard_keeps_its_row_in_sight_and_stays_in_the_tray(self):
+        self.ask(5)
+        page, errors = self.panel()
+        tab = "Alt+Tab" if self.engine == "webkit" else "Tab"  # Safari's keys pass links by without it
+        rows = page.locator("#sidebar .chats .chat-row")
+        rows.nth(5).focus()
+        for _ in range(120):  # down the list with the keyboard, past where the tray stands
+            page.keyboard.press(tab)
+            if page.evaluate("document.activeElement.matches('.chats .chat-row')"):
+                self.assertLessEqual(page.evaluate(self.UNDER), 1, page.evaluate("document.activeElement.textContent"))
+            if page.evaluate("document.activeElement.getAttribute('href')") == rows.nth(25).get_attribute("href"):
+                break
+        self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), rows.nth(25).get_attribute("href"))
+        # a row just above the tray, which then grows over where it was
+        self.withdraw()
+        self.again(page)
+        page.evaluate("() => { const s = document.getElementById('sidebar'); s.scrollTop += document.activeElement.getBoundingClientRect().bottom - document.getElementById('my-turn').getBoundingClientRect().top; }")
+        target = page.evaluate("document.activeElement.getAttribute('href')")
+        foot = page.evaluate("document.activeElement.getBoundingClientRect().bottom")
+        self.ask(5)
+        self.again(page)
+        self.assertLess(page.evaluate(self.PANEL)["top"], foot)
+        self.assertEqual(page.evaluate("document.activeElement.getAttribute('href')"), target)
+        self.assertLessEqual(page.evaluate(self.UNDER), 1)
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_folding_and_showing_what_was_put_away_work_beside_it(self):
+        self.ask(4)
+        page, errors = self.panel()
+        self.scroll(page, 0.5)
+        before = page.evaluate(self.PANEL)
+        for _ in range(2):
+            page.locator("#my-turn [data-turn-collapse]").click()
+            after = page.evaluate(self.PANEL)
+            self.assertEqual((after["at"], after["y"], after["bottom"]), (before["at"], before["y"], 700))
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    test_many_scroll_in_the_tray_also_on_a_low_screen_and_after_a_fold_changes_size = None
+
+
+class TurnTrayInListPanelInWebKit(TurnTrayInListPanel):
+    engine = "webkit"
+
+
 if __name__ == "__main__":
     unittest.main()

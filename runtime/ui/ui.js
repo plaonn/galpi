@@ -1942,6 +1942,9 @@ function moveFolds() {
 }
 readFolds();
 $("chats").addEventListener("scroll", trimHold, { passive: true });
+// The browser does not know the tray stuck over the list panel, so what Tab reaches under it is brought up. Only Tab: a new drawing moves nothing.
+addEventListener("keyup", (e) => { if (e.key === "Tab" && mobileListOpen && $("chats").contains(document.activeElement)) comeAboveTray(document.activeElement); });
+addEventListener("resize", trimHold);
 const footWatch = new ResizeObserver(() => document.documentElement.style.setProperty("--foot-tray", `${$("my-turn").offsetHeight + $("diag-slot").offsetHeight}px`));
 for (const id of ["my-turn", "diag-slot"]) footWatch.observe($(id));
 addEventListener("storage", (e) => {
@@ -5055,10 +5058,20 @@ function holdList(list, at) {
 }
 function keepListPlace(change) {
   const list = $("chats"), at = list.scrollTop, row = list.contains(document.activeElement) && document.activeElement.matches(":focus-visible") && document.activeElement;
-  const inSight = (el) => el.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1, seen = row && inSight(row);
+  const inSight = (el) => el.getBoundingClientRect().bottom <= listFoot() + 1, seen = row && inSight(row);
   change();
   holdList(list, at);
-  if (seen && !inSight(row)) row.scrollIntoView({ block: "nearest" }); // the row with the keyboard does not go under the tray
+  if (seen && !inSight(row)) comeAboveTray(row); // the row with the keyboard does not go under the tray
+}
+/** Where the rows stop being seen: the foot of the list, or in the list panel, which scrolls as a whole, the tray stuck over it. */
+function listFoot() {
+  const tray = $("my-turn");
+  return mobileListOpen && !tray.hidden ? tray.getBoundingClientRect().top : $("chats").getBoundingClientRect().bottom;
+}
+function comeAboveTray(row) {
+  if (!mobileListOpen) return row.scrollIntoView({ block: "nearest" });
+  const over = row.getBoundingClientRect().bottom - listFoot();
+  if (over > 0) $("sidebar").scrollTop += over;
 }
 function trimHold() {
   const list = $("chats");
