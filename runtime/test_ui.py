@@ -4070,7 +4070,9 @@ class BrandsShown(AskedAgain.__base__):
     def looks(self, page, within):
         page.locator(f"{within} .avatar").first.wait_for()
         page.wait_for_function("() => [...document.images].every((i) => i.complete)")
-        return page.locator(f"{within} .avatar").evaluate_all(f"(all) => all.map({LOOKS})")  # at once: the screen redraws
+        # Found and read in one step of the page: the screen redraws, and a face drawn over between two steps has no colours left.
+        return page.evaluate(f"""(within) => [...document.querySelectorAll(within)].filter((e) => e.checkVisibility({{ visibilityProperty: true }}))
+          .flatMap((e) => [...e.querySelectorAll(".avatar")]).map({LOOKS})""", within.removesuffix(":visible"))
 
     def marked(self, seen, name):
         kind = MARKED[name]
@@ -4109,6 +4111,8 @@ class BrandsShown(AskedAgain.__base__):
                             self.assertGreaterEqual(seen["initial"], 4.5)
                     self.fits(page)
                     page.goto(self.url + f"#chat/{branch}")
+                    page.locator(".head:visible h1", has_text="갈래").wait_for()
+                    page.locator("#main .scroll.early").wait_for(state="detached")  # the conversation as the server has it now, not as it was read before
                     self.marked(self.looks(page, ".head:visible")[0], "gamma")
                     page.goto(self.url + f"#task/{task}")
                     page.locator(".history:visible").wait_for()
