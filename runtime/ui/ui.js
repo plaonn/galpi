@@ -5537,6 +5537,73 @@ setInterval(() => { // an answer still on its way gets time to arrive: asking ag
 $("give-open").addEventListener("click", giveDialog);
 $("settings-open").addEventListener("click", (e) => settingsDialog(e.currentTarget));
 $("mobile-list-close").addEventListener("click", () => setMobileListOpen(false));
+// A row's width is fixed by its tree indentation, not by the tiers below. Keeping
+// size containment off rows also lets WebKit preserve the mobile panel's scroll.
+const responsiveRows = new Set();
+const rowWidths = [264, 234, 230, 200, 162, 142, 132];
+function setResponsiveWidth(el, width) {
+  if (!width) return; // a hidden panel will be measured when it becomes visible
+  if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
+  else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
+}
+const responsiveWatch = new ResizeObserver((entries) => {
+  for (const entry of entries) if (entry.target.isConnected) setResponsiveWidth(entry.target, entry.contentRect.width);
+});
+function responsiveNodes(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  return [...(node.matches(".chats, .branch-row") ? [node] : []), ...node.querySelectorAll(".chats, .branch-row")];
+}
+function watchResponsive(nodes) {
+  const fresh = nodes.filter((el) => el.isConnected && !responsiveRows.has(el));
+  // Read the whole batch before writing any classes. Mutation observers run
+  // before paint, so newly drawn rows do not first appear in the wide layout.
+  const lists = fresh.filter((el) => el.classList.contains("chats"));
+  const rows = fresh.filter((el) => !el.classList.contains("chats"));
+  const measure = (el) => {
+    const rect = el.getBoundingClientRect();
+    if (!el.classList.contains("chats")) return rect.width;
+    const css = getComputedStyle(el);
+    return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
+  };
+  const listWidths = lists.map(measure);
+  lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
+  const widths = rows.map(measure);
+  rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
+}
+// The mobile home list is a direct child of .home-wrap inside the main scroll.
+// Inspect only those direct children when main replaces its screen; a chat's
+// potentially large message subtree is never searched for responsive rows.
+function mobileLists(node) {
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  if (node.matches(".chats")) return [node];
+  const homes = node.matches(".home-wrap") ? [node] : node.matches(".scroll")
+    ? [...node.children].filter((el) => el.matches(".home-wrap")) : [];
+  return homes.flatMap((home) => [...home.children].filter((el) => el.matches(".chats")));
+}
+const responsiveMutations = new MutationObserver((changes) => {
+  const added = new Set(), removed = new Set();
+  for (const change of changes) {
+    const target = change.target;
+    const inList = target === $("chats") || Boolean(target.closest(".chats"));
+    const atMobileListParent = target === main || target.matches(".home-wrap") ||
+      (target.matches(".scroll") && target.parentElement === main);
+    if (!inList && !atMobileListParent) continue;
+    const collect = (nodes, out) => {
+      for (const node of nodes) {
+        const roots = inList ? [node] : mobileLists(node);
+        for (const root of roots) for (const el of responsiveNodes(root)) out.add(el);
+      }
+    };
+    collect(change.addedNodes, added);
+    collect(change.removedNodes, removed);
+  }
+  for (const el of removed) if (!el.isConnected && responsiveRows.delete(el)) responsiveWatch.unobserve(el);
+  watchResponsive([...added]);
+});
+responsiveMutations.observe($("chats"), { childList: true, subtree: true });
+responsiveMutations.observe(main, { childList: true, subtree: true });
+watchResponsive([...responsiveNodes($("chats")), ...[...main.children].flatMap(mobileLists).flatMap(responsiveNodes)]);
 bindResizeHandles();
 initNav();
 refresh();
