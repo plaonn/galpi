@@ -3214,9 +3214,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             self._set_chat(db, t["id"], up["id"])
             db.execute("INSERT INTO task_moves(task,was,chat,gone,come,decision,event,actor,at) VALUES(?,?,?,?,?,?,?,?,?)", (t["id"], c["id"], up["id"], gone, come, top, event, me, now))
             since = self._born(db, t)
-            named = [m["id"] for m in db.execute("SELECT id,text FROM messages WHERE chat=? AND sender=? AND id>?", (up["id"], USER, since))
-                     if t["id"] in _mentioned_task_ids(m["text"])]
-            rv.arrive(db, t["id"], up["id"], since, named, request and request["id"])
+            there = db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND id>?", (up["id"], USER, since)).fetchall()
+            # What a button wrote is told apart before anything is recorded: a review input says that a message was typed.
+            wrote = [m["id"] for m in there if self._written(db, m)]
+            named = [m["id"] for m in there if m["id"] not in wrote and t["id"] in _mentioned_task_ids(m["text"])]
+            rv.arrive(db, t["id"], up["id"], since, wrote, named, request and request["id"])
             return said(self.s._task(db, t["id"]), True)
 
         return self._run(work)

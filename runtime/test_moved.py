@@ -559,6 +559,115 @@ class Held(ReportCase):
         self.assertEqual(self.rows(), before)
 
 
+class Buttons(ReportCase):
+    """What the program writes as the user's after a button stays the program's, wherever a task moves."""
+
+    def pressed(self, task, chat, title="순서"):
+        self.c.propose("elm", task, title, ["가", "나"], "", "둘 다 됨")
+        with closing(self.s._connect()) as db:
+            decision = db.execute("SELECT MAX(id) FROM decisions").fetchone()[0]
+        self.c.decide(f"D-{decision}", "가")
+        note = self.c.read(chat)["waiting"][-1]["id"]
+        self.c.reply("elm", chat, [note], "네.", "answered")
+        return note
+
+    def mark(self, note):
+        """What the program still knows the message as, and the tasks asked about it."""
+        with closing(self.s._connect()) as db:
+            m = db.execute("SELECT * FROM messages WHERE id=?", (note,)).fetchone()
+            return self.c._written(db, m), [r[0] for r in db.execute("SELECT task FROM review_inputs WHERE message=?", (note,))]
+
+    def test_its_own_notice_is_no_word_of_the_user_after_it_moved_away_and_back(self):
+        task = self.taken()
+        note = self.pressed(task, self.a)
+        for chat in (self.b, self.a):
+            self.move(chat, me="user")
+        self.assertEqual(self.mark(note), ("decided", []))
+        self.assertTrue(next(m for m in self.c.show(self.a)["messages"] if m["id"] == note)["auto"])
+        with self.assertRaisesRegex(Refused, "직접 쓴 메시지"):
+            self.c.say(self.a, "이 알림에 답장", reply_to=note)
+
+    def test_no_kind_of_notice_is_asked_about_when_a_task_arrives_where_it_is(self):
+        first = self.taken()
+        other = self.take("다른 일 해 줘")["id"]
+        notes = {"decided": self.pressed(other, self.a, f"{first} 순서")}  # named, so the number brings it to the other task too
+        third = self.c.reply("elm", self.a, [self.word("다음 일 해 줘", self.a)], "맡을게요.", "taking", f"{first} 다음 일", "끝", self.at(5))["task"]["id"]
+        self.c.act(third, 1, "stop")
+        notes["stopped"] = self.c.read(self.a)["waiting"][-1]["id"]
+        self.c.reply("elm", self.a, [notes["stopped"]], "네.", "answered")
+        self.withdrawn_for_report(first)
+        offer = self.c.task(first)["report_consent"]
+        self.c.consent_report(first, 3, "same", offer["basis"], offer["seen"])
+        notes["consent"] = self.c.read(self.a)["waiting"][-1]["id"]
+        self.c.reply("elm", self.a, [notes["consent"]], "네.", "answered")
+        for chat in (self.b, self.a):
+            self.move(chat, task=first, me="user")
+        for kind, note in notes.items():
+            with self.subTest(kind):
+                self.assertEqual(self.mark(note), (kind, []))
+
+    def naming_both(self, x, chat):
+        """Another task's notice, in `chat`, whose decision title the assistant wrote with both numbers."""
+        y = self.taken()
+        if chat != self.a:
+            self.move(chat, task=y, me="user")
+        return y, self.pressed(y, chat, f"{x} {y} 순서")
+
+    def refused_as_the_words_of_a_move(self, y, note, to):
+        before = self.rows()
+        with self.assertRaisesRegex(Refused, "직접 남긴 말"):
+            self.move(to, task=y, user_message=note)
+        self.assertEqual(self.rows(), before)
+
+    def test_a_notice_naming_an_arriving_task_is_still_none_of_the_users_words(self):
+        x = self.take()["id"]
+        y, note = self.naming_both(x, self.b)
+        self.move(self.b, task=x, me="user")
+        self.assertEqual(self.mark(note), ("decided", []))
+        self.refused_as_the_words_of_a_move(y, note, self.a)
+
+    def test_nor_does_it_become_the_source_of_a_move_after_a_round_trip(self):
+        x = self.take()["id"]
+        y, note = self.naming_both(x, self.a)
+        for chat in (self.b, self.a):
+            self.move(chat, task=x, me="user")
+        self.assertEqual(self.mark(note), ("decided", []))
+        self.refused_as_the_words_of_a_move(y, note, self.b)
+
+    def withdrawn_for_report(self, task):
+        """Handed in for review because of the user's words, then taken back by the assistant: where a consent button is offered."""
+        hold = f"{task}은 내가 검수할게"
+        said = self.word(hold, self.c.task(task)["chat"])
+        self.c.reply("elm", self.c.task(task)["chat"], [said], "네.", "answered")
+        self.c.record_review_term("elm", task, 1, "hold", said, hold, 0, len(hold))
+        contract, what = self.statement(task)
+        self.c.done("elm", task, 1, "completed", contract=contract, **what)
+        self.c.withdraw_request("elm", task, "다시 확인", 2, "확인", self.at(5))
+        return contract, what
+
+    def test_a_consent_from_before_scopes_is_not_used_after_a_move_either(self):
+        for follow in (True, False):
+            for moved in (False, True):
+                with self.subTest(follow=follow, moved=moved):
+                    self.setUp()
+                    task = self.taken()
+                    contract, what = self.withdrawn_for_report(task)
+                    with closing(self.s._connect()) as db, db:  # what an earlier version wrote for its button: no basis, no message
+                        seen = db.execute("SELECT MAX(id) FROM messages").fetchone()[0]
+                        self.s._log(db, self.now, "user", task, "보고 허용", 3, seen=seen, **({"follow": True} if follow else {}))
+                        grant = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
+                        prior = self.c._since_review(db, db.execute("SELECT * FROM tasks WHERE id=?", (int(task[2:]),)).fetchone())[0]["event"]
+                    used = (contract | dict(consent=grant, prior_event=prior), what)
+                    if moved:
+                        self.move(self.b, me="user")
+                        before = self.rows()
+                        with self.assertRaisesRegex(Refused, "앞선 보고 동의"):
+                            self.report(used, turn=3)
+                        self.assertEqual(self.rows(), before)
+                    else:  # the same grant closes it where it stayed, so only the move is what refuses it above
+                        self.assertEqual(self.report(used, turn=3)["task"]["result"], "completed")
+
+
 def program(seed):
     """Deterministic: what is said, answered, classified, noted and moved. Places are letters: the task is taken on in `a`, may be
     moved between a, b and c, and is never in d. Words are named by their order, which is the same in both runs. Everything is first

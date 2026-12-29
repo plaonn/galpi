@@ -186,17 +186,18 @@ def attach(db, task, messages):
     _ask_down_the_threads(db, task, messages)
 
 
-def arrive(db, task, chat, since, named=(), request=None):
+def arrive(db, task, chat, since, wrote, named=(), request=None):
     """A task came to conversation `chat` by a move. Words said there after `since`, when it was asked for, were routed to the tasks
     that were there then, so they are asked about it now: all but those the user put on other work (chosen, commanded or answered),
-    unless they name it (`named`). `request`: the user's words that asked for the move."""
+    unless they name it (`named`). `request`: the user's words that asked for the move. `wrote`: what the program wrote there after a
+    button, which is never asked about here: a row in `review_inputs`, which stays for good, would pass it off as typed."""
     if not db.execute("SELECT 1 FROM tasks WHERE id=? AND state='open' AND requester=?", (task, USER)).fetchone():
         return
     db.execute("""INSERT OR IGNORE INTO review_inputs SELECT :task,m.id,'unassigned' FROM messages m
-                  WHERE m.chat=:chat AND m.sender=:user AND m.id>:since
+                  WHERE m.chat=:chat AND m.sender=:user AND m.id>:since AND m.id NOT IN (SELECT value FROM json_each(:wrote))
                   AND NOT EXISTS(SELECT 1 FROM own_tasks WHERE message=m.id AND task<>:task)
                   AND NOT EXISTS(SELECT 1 FROM review_inputs WHERE message=m.id AND task<>:task AND route IN ('direct','reply','command'))""",
-               dict(task=task, chat=chat, user=USER, since=since))
+               dict(task=task, chat=chat, user=USER, since=since, wrote=json.dumps(wrote)))
     db.executemany("INSERT OR IGNORE INTO review_inputs VALUES(?,?,'unassigned')",
                    [(task, i) for i in [*named, *([request] if request else ())]])
 
