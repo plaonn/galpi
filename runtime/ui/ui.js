@@ -11,6 +11,25 @@ const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits fo
 const $ = (id) => document.getElementById(id);
 const main = $("main"), dialog = $("dialog");
 const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
+const ENTER_MODE = "enter-send-mode";
+let enterMode = "default";
+try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {}
+const enterSends = () => enterMode === "send" || (enterMode !== "newline" && !touch.matches);
+addEventListener("storage", (e) => { if (e.key === ENTER_MODE || e.key === null) { try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {} } });
+// Adapt only after a focused editor actually loses substantial visible space.
+let writingWindowHeight = 0;
+function syncWritingSpace() {
+  const v = window.visualViewport, active = document.activeElement;
+  const writing = active?.matches("textarea, input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), [contenteditable=true]");
+  if (!writing) writingWindowHeight = 0;
+  else writingWindowHeight = Math.max(writingWindowHeight, innerHeight);
+  const lost = v ? Math.max(innerHeight - v.height, writingWindowHeight - innerHeight) : 0;
+  document.body.classList.toggle("writing-space-small", Boolean(writing && v && v.scale === 1 && v.height < 520 && lost > 150));
+}
+window.visualViewport?.addEventListener("resize", syncWritingSpace);
+addEventListener("resize", syncWritingSpace);
+document.addEventListener("focusin", syncWritingSpace);
+document.addEventListener("focusout", () => setTimeout(syncWritingSpace, 0));
 const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
 const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
 const swipeReplies = new WeakMap(); // only live, replyable message bubbles have an action
@@ -884,7 +903,7 @@ function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css
       (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); }, quick);
   };
   box.addEventListener("keydown", (e) => { // Enter that only confirms a Korean syllable must not send. WebKit can give it after the syllable is done, with only the code 229 to tell
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     form.requestSubmit();
   });
@@ -2319,6 +2338,68 @@ function pinButton(c) {
     "aria-label": `‘${nameOf(c)}’ ${c.pinned ? "Pin 해제" : "Pin 하기"}`, "aria-pressed": String(Boolean(c.pinned)),
     onclick: (e) => togglePin(e.currentTarget, c) }, pinMark());
 }
+
+// CSS :hover can remain stuck after a tap. Track the actual mouse instead, and let a
+// finger use the same menu position without activating the mouse-only shortcuts.
+(() => {
+  let over = null, pending = null, suppress = null;
+  const setOver = (row) => {
+    if (over === row) return;
+    over?.classList.remove("mouse-over");
+    over = row;
+    over?.classList.add("mouse-over");
+  };
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType !== "mouse") return;
+    document.body.classList.remove("touch-input");
+    setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse") {
+      document.body.classList.remove("touch-input");
+      setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+    } else if (pending && e.pointerId === pending.id && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 8) pending = null;
+  }, true);
+  document.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "mouse" && over && !(e.relatedTarget instanceof Node && over.contains(e.relatedTarget))) setOver(null);
+  }, true);
+  document.addEventListener("pointerdown", (e) => {
+    suppress = null;
+    if (e.pointerType !== "touch") return;
+    document.body.classList.add("touch-input");
+    setOver(null);
+    if (!e.isPrimary) { pending = null; return; }
+    pending = null; // a new primary touch also clears a detached previous target
+    if (!getSelection().isCollapsed) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const row = target?.closest(".branch-row:not(.root)");
+    const more = row?.querySelector(":scope > .row-acts > .row-more");
+    if (!more || !target.closest(".chat-row, .row-acts > button")) return;
+    const b = more.getBoundingClientRect();
+    const onMore = e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+    const shortcut = target.closest(".row-acts > button:not(.row-more)");
+    // A hidden menu may not have been the hit-test target when the first touch began.
+    if ((onMore && !target.closest(".row-more")) || shortcut) pending = { id: e.pointerId, x: e.clientX, y: e.clientY, row, action: onMore ? more : row.querySelector(":scope > .chat-row") };
+  }, true);
+  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") pending = null; }, true);
+  document.addEventListener("pointerup", (e) => {
+    if (e.pointerType !== "touch") return;
+    if (!pending || pending.id !== e.pointerId) return;
+    const p = pending; pending = null;
+    if (!p.row.isConnected || !p.action?.isConnected || !getSelection().isCollapsed || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) return;
+    suppress = { row: p.row, action: p.action, until: Date.now() + 500 };
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.detail && suppress && Date.now() < suppress.until && suppress.row.contains(e.target)) {
+      const p = suppress; suppress = null;
+      e.preventDefault(); e.stopImmediatePropagation();
+      // The original click must finish before opening a popover; otherwise its
+      // own light-dismiss processing immediately closes the newly opened menu.
+      setTimeout(() => { if (p.row.isConnected && p.action.isConnected) p.action.click(); }, 0);
+    }
+  }, true);
+  addEventListener("blur", () => { pending = null; setOver(null); });
+})();
 function togglePin(trigger, c) {
   send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."));
 }
@@ -2411,7 +2492,7 @@ addEventListener("hashchange", () => shutRowMenu());
 
 const TAKE_BACK = 7000, AGAIN = 5000; // how long it can be taken back at once, and again after the pointer or the focus has left the notice
 const byKeys = () => Boolean(document.activeElement?.matches(":focus-visible"));
-const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
+const inList = (name, id) => (phone.matches ? (mobileListOpen ? $("sidebar") : main) : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
 /** A selector for the same control in a list after it is drawn again, or on return to it. */
 function spotSelector(el) {
   if (!el || el === document.body) return null;
@@ -3971,6 +4052,13 @@ function settingsDialog(trigger = null) {
     h("h2", { id: "dialog-title" }, "설정"),
     h("button", { class: "looks-open", type: "button", "aria-haspopup": "dialog", onclick: () => looksDialog() },
       h("b", {}, looksLabel()), h("small", {}, "비서 순서, 숨기기, 그림·테마색과 모양 제안을 관리해요.")),
+    h("label", { class: "field" }, h("span", {}, "Enter 키"),
+      h("select", { "aria-label": "Enter 키", value: enterMode, onchange: (e) => {
+        enterMode = e.currentTarget.value;
+        try { localStorage.setItem(ENTER_MODE, enterMode); } catch {}
+      } }, h("option", { value: "default", selected: enterMode === "default" }, "기존 기본 동작"),
+      h("option", { value: "send", selected: enterMode === "send" }, "Enter로 보내기"),
+      h("option", { value: "newline", selected: enterMode === "newline" }, "Enter로 줄 바꾸기"))),
     h("button", { class: "version-open", type: "button", "aria-haspopup": "dialog", onclick: () => versionDialog() },
       h("b", {}, "실행 버전 ›"), h("small", {}, "현재 실행 빌드, 배포 이력과 시각별 버전 조회를 확인해요.")),
     button("닫기", () => dialog.close())));
@@ -4938,7 +5026,7 @@ function earlyComposerForm(c, key) {
   } }, attach, box, h("div", { class: "buttons" }, go));
   form.write = () => {};
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     if (!form.dataset.early) form.requestSubmit();
   });
@@ -5309,7 +5397,7 @@ let syncActiveSwipe = () => {};
     if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
     const g = gesture;
     if (!g) return;
-    if (!phone.matches || route().key !== g.route || dialog.open) { cancel(); return; }
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
     if (g.kind === "reply") {
       const prev = g.bubble;
       const live = liveBubble(g);
@@ -5324,12 +5412,12 @@ let syncActiveSwipe = () => {};
     activePointers.add(e.pointerId);
     suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
     if (activePointers.size > 1 || gesture) { cancel(); return; }
-    if (!phone.matches || route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    if (route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
     const target = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
 
     // If the drawer is mid-settle, let the user grab and reverse it from its actual current position.
-    if (drawerSettle && (side.contains(target) || main.contains(target))) {
+    if (phone.matches && drawerSettle && (side.contains(target) || main.contains(target))) {
       const tx = abortDrawerSettle();
       if (tx !== null) {
         if (!mobileListOpen) document.body.classList.add("mobile-list-preview");
@@ -5346,11 +5434,14 @@ let syncActiveSwipe = () => {};
       }
     }
 
-    if (target.closest(blocked)) return;
+    const inSide = phone.matches && mobileListOpen && side.contains(target);
+    const interactive = target.closest(blocked);
+    // The row link is the body of the close gesture; all other controls keep their own press.
+    if (interactive && !(inSide && interactive.matches("a.chat-row"))) return;
 
-    const inSide = mobileListOpen && side.contains(target);
     const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
     if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
+    if (!phone.matches && !bubble) return;
     if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
     if (horizontalContent(target, inSide ? side : main)) return;
 
@@ -5372,7 +5463,7 @@ let syncActiveSwipe = () => {};
     if (e.pointerType !== "touch") return;
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
-    if (!phone.matches || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const now = e.timeStamp || performance.now();
     pushSample(g, e.clientX, now);
@@ -5409,7 +5500,7 @@ let syncActiveSwipe = () => {};
     gesture = null;
     if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
     releaseCapture(g);
-    if (canceled || !phone.matches || route().key !== g.route || dialog.open || !g.locked) {
+    if (canceled || (g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
       if (g.kind === "reply") clean(g);
       else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
       else clean(g);

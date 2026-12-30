@@ -27,11 +27,12 @@ button { cursor: pointer; }
 .brand-icon[data-alert="true"] { color: var(--mine); }
 .brand-icon .icon-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mine); box-shadow: 0 0 0 2px var(--soft); }
 .head .brand-icon .icon-dot { box-shadow: 0 0 0 2px var(--surface); }
-.give-open { min-height: 34px; padding: 0 10px; font-size: 13px; }
+.give-open { position: relative; min-height: 34px; padding: 0 10px; font-size: 13px; }
 .home-head { justify-content: space-between; }
 .home-title { font-size: 22px; font-weight: 700; color: var(--text); }
 .home-meta { font-size: 13.5px; color: var(--dim); }
-@media (pointer: coarse) { .brand { min-height: 44px; } .brand-icon { width: 44px; height: 44px; } .give-open { min-height: 40px; } }
+@media (pointer: coarse) { .brand { min-height: 44px; } .brand-icon { width: 44px; height: 44px; } .btn.small.give-open { min-height: 44px; } }
+@media (any-pointer: coarse) and (pointer: fine) { .give-open::after { content: ""; position: absolute; inset: -4px 0; } }
 .chat-row:hover { background: #f0ece3; }
 .chat-row[aria-current] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line2); }
 .count, .unread { display: inline-grid; place-items: center; flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: #c2410c; color: #fff; font-size: 12px; font-weight: 650; line-height: 1; }
@@ -532,7 +533,7 @@ body.resizing, body.resizing * { user-select: none !important; -webkit-user-sele
 .file-menu-items > :is(button, a):hover { background: var(--soft); }
 .file-menu-items > .danger { border-color: var(--bad-line); } .file-menu-items > .danger b { color: var(--bad); }
 dialog.picture { width: min(900px, calc(100vw - 24px)); } dialog.picture h2 { overflow-wrap: anywhere; } dialog.picture img { display: block; max-width: 100%; max-height: 65dvh; margin: auto; object-fit: contain; }
-@media (pointer: coarse) { .file-more, .tray-remove { width: 40px; height: 40px; } .tray-media .tray-remove { width: 34px; height: 34px; } .file-card.gone .link { min-height: 40px; line-height: 40px; } }
+@media (any-pointer: coarse) { .file-more, .tray-remove { width: 44px; height: 44px; } .tray-media .tray-remove { width: 34px; height: 34px; } .file-card.gone .link { min-height: 44px; line-height: 44px; } }
 .foot-note { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 14px; border-top: 1px solid var(--line); background: var(--surface); color: var(--dim); }
 
 /* consent to a report instead of a review: nothing the user has to do, so not in the colour of what waits for them */
@@ -573,11 +574,11 @@ dialog h2 { font-size: 18px; }
 .row-acts { position: absolute; z-index: 3; top: calc(var(--mid) - 10px); right: 2px; display: flex; gap: 2px; border-radius: 8px; }
 .row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: var(--surface); box-shadow: 0 0 0 1px var(--line2), -8px 0 6px -2px var(--surface); color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
 /* under the pointer, the keyboard or its own menu. A row that is only the open one shows none */
-.branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
+.branch-row:is(.mouse-over, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
 .put svg { display: block; } .row-more svg, .who-more svg { display: block; margin: auto; } .row-acts > .row-more { padding-block: 0; } .row-acts > .sprout:hover { color: var(--accent); }
 .row-menu { position: fixed; inset: auto; min-width: 168px; max-width: calc(100vw - 16px); margin: 0; padding: 4px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgb(28 27 24 / .18); }
 .row-menu:popover-open { display: grid; } .row-menu > button { min-height: 36px; padding: 0 12px; border: 0; border-radius: 7px; background: none; text-align: left; } .row-menu > button:is(:hover, :focus-visible) { background: var(--soft); } .row-menu > button:focus-visible { outline-offset: -2px; }
-@media (pointer: coarse) { .row-menu > button { min-height: 44px; } }
+@media (any-pointer: coarse) { .row-menu > button { min-height: 44px; } }
 /* the first row has its buttons in sight, on the line of the name of the assistant; the places are on the line below, where they are on every row.
    --btn: the height of those buttons; --buttons: the width they take from the name */
 .branch-row.root { --mid: 14px; --btn: 30px; --buttons: 66px; } .branch-row.root.gone { --buttons: 30px; }
@@ -600,7 +601,7 @@ dialog h2 { font-size: 18px; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub > :is(time, .since) { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; } .since > time { min-width: 0; }
-@media (hover: none), (pointer: coarse) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: auto; bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; box-shadow: none; opacity: 1; } .chats { --foot: 2px; --row-act-h: 28px; } .branch-row:has(> .row-acts) > .chat-row { --controls: 44px; }
+@media not all and (any-hover: hover) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: auto; bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; box-shadow: none; opacity: 1; } .chats { --foot: 2px; --row-act-h: 28px; } .branch-row:has(> .row-acts) > .chat-row { --controls: 44px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
   .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 88px; } .branch-row.root.gone { --buttons: 44px; }
@@ -659,6 +660,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
   textarea, input:not([type]), .field textarea, .field input { font-size: 16px; }
 }
 @media (pointer: coarse) { .progress-steps summary, .progress-steps .early-step-row, .walk-btn { min-height: 44px; } }
+@media (any-pointer: coarse) { textarea, input:not([type]), input:is([type=text], [type=search], [type=email], [type=url], [type=number]), .field textarea, .field input { font-size: 16px; } }
 .early-status-wrap { position: sticky; top: 8px; z-index: 4; display: flex; justify-content: center; align-items: flex-start; flex: none; height: 0; overflow: visible; pointer-events: none; padding: 0 12px; }
 .early-status { display: inline-block; max-width: 100%; padding: 4px 12px; border: 1px solid var(--line2); border-radius: 99px; background: color-mix(in srgb, var(--surface) 94%, transparent); color: var(--dim); font-size: 12.5px; line-height: 1.4; text-align: center; box-shadow: 0 2px 8px rgb(28 27 24 / .08); }
 .early-ancestry-stub { padding: 8px 4px; font-size: 13.5px; }
@@ -680,8 +682,8 @@ body:has(.went) .chats { padding-bottom: 72px; }
 .standing-box > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .standing-item { list-style: none; margin-left: -18px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: grid; gap: 4px; }
 .standing-item.ended { opacity: .68; }
-@media (max-height: 520px) { #under, .standing-box, .return { display: none; } }
-@media (max-height: 520px) and (max-width: 1179px) { .walk-btn { display: none; } } /* a keyboard is up: room for what is being written */
+body.writing-space-small :is(#under, .standing-box, .return) { display: none; }
+@media (max-width: 1179px) { body.writing-space-small .walk-btn { display: none; } }
 
 /* owner-only runtime version info dialog (low-clutter secondary disclosure) */
 dialog:modal { overscroll-behavior: contain; }
@@ -735,53 +737,56 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 @media (pointer: coarse) { .branch-row.root > .root-fold { height: 44px; margin-top: calc(var(--mid) - 22px); } }
 
 /* Under a mouse the menu lies over the row: hidden it takes no room and no press. */
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   .row-acts { pointer-events: none; }
-  .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts > button { pointer-events: auto; }
+  .branch-row:is(.mouse-over, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts > button { pointer-events: auto; }
+  body.touch-input .row-acts > .row-more { opacity: 1; pointer-events: auto; }
+  body.touch-input .branch-row:not(:has(:focus-visible)) .row-acts > :is(.sprout, .put) { opacity: 0; pointer-events: none; }
 }
 
 @media (max-width: 760px) {
   [data-screen="chat"] :is(.head, .scroll),
-  .message > .bubble,
   body:is(.mobile-list-open, .mobile-list-preview) .sidebar { touch-action: pan-y pinch-zoom; }
   .md-wide, .files { touch-action: pan-x pan-y pinch-zoom; }
   body:is(.mobile-list-open, .mobile-list-preview) #main :is(.md-wide, .files) { touch-action: pan-y pinch-zoom; }
   body.mobile-list-dragging .sidebar { transition: none; will-change: transform; }
   .sidebar.swipe-settling { transition: transform 200ms cubic-bezier(.22, 1, .36, 1); will-change: transform; }
-  .bubble.swipe-reply { position: relative; will-change: transform; }
-  .bubble.swipe-settling { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
-  .bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
-  .bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
-  .bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
 }
+.message > .bubble { touch-action: pan-y pinch-zoom; }
+.bubble.swipe-reply { position: relative; will-change: transform; }
+.bubble.swipe-settling { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
+.bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
+.bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
+.bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .sidebar.swipe-settling, .bubble.swipe-settling { transition: none; } }
 
 /* The pin stands in the line of the time, left of it, in a place that line always holds, so neither the name nor the time moves.
    Pinned: upright and dark. Not pinned: tilted and pale, only under the pointer or the keyboard. */
 .since { display: flex; align-items: flex-start; gap: 3px; } .pin-slot { flex: none; width: 14px; height: 16px; }
-.pin-button { position: absolute; z-index: 4; left: var(--pin-x, 0); top: var(--pin-y, 0); width: 14px; height: 16px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: #8f897c; opacity: 0; }
+.pin-button { position: absolute; z-index: 4; left: var(--pin-x, 0); top: var(--pin-y, 0); width: 14px; height: 16px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: #8f897c; opacity: 0; pointer-events: none; }
 /* more to press than to see, without reaching over the time */
 .pin-button::after { content: ""; position: absolute; inset: -4px -2px -4px -6px; }
 .pin-button .pin-mark { display: block; pointer-events: none; } .pin-mark svg { display: block; width: 14px; height: 14px; }
 .pin-button:not(.pinned) svg { transform: rotate(45deg); }
-.pin-button.pinned { opacity: 1; color: var(--text); }
-.branch-row:is(:hover, :has(:focus-visible)) > .pin-button { opacity: 1; }
+.pin-button.pinned { opacity: 1; color: var(--text); pointer-events: auto; }
+.branch-row:is(.mouse-over, :has(:focus-visible)) > .pin-button { opacity: 1; pointer-events: auto; }
 .pin-button:hover { background: #e6e0d3; } .pin-button:not(.pinned):hover { color: var(--dim); }
-@media (hover: none), (pointer: coarse) { .pin-button:not(.pinned) { display: none; } }
+/* On touch-only devices the unpinned action is in the row menu; a pinned mark remains visible. */
+@media (any-pointer: coarse) { @media not all and (any-hover: hover) { .pin-button:not(.pinned) { display: none; } } }
 
 /* The ⋯ has one place for a mouse and a finger: its middle is 24px in from the right of the row and 16px up from its foot.
    Under a mouse the other two stand left of it, on a ground that covers the states while they are there; nothing moves. */
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   .branch-row { --row-bg: #f0ece3; } .branch-row:has(> .chat-row[aria-current]) { --row-bg: var(--surface); }
   .branch-row:not(.root):has(:focus-visible) > .chat-row:not([aria-current]) { background: var(--row-bg); }
   .branch-row > .row-acts { top: auto; bottom: 5px; right: 1px; height: 20px; padding: 0 11px 2px 4px; align-items: flex-end; }
-  .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { background: var(--row-bg); box-shadow: -8px 0 6px -2px var(--row-bg); }
+  .branch-row:is(.mouse-over, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { background: var(--row-bg); box-shadow: -8px 0 6px -2px var(--row-bg); }
   .row-acts > button { height: 18px; background: none; box-shadow: none; }
   /* a press on the name, or on the middle of a narrow row, opens the row: a button takes presses from under there */
   .row-acts > button:not(:focus-visible) { clip-path: inset(2.75px 0 0 0); } .row-acts .sprout svg { width: 16px; height: 16px; }
 }
 /* the same for the first row, whose ⋯ a finger finds 22px in from the right, level with the name */
-@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 761px) and (any-hover: hover) and (any-pointer: fine) {
   .branch-row.root { --buttons: 68px; } .branch-row.root.gone { --buttons: 37px; }
   .root > .acts { top: -1px; } .root .sprout.stays { width: 30px; } .root .who-more { margin-right: 7px; }
 }

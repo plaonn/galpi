@@ -83,6 +83,33 @@ class TouchGestures(MobileNav):
     def drawer_open(self, page):
         return page.locator('body').evaluate("e => e.classList.contains('mobile-list-open')")
 
+    def test_reply_touch_at_all_layout_widths_and_row_link_close(self):
+        self.c.say('H-1', '합성 터치 입력', cards=[])
+        for width in (390, 700, 760, 761, 900, 1280):
+            with self.subTest(width=width, engine=self.engine):
+                ctx = self.browser.new_context(viewport={'width': width, 'height': 720}, has_touch=True,
+                                               is_mobile=self.engine == 'chromium')
+                page = self.open_page(width=width, height=720, url=self.url+'#chat/H-1', context=ctx)
+                self.live_chat(page)
+                bubble = page.locator('.message .bubble').last
+                bubble.scroll_into_view_if_needed()
+                for dx in (90, -90):
+                    b = bubble.bounding_box()
+                    self.swipe(page, b['x'] + b['width']/2, b['y'] + b['height']/2, dx)
+                    self.assertEqual(self.replying(page), 1)
+                    self.clear_reply(page)
+                if width <= 760:
+                    page.locator('.head .list-toggle').tap()
+                    row = page.locator('#sidebar .chat-row[aria-current]').first
+                    row.wait_for(state='visible')
+                    b = row.bounding_box()
+                    self.swipe(page, min(width-30, b['x']+b['width']*0.7), b['y']+b['height']/2, -100)
+                    self.assertFalse(self.drawer_open(page))
+                    self.assertTrue(page.url.endswith('#chat/H-1'))
+                Path('/tmp/galpi-t239-screenshots').mkdir(exist_ok=True)
+                page.screenshot(path=f'/tmp/galpi-t239-screenshots/{self.engine}-{width}.png')
+                ctx.close()
+
     def test_touch_reply_and_drawer_geometry(self):
         self.c.say('H-1', '합성 메시지: 스와이프 테스트', cards=[])
         for width in (320,390,700):
