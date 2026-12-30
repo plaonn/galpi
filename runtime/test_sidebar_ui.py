@@ -19,7 +19,7 @@ WRONG = """() => [...document.querySelectorAll(".chats .branch-row")].filter((r)
   const out = [], name = r.querySelector("strong").textContent, at = (e) => e.getBoundingClientRect(), places = at(r.querySelector(".marks"));
   const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
   for (const b of r.querySelectorAll(".marks .action-mark")) if (at(b).left < places.left - 3 || at(b).right > places.right + 1) out.push([name, "outside its place", b.textContent]);
-  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
+  for (const b of r.querySelectorAll("button")) if (b.checkVisibility({ opacityProperty: true })) { if (meet(at(b), places) && !(b.closest(".row-acts") && matchMedia("(pointer: fine)").matches)) out.push([name, "button on a place"]); if (b.closest(".acts") && meet(at(b), at(r.querySelector(".row-top")))) out.push([name, "button on the name"]); }
   if (at(r).right > innerWidth || r.scrollWidth > r.clientWidth + 1) out.push([name, "over the edge"]);
   return out; })"""
 
@@ -84,7 +84,7 @@ class Sidebar(SidebarBase):
                 name = next(n for n, i in ids.items() if i == chat)
                 task = self.work(chat, f"일 {width}")
                 self.again(page)
-                row(name).locator(".walk-ring[data-walk=doing]").wait_for()  # its default step, taken up
+                row(name).locator(".walk-ring[data-walk=doing]").wait_for(state="attached")  # its default step, taken up
                 self.assertEqual(page.evaluate(BOXES), before)
                 self.s.done("elm", task, 1, "completed", "요약")
                 self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "걸음", [{"do": "add", "text": "하나"}, {"do": "add", "text": "둘"}])
@@ -104,6 +104,7 @@ class Sidebar(SidebarBase):
         for width in (320, 390, 1280):
             with self.subTest(width=width):
                 page, errors, row = self.open_at(width, color_scheme="dark" if width == 390 else "light")
+                page.emulate_media(reduced_motion="reduce")
                 walked = lambda: row("여행").locator(".walk-ring").get_attribute("data-walk")
                 for changes, walk, said in (
                         ([{"do": "status", "step": first, "status": "todo"}], "todo", "걸음 남음"),
@@ -115,6 +116,8 @@ class Sidebar(SidebarBase):
                     self.until(walk, walked)
                     self.assertIn(said, row("여행").locator(".chat-row").text_content())
                     self.assertEqual(row("여행").locator(".arrow").get_attribute("title"), said)
+                    edge = row("여행").locator(".arrow").evaluate("(e) => { const s = getComputedStyle(e, '::before'); return [s.borderTopWidth, s.borderTopColor, s.boxShadow, s.animationName]; }")
+                    self.assertEqual(edge, ["2px", {"todo": "rgb(168, 157, 202)", "doing": "rgb(34, 180, 193)", "done": "rgb(120, 180, 134)"}[walk], "none", "none"])
                     self.assertEqual(row("걸음 없음").locator(".walk-ring").count(), 0)
                     self.assertEqual(page.evaluate(WRONG), [])
                 self.assertEqual(row("여행").locator(".num.kids").inner_text(), "1")  # all descendants, open or folded
@@ -228,7 +231,7 @@ class Sidebar(SidebarBase):
                       const opens = (b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest("a, button") === link;
                       const icons = [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true }));
                       return [icons.map((b) => b.className), Math.round(at(r).right - at(icons.at(-1)).right), opens(at(link)), opens(words.getClientRects()[0])]; }"""),
-                        [["row-more"], 2, True, True], name)
+                        [["sprout", "put", "row-more"], 12, True, True], name)
                 page.context.close()
 
     def test_said_by_name_reached_by_keys_and_a_name_for_now_looks_it(self):
@@ -273,7 +276,7 @@ class RootAvatarFold(SidebarBase):
                 self.assertEqual((button().get_attribute("aria-expanded"), button().locator(".avatar").count(), root().locator(".root-fold-indicator").count()), ("true", 1, 0))
                 self.assertTrue(button().get_attribute("aria-label"))
                 self.assertEqual((row("lark").locator(".avatar").count(), row("lark").locator("[data-fold]").count()), (1, 0))
-                self.assertEqual(root().locator(".acts button").count(), 3)
+                self.assertEqual(root().locator(".acts button").count(), 2)
                 if width < 500:
                     button().tap()
                 else:
@@ -334,7 +337,7 @@ class FoldedAndPinned(SidebarBase):
                 more.focus()
                 page.keyboard.press("Enter")
                 page.get_by_role("menuitem", name="Pin 하기").click()
-                row("맛집").get_by_role("img", name="Pin한 갈래").wait_for()
+                row("맛집").locator(".pin-button.pinned").wait_for()
                 self.assertEqual(names(), all_of_them)  # it stays where it is
                 for name in ("조식", "교통"):
                     self.c.seen(ids[name], 1 << 40)
@@ -459,15 +462,19 @@ class RowMenu(SidebarBase):
         ids = self.grow("여행", ("숙소", "여행"))
         page, errors, row = self.open_at(1200, "#chat/H-1")
         more, menu = row("숙소").locator(".row-more"), page.locator(".row-menu")
-        row("여행").locator(".chat-row").click()
+        row("여행").locator(".chat-row").focus()
+        page.keyboard.press("Enter")
         page.locator(".head h1", has_text="여행").wait_for()
         page.mouse.move(1100, 5)
+        page.evaluate("document.activeElement.blur()")
         self.assertEqual(row("여행").evaluate(self.SHOWN), [])  # the open one looks open and no more
         tab = "Alt+Tab" if self.engine == "webkit" else "Tab"  # Safari's keys pass links by without it
         row("숙소").locator(".chat-row").focus()
         page.keyboard.press(f"Shift+{tab}")
         page.keyboard.press(tab)
-        self.assertEqual(row("숙소").evaluate(self.SHOWN), ["row-more"])
+        self.assertEqual(row("숙소").evaluate(self.SHOWN), ["sprout", "put", "row-more"])
+        page.keyboard.press(tab)
+        page.keyboard.press(tab)
         page.keyboard.press(tab)
         self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
         page.keyboard.press("Enter")
@@ -582,8 +589,8 @@ class ForcedColors(SidebarBase):
         page, errors, row = self.open_at(1200, forced_colors="active")
         self.assertTrue(page.evaluate("matchMedia('(forced-colors: active)').matches"))
         self.assertEqual({b for b in row("여행").locator(".marks .action-mark").evaluate_all("(all) => all.map((e) => getComputedStyle(e).outlineStyle)")}, {"solid"})
-        light = row("여행").locator(".walk-ring").evaluate("(e) => [getComputedStyle(e).backgroundImage, getComputedStyle(e).outlineStyle]")
-        self.assertEqual(light, ["none", "solid"])  # a forced colour says no state, so only that there are steps
+        edge = row("여행").locator(".node, .arrow").evaluate("(e) => [getComputedStyle(e, '::before').borderTopStyle, getComputedStyle(e, '::before').borderTopWidth]")
+        self.assertEqual(edge, ["solid", "2px"])  # a forced colour still leaves the step's edge visible
         self.assertEqual(errors, [])
 
 

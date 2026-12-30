@@ -2245,11 +2245,19 @@ function clearProjectionBelow(c, ix, expanded) {
   expanded.delete(c.id);
   for (const child of ix.below(c)) clearProjectionBelow(child, ix, expanded);
 }
+/** Lucide's pin. */
 function pinMark() {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
-  const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
-  svg.append(make("path", { d: "M5 2h6l-1 5 2.5 2.5h-9L6 7z" }), make("path", { d: "M8 9.5V14" }));
-  return h("span", { class: "pin-mark", role: "img", "aria-label": "Pin한 갈래", title: "Pin한 갈래" }, svg);
+  const svg = make("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M12 17v5" }), make("path", { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" }));
+  return h("span", { class: "pin-mark", "aria-hidden": "true" }, svg);
+}
+/** ⋯ drawn, so its middle does not depend on a font. */
+function moreIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 16, height: 16, fill: "currentColor", "aria-hidden": "true" });
+  svg.append(...[2.5, 8, 13.5].map((cx) => make("circle", { cx, cy: 8, r: 1.4 })));
+  return svg;
 }
 /** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
 function inside(kids, ix, shown) {
@@ -2285,23 +2293,34 @@ function branchRow(c, current, ix, depth = 0, passed = false, projection = null)
   const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, ix, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = ix.byId.get(id); node; node = ix.byId.get(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
+  const pinnable = !c.base && (!c.archived || c.pinned);
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
   const places = marks({ turns: c.turns, unread: c.unread }, hidden, c);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
+    pinnable && pinButton(c),
     arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
     count,
-    c.base && h("span", { class: "acts" }, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
-      h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
+    c.base && h("span", { class: "acts" }, here && h("button", { class: "sprout stays", type: "button", "aria-haspopup": "dialog", "aria-label": `‘${name}’ 아래 새 갈래 시작`, onclick: () => projectsDialog(c.who) }, sprout()),
+      h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, moreIcon())),
     !c.base && rowActs(c, name)),
   all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, ix, depth + 1, i < next, visible ? { expanded, visible } : null)))));
+}
+
+function pinButton(c) {
+  return h("button", { class: `pin-button ${c.pinned ? "pinned" : ""}`, type: "button", "data-pin": c.id,
+    "aria-label": `‘${nameOf(c)}’ ${c.pinned ? "Pin 해제" : "Pin 하기"}`, "aria-pressed": String(Boolean(c.pinned)),
+    onclick: (e) => togglePin(e.currentTarget, c) }, pinMark());
+}
+function togglePin(trigger, c) {
+  send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
@@ -2309,7 +2328,7 @@ function rowActs(c, name) {
   const acts = [movable(c) && sproutButton(c, "sprout"),
     !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
     (!c.archived || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
-      onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, "⋯")].filter(Boolean);
+      onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, moreIcon())].filter(Boolean);
   return acts.length > 0 && h("span", { class: "row-acts" }, acts);
 }
 
@@ -2325,7 +2344,7 @@ function rowItems(c) {
   const now = c.points?.now;
   return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
     !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
-    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."))],
+    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => togglePin(trigger, c)],
     now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
 }
 const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));
@@ -4370,7 +4389,8 @@ function projectsDialog(who) {
   const own = state.projects.filter((p) => p.who === who);
   dialog.className = "";
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, `${who}의 프로젝트`),
-    h("p", { class: "dim" }, own.length ? "누르면 열린 갈래로 가거나, 빈 갈래로 시작해요." : "이름만 미리 등록해 두세요. 필요할 때 누르면 그 이름의 빈 갈래로 시작해요."),
+    h("p", { class: "dim" }, "새 대화를 시작하거나 프로젝트를 선택하세요."),
+    button("새 갈래 시작하기", () => startNew(state.chats.find((c) => c.who === who && c.base).id)),
     own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
       h("small", {}, p.open.length ? "열린 갈래로 가기" : sprouts[p.id] ? "쓰던 글 이어 쓰기" : "빈 갈래로 시작", p.guide && " · 지침 있음")),
     h("button", { type: "button", class: "edit", "aria-label": `‘${p.name}’ 프로젝트 고치기`, onclick: () => projectDialog(who, p) }, "고치기"), pastOf(p))),
@@ -5909,6 +5929,16 @@ function setResponsiveWidth(el, width) {
   if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
   else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
 }
+// A button cannot stand inside the link of a row, so the pin lies over the place the line of the time holds for it.
+function placePins(rows) {
+  const at = rows.map((el) => {
+    const slot = el.querySelector(":scope > .chat-row .pin-slot"), row = el.getBoundingClientRect();
+    if (!slot || !row.width) return null;
+    const box = slot.getBoundingClientRect();
+    return [box.left - row.left, box.top - row.top];
+  });
+  rows.forEach((el, i) => { if (at[i]) { el.style.setProperty("--pin-x", `${at[i][0]}px`); el.style.setProperty("--pin-y", `${at[i][1]}px`); } });
+}
 const pendingResponsive = new Set();
 let responsiveFrame = 0;
 const responsiveWatch = new ResizeObserver((entries) => {
@@ -5927,6 +5957,7 @@ const responsiveWatch = new ResizeObserver((entries) => {
     // A list tier changes indentation, so measure rows after applying it.
     const widths = rows.map(responsiveWidth);
     rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+    placePins(rows);
   });
 });
 function responsiveWidth(el) {
@@ -5949,6 +5980,7 @@ function watchResponsive(nodes) {
   lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
   const widths = rows.map(responsiveWidth);
   rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  placePins(rows);
   fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
 }
 // The mobile home list is a direct child of .home-wrap inside the main scroll.
