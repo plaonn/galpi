@@ -668,6 +668,7 @@ class Screens(test_ui.Page):
                         el.tap() if width == 390 else el.click()
                     row = page.locator(".branch-row:visible", has=page.locator("strong", has_text="elm"))
                     press(row.get_by_role("button", name="새 갈래 시작"))
+                    press(page.locator("dialog[open]").get_by_role("button", name="새 갈래 시작하기"))
                     page.locator(".composer textarea").fill("좋네")
                     press(page.get_by_role("button", name="보내기"))
                     page.wait_for_url("**/#chat/H-*")
