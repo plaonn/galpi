@@ -321,9 +321,35 @@ class CombinedH144H145H146(test_ui.Page):
                 pop.wait_for()
                 self.assertIn("Pin 해제", pop.get_by_role("menuitem").all_inner_texts())
                 page.keyboard.press("ArrowDown")
+                more_id = more.get_attribute("data-more")
+                # Record the actual focus in the keyboard event, before a later
+                # redraw can replace the node held by a Playwright locator.
+                page.evaluate("""() => {
+                  window.escapeFocus = null;
+                  document.addEventListener('keyup', e => {
+                    if (e.key !== 'Escape') return;
+                    const a = document.activeElement;
+                    window.escapeFocus = { id: a?.dataset.more, connected: a?.isConnected, rowMore: a?.matches('.row-more'),
+                      closed: !document.querySelector('.row-menu:popover-open') };
+                  }, { once: true });
+                  draw(true); // refresh while the menu owns keyboard focus
+                }""")
                 page.keyboard.press("Escape")
                 pop.wait_for(state="hidden")
-                self.assertTrue(more.evaluate("(e) => e === document.activeElement"))
+                self.assertEqual(page.evaluate("() => window.escapeFocus"),
+                                 {"id": more_id, "connected": True, "rowMore": True, "closed": True})
+                # A second redraw must preserve focus on the current control,
+                # even though the previously focused DOM node is replaced.
+                current_focus = page.evaluate("""id => {
+                  const old = document.activeElement;
+                  draw(true);
+                  const a = document.activeElement;
+                  return { correct: Boolean(a?.isConnected && a.matches('.row-more') && a.dataset.more === id),
+                    oldConnected: old?.isConnected };
+                }""", arg=more_id)
+                self.assertTrue(current_focus["correct"])
+                if width < 500:
+                    self.assertFalse(current_focus["oldConnected"])
 
 
 class CombinedH144H145H146WebKit(CombinedH144H145H146):
