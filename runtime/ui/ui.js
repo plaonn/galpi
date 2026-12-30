@@ -5335,6 +5335,13 @@ let syncActiveSwipe = () => {};
     scheduleVisual(g);
   }, { passive: true });
 
+  // touch-action keeps the page from moving sideways, but a quick swipe can still become a fling that
+  // swallows the next tap (seen on Linux Chromium). Holding the touch once the axis is locked stops that;
+  // vertical scrolls and pinches never lock, so they stay native.
+  document.addEventListener("touchmove", (e) => {
+    if (gesture?.locked && e.cancelable) e.preventDefault();
+  }, { passive: false });
+
   function finishPointer(e, canceled) {
     if (e.pointerType !== "touch") return;
     activePointers.delete(e.pointerId);

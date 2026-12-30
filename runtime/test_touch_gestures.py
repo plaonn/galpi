@@ -69,6 +69,10 @@ class TouchGestures(MobileNav):
         finger.up(ms + (rest or 1), cancel)
         page.wait_for_timeout(250)
 
+    def drawn(self, page):
+        """Wait until the transform scheduled for the last move has been applied."""
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+
     def replying(self, page):
         return page.locator('.foot .replying').count()
 
@@ -222,7 +226,7 @@ class TouchGestures(MobileNav):
         for i, step in enumerate([2]*5 + [3]*22):
             cur += step
             finger.move(x+cur, y+1, 16*(i+1))
-            page.wait_for_timeout(32)
+            self.drawn(page)
             tx=tx_of('.message:last-of-type .bubble')
             if abs(tx) > 0.5:
                 tracked.append((cur, round(tx, 1)))
@@ -246,7 +250,7 @@ class TouchGestures(MobileNav):
         finger.down(x, y)
         for idx, dx in enumerate((12, 24, 36, 54, 76)):
             finger.move(x+dx, y, 16*(idx+1))
-            page.wait_for_timeout(32)
+            self.drawn(page)
             if idx == 2:
                 page.evaluate('() => draw(true)')
         tx_mid = tx_of('.message:last-of-type .bubble')
@@ -348,7 +352,10 @@ class TouchGestures(MobileNav):
                 if self.engine == 'chromium':  # only real touch input can move or zoom the page
                     top=lambda: page.locator('#main .scroll').evaluate('e => e.scrollTop')
                     before=top()
+                    page.evaluate("() => { window.__held = []; addEventListener('touchmove', e => __held.push(e.defaultPrevented)); }")
+                    held=lambda: page.evaluate('() => __held.splice(0)')
                     self.swipe(page, width/2, 300, 12, 200)
+                    self.assertNotIn(True, held(), 'vertical scroll')
                     self.assertLess(top(), before)
                     self.assertEqual(self.replying(page), 0)
                     cdp=self.finger(page).cdp
@@ -362,9 +369,36 @@ class TouchGestures(MobileNav):
                     two('touchEnd', 0)
                     page.wait_for_timeout(300)
                     self.assertGreater(page.evaluate('visualViewport.scale'), 1)
+                    self.assertNotIn(True, held(), 'pinch')
                     self.assertEqual(self.replying(page), 0)
                     self.assertFalse(self.drawer_open(page))
                 page.close()
+
+    def test_a_locked_swipe_holds_the_touch_so_it_cannot_become_a_fling(self):
+        # Synthetic PointerEvents carry no touch stream, so WebKit is sent the touchmove a browser would.
+        move = "() => !document.querySelector('#main').dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true}))"
+        self.c.say('H-1', '합성 메시지: 밀기', cards=[])
+        ctx=self.browser.new_context(viewport={'width':390,'height':720},has_touch=True,is_mobile=self.engine == 'chromium')
+        page=self.open_page(width=390,height=720,url=self.url+'#chat/H-1',context=ctx)
+        self.live_chat(page)
+        bubble=page.locator('.message .bubble').last
+        bubble.scroll_into_view_if_needed()
+        b=bubble.bounding_box()
+        x, y = max(40,min(290,b['x']+b['width']/2)), b['y']+b['height']/2
+        page.evaluate("() => { window.__held = []; addEventListener('touchmove', e => __held.push(e.defaultPrevented)); }")
+        finger=self.finger(page)
+        finger.down(x, y)
+        for i, dx in enumerate((20, 40, 60)):
+            finger.move(x+dx, y, 16*(i+1))
+        if self.engine == 'webkit':
+            self.assertTrue(page.evaluate(move))
+        else:
+            self.drawn(page)
+            self.assertIn(True, page.evaluate('() => __held'))
+        finger.up(64)
+        if self.engine == 'webkit':
+            self.assertFalse(page.evaluate(move), 'no gesture, nothing held')
+        page.close()
 
 class TouchGesturesWebKit(TouchGestures):
     engine='webkit'
