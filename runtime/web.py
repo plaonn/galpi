@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 import asyncio
 from datetime import datetime
+import base64
 import gzip
 import hashlib
 import hmac
@@ -43,6 +44,7 @@ HEADERS = {
     "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
+PAGE = HEADERS | {"Content-Security-Policy": HEADERS["Content-Security-Policy"] + "; frame-src 'self'"}  # the one frame: /diagram
 ORIGINAL = {  # a file the user put in is never a page here: saved rather than opened, run by nothing, and not for another site to draw
     "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'none'", "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "private, no-store",  # not written to the browser's disk: the screen keeps what it shows in memory, for as long as it is open
@@ -156,6 +158,23 @@ def keep(path, content, kind):
 
 
 HERE = Path(__file__).parent
+
+
+def diagram_frame():
+    """The page that draws Mermaid diagrams, in a frame of /. Its two scripts are inline and pinned by hash.
+    The sandbox gives it an opaque origin even opened by itself. See ui/vendor/README.md for CSP limits. Mermaid writes style sheets while it draws: allowed here and nowhere else."""
+    scripts = [(HERE / "ui" / name).read_text() for name in ("vendor/mermaid.min.js", "diagram.js")]
+    hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in scripts)
+    policy = f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; sandbox allow-scripts; frame-ancestors 'self'"
+    page = '<!doctype html><meta charset="utf-8">' + "".join(f"<script>{s}</script>" for s in scripts)
+    return page.encode(), {"Content-Security-Policy": policy}
+
+
+OWN_HEADERS = {}  # kept files that go out under headers of their own
+PACKED_ONCE = {}  # path -> (content, the same compressed): for what is large enough to be worth it
+DIAGRAM, OWN_HEADERS["/diagram"] = diagram_frame()
+DIAGRAM_AT = keep("/diagram", DIAGRAM, "text/html")
+PACKED_ONCE["/diagram"] = (DIAGRAM, gzip.compress(DIAGRAM, 9, mtime=0))
 STYLE_AT = keep("/style.css", CSS.encode(), "text/css")
 SCRIPT_AT = keep("/app.js", (HERE / "app.js").read_bytes(), "text/javascript")
 ICON_AT = keep("/icon.png", app_icon(), "image/png")
@@ -165,9 +184,10 @@ APP_AT = keep("/app.webmanifest", json.dumps({  # lets a phone install the page 
     "icons": [{"src": ICON_AT, "sizes": "512x512", "type": "image/png", "purpose": p} for p in ("any", "maskable")],
 }, ensure_ascii=False).encode(), "application/manifest+json")
 UI = (HERE / "ui" / "index.html").read_text()
-for mark, name, kind in (("UI_CSS", "ui.css", "text/css"), ("UI_JS", "ui.js", "text/javascript")):
-    UI = UI.replace(mark, keep(f"/{name}", (HERE / "ui" / name).read_bytes(), kind))
-UI = UI.replace("APP_AT", APP_AT).replace("ICON_AT", ICON_AT)
+for mark, name, kind in (("UI_CSS", "ui.css", "text/css"), ("UI_JS", "ui.js", "text/javascript"), ("RICH_JS", "rich.js", "text/javascript"),
+                         ("MATH_CSS", "vendor/temml.css", "text/css"), ("MATH_JS", "vendor/temml.min.js", "text/javascript")):
+    UI = UI.replace(mark, keep(f"/{name.removeprefix('vendor/')}", (HERE / "ui" / name).read_bytes(), kind))
+UI = UI.replace("APP_AT", APP_AT).replace("ICON_AT", ICON_AT).replace("DIAGRAM_AT", DIAGRAM_AT)
 # Product classes identify an assistant; unset appearance colours follow the page theme.
 # No company's mark is in the code: a picture is the owner's to add on the screen (looks.py).
 BRANDS = ContextVar("brands", default={})  # name -> product, for the record page being drawn
@@ -641,11 +661,18 @@ class Web:
         return response
 
     async def kept(self, request: Request):
-        content, kind, query = KEPT[request.url.path]
-        if request.scope["query_string"] != query:
-            # An old page may still need this file. Never pin today's bytes to yesterday's URL.
-            return Response(content, media_type=kind, headers=HEADERS)
-        return Response(content, media_type=kind, headers=HEADERS | {"Cache-Control": "public, max-age=31536000, immutable"})
+        path = request.url.path
+        content, kind, query = KEPT[path]
+        headers = HEADERS | OWN_HEADERS.get(path, {})
+        if request.scope["query_string"] == query:
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        # Otherwise an old page may still need this file. Never pin today's bytes to yesterday's URL.
+        plain, packed = PACKED_ONCE.get(path, (None, None))
+        if content is plain:
+            headers["Vary"] = "Accept-Encoding"
+            if "gzip" in request.headers.get("accept-encoding", ""):
+                content, headers["Content-Encoding"] = packed, "gzip"
+        return Response(content, media_type=kind, headers=headers)
 
     async def look(self, request: Request):
         """One picture the owner set, for the owner's session alone. A browser may hold it, but asks again before every use."""
@@ -661,7 +688,7 @@ class Web:
         return Response(data, headers=headers, media_type="image/png")
 
     async def app_page(self, request: Request):
-        return HTMLResponse(UI, headers=HEADERS) if self._logged_in(request) else RedirectResponse("/login", 303, HEADERS)
+        return HTMLResponse(UI, headers=PAGE) if self._logged_in(request) else RedirectResponse("/login", 303, HEADERS)
 
     @staticmethod
     def _from_here(request, kind):

@@ -2821,10 +2821,11 @@ function branches(m, tasks, here) {
 
 /* ---------- the words of a message, drawn as the Markdown they are written in ---------- */
 
-// Only drawing: what is kept, sent, searched and quoted is the text as it was written. Everything becomes elements and text nodes, never HTML, and nothing is
-// fetched: a picture is a link to it. What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
+// Only drawing: what is kept, sent, searched and quoted is the text as it was written. An image at an address stays a link.
+// rich.js handles local formulas and SVG and requests the local Mermaid frame on a button press.
+// What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
 const DEEP = 8, COLUMNS = 40, OPEN = 32; // lists in lists, columns of a table, and emphasis not closed yet: more than this is plain text
-const MARKED = /[*_`\[|#]|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
+const MARKED = /[*_`\[|#$]|\\\(|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
 const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
 
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
@@ -2859,6 +2860,11 @@ function inline(text, linked = false) {
   const skip = (to) => { i = plain = to; };
   while (i < text.length) {
     const c = text[i];
+    if (c === "$" || (c === "\\" && text[i + 1] === "(")) {
+      const { tex, to } = richTexAt(text, i), drawn = tex !== undefined && richMath(tex, false);
+      if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
+      continue;
+    }
     if (c === "\\" && /[*_`\[\]#|]/.test(text[i + 1] || " ")) { flush(); put(text[i + 1]); skip(i + 2); continue; }
     if (c === "`") {
       let n = 1;
@@ -3031,8 +3037,12 @@ function blocks(lines, depth = 0) {
     if ((m = FENCE.exec(line))) {
       const pad = indent(line), end = new RegExp(`^ {0,3}${m[1][0]}{${m[1].length},}\\s*$`), code = [];
       for (i += 1; i < lines.length && !end.test(lines[i]); i += 1) code.push(lines[i].slice(Math.min(pad, indent(lines[i]))));
+      const closed = i < lines.length, kind = m[2].trim(), text = code.join("\n");
       i += 1;
-      add(fenced(m[2].trim(), code.join("\n")));
+      add((closed && richFigure(kind, text)) || fenced(kind, text));
+    } else if ((m = richMathBlock(lines, i))) {
+      add(m[0]);
+      i = m[1];
     } else if ((m = HEADING.exec(line))) {
       const size = m[1].length; // the name of the conversation is the first heading of the page
       add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]))));
@@ -3055,15 +3065,16 @@ function blocks(lines, depth = 0) {
 }
 
 /** An element that holds the words, drawn; where there is nothing to draw, or drawing fails, as they are. blocky: the element when there is more in it than running words. */
-function written(text, css, tag, blocky, props = {}) {
+function written(text, css, tag, blocky, props = {}, owner) {
   if (MARKED.test(text)) try {
+    richMessage(owner);
     const { nodes, some } = blocks(text.split(/\r?\n/)), el = h(some ? blocky : tag, { class: `${css} ${some ? "md" : ""}`, ...props }, nodes);
     if (el.textContent !== text) sources.set(el, text);
     return el;
   } catch { /* whatever happens, the words are there */ }
   return h(tag, { class: css, ...props }, text);
 }
-const bubble = (text, onclick) => written(text, "bubble", "div", "div", { onclick: (e) => e.target.closest("a, button") || onclick(e) });
+const bubble = (text, onclick, owner) => written(text, "bubble", "div", "div", { onclick: (e) => e.target.closest("a, button") || onclick(e) }, owner);
 /** The body of a card the user answers, drawn like a message. Titles, options, buttons and what the program says about the card stay as they are. */
 const prose = (text, css = "", tag = "div") => written(text, `prose ${css}`.trim(), tag, "div");
 /** The same after a few words of the program, on their line while it is only running words. */
@@ -3084,6 +3095,17 @@ document.addEventListener("copy", (e) => {
   e.clipboardData.setData("text/plain", sources.get(over[0]));
   e.preventDefault();
 });
+// WebKit does not focus inline scroll containers automatically. Measure after
+// layout, so short formulas do not add a tab stop apiece.
+const inlineMath = ".tex:not(.display)";
+const mathWatch = new ResizeObserver((entries) => {
+  const widths = entries.map(({ target }) => target.scrollWidth > target.clientWidth);
+  entries.forEach(({ target }, i) => {
+    if (widths[i]) target.tabIndex = 0;
+    else target.removeAttribute("tabindex");
+  });
+});
+
 /** The wide tables, the code, its buttons and the links in what is drawn by name, to put back how far they were moved and where the keyboard was when the
  * screen is drawn again. A message goes by its number, the body of a card by its words. */
 function wides() {
@@ -3091,7 +3113,9 @@ function wides() {
   return [...main.querySelectorAll(".message .bubble, .prose")].flatMap((b) => {
     const name = b.classList.contains("bubble") ? b.parentElement.dataset.message : b.textContent, n = seen.get(name) || 0;
     seen.set(name, n + 1);
-    return [...b.querySelectorAll(".md-wide, .md-copy, a")].map((el, i) => [JSON.stringify([name, n, i]), el]);
+    const controls = [...b.querySelectorAll(".md-wide, .md-copy, .md-view, a")].map((el, i) => [JSON.stringify([name, n, i]), el]);
+    const formulas = [...b.querySelectorAll(inlineMath)].map((el, i) => [JSON.stringify([name, n, "tex", i]), el]);
+    return controls.concat(formulas);
   });
 }
 
@@ -3108,7 +3132,28 @@ function replyLink(here, m, compact = false) {
     compact ? "↩ 원문" : "↩ " + excerpt(m));
 }
 
-function bubbles(data, target) {
+// Spend the shared screen budget before cards and panel copies. Keep the timeline,
+// unread boundary and task context in their original forward pass.
+function messageBodies(data) {
+  const bodies = new Map();
+  const cards = new Set([...data.questions, ...(data.withdrawn_questions ?? []), ...(data.completed_questions ?? [])].map((q) => q.id));
+  for (let i = data.messages.length - 1; i >= 0; --i) {
+    const m = data.messages[i];
+    if (m.from === "system" || (m.from !== "user" && m.contact && cards.has(m.contact))) continue;
+    const pick = (e) => { // a tap shows what can be done with these words, another one hides it again
+      if (String(getSelection())) return;
+      const li = e.currentTarget.parentElement, on = picked !== m.id;
+      for (const x of main.querySelectorAll(".picked")) x.classList.remove("picked");
+      li.classList.toggle("picked", on);
+      picked = on ? m.id : null;
+      if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
+    };
+    bodies.set(m, bubble(m.text, pick, m.id));
+  }
+  return bodies;
+}
+
+function bubbles(data, target, bodies) {
   const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
   const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
@@ -3157,15 +3202,7 @@ function bubbles(data, target) {
       continue;
     }
     const adjacent = !mine && m.previews?.length === 1 && m.previews[0].id === messages[i - 1]?.id;
-    const pick = (e) => { // a tap shows what can be done with these words, another one hides it again
-      if (String(getSelection())) return;
-      const li = e.currentTarget.parentElement, on = picked !== m.id;
-      for (const x of main.querySelectorAll(".picked")) x.classList.remove("picked");
-      li.classList.toggle("picked", on);
-      picked = on ? m.id : null;
-      if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
-    };
-    const body = bubble(m.text, pick);
+    const body = bodies.get(m);
     if (open && !m.auto && (mine || m.from === data.chat.who)) swipeReplies.set(body, () => selectReply(here, m));
     items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
       h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), body,
@@ -3572,7 +3609,7 @@ function endsTag(aimed, data = current) {
       if (here) main.querySelector(".tag.ends button")?.focus({ preventScroll: true });
     } }, kept ? "끝내기" : "그대로 두기"));
 }
-function chatScreen(data, route) {
+function chatScreen(data, route, bodies) {
   const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)?.id];
   const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
   const selected = replyingTo.get(c.id), staged = data.staged || [], coming = uploads.get(c.id) || [];
@@ -3620,7 +3657,7 @@ function chatScreen(data, route) {
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
-      !none && bubbles(data, route.message), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+      !none && bubbles(data, route.message, bodies), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
         unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
 }
 
@@ -4929,11 +4966,11 @@ function unverified(node) {
   return copy;
 }
 /** Same message rendering as chatScreen while the server confirms current state. */
-function earlyScreen(r, data) {
+function earlyScreen(r, data, bodies) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message));
+  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message, bodies));
   const none = !data.messages.length && !data.decisions.length && !data.results.length;
   const startStub = word && unverified(startCard(c, word, !none));
   const knownCards = firstShown.has(c.id), aimed = aimedCards(data, about, selected).filter((x) =>
@@ -5782,6 +5819,7 @@ function drawSidebar() {
 
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
+  richScreen();
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
@@ -5831,7 +5869,9 @@ function draw(force = false) {
       return;
     }
     stopChatScrollWatch();
+    mathWatch.disconnect();
     const before = r.screen === "chat" ? remembered(r) : null;
+    const bodies = before && messageBodies(before);
     const meta = r.screen === "chat" ? chat(r.id) : null;
     const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
     document.body.classList.toggle("beside", beside);
@@ -5844,7 +5884,7 @@ function draw(force = false) {
       $("panel-body").replaceChildren();
     }
     if (before) {
-      main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
+      main.replaceChildren(...earlyScreen(r, before, bodies).flat().filter(Boolean));
       fitBoxes(main);
       const sc = main.querySelector(".scroll.early");
       const entrySnap = (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
@@ -5911,11 +5951,12 @@ function draw(force = false) {
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
   applySidebarWidths();
+  const bodies = r.screen === "chat" && messageBodies(current);
   if (!same && !wasEarly) $("panel-body").replaceChildren();
   if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
   else $("panel-body").replaceChildren();
 
-  const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
+  const view = r.screen === "chat" ? chatScreen(current, r, bodies) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
@@ -5923,6 +5964,8 @@ function draw(force = false) {
     if (!(wasEarly && scroll && keepScroll(scroll, parts))) main.replaceChildren(...parts);
   }
   earlyData = null;
+  mathWatch.disconnect();
+  for (const el of main.querySelectorAll(inlineMath)) if (!el.closest("a, button")) mathWatch.observe(el);
   fitBoxes(main);
   hangPictures();
   stillCards();
@@ -5933,6 +5976,7 @@ function draw(force = false) {
     for (const [key, left, on] of moved) {
       const el = there.get(key);
       if (el) el.scrollLeft = left;
+      if (on && el?.matches(inlineMath)) el.tabIndex = -1; // restore before the observer runs
       if (on) el?.focus({ preventScroll: true });
     }
   }
