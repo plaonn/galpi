@@ -8,6 +8,62 @@ class MixedInput(SidebarBase):
     engine = 'chromium'
     primary = 'primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3'
 
+    def test_hidden_pin_first_touch(self):
+        if self.engine != 'chromium':
+            self.skipTest('Chromium CDP provides the mixed-capability touch input')
+        ids = self.grow('합성 비고정 갈래')
+        chat = ids['합성 비고정 갈래']
+        browser = self.play.chromium.launch(args=['--blink-settings='+self.primary])
+        self.addCleanup(browser.close)
+        ctx = browser.new_context(viewport={'width':1280, 'height':800})
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.set_default_timeout(8000)
+        page.goto(self.url+'#chats')
+        self.assertEqual(page.evaluate("['(any-pointer:coarse)', '(any-pointer:fine)', '(any-hover:hover)'].map(q => matchMedia(q).matches)"), [True, True, True])
+        self.assertEqual(page.evaluate("matchMedia('(pointer:fine)').matches"), self.primary.startswith('primaryPointerType=4'))
+        row = page.locator(f'#chats .branch-row:has(.chat-row[href="#chat/{chat}"])')
+        row.wait_for()
+        page.mouse.move(1200, 10)
+        pin = row.locator('.pin-button')
+        self.assertEqual(pin.get_attribute('aria-pressed'), 'false')
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).opacity'), '0')
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).pointerEvents'), 'none')
+        before = page.evaluate(EVERY_BOX)
+        b = pin.bounding_box()
+        x, y = b['x']+b['width']/2, b['y']+b['height']/2
+        for point in ([x,y], [b['x']-2,y]):
+            self.assertTrue(page.evaluate("([x,y]) => !!document.elementFromPoint(x,y)?.closest('.chat-row')", point))
+        cdp = ctx.new_cdp_session(page)
+        def touch(x, y):
+            cdp.send('Input.dispatchTouchEvent', {'type':'touchStart','touchPoints':[{'x':x,'y':y}]})
+            cdp.send('Input.dispatchTouchEvent', {'type':'touchEnd','touchPoints':[]})
+        touch(x, y)
+        page.wait_for_url('**/#chat/'+chat)
+        self.assertEqual(pin.get_attribute('aria-pressed'), 'false')
+        self.assertEqual(page.evaluate(EVERY_BOX), before)
+
+        # A visible mouse-hover Pin still works; it stays usable by touch once pinned.
+        row.hover()
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).opacity'), '1')
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).pointerEvents'), 'auto')
+        pin.click()
+        page.wait_for_function("id => document.querySelector(`[data-pin=\"${id}\"]`)?.getAttribute('aria-pressed') === 'true'", arg=chat)
+        page.mouse.move(1200, 10)
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).opacity'), '1')
+        b = pin.bounding_box()
+        touch(b['x']+b['width']/2, b['y']+b['height']/2)
+        page.wait_for_function("id => document.querySelector(`[data-pin=\"${id}\"]`)?.getAttribute('aria-pressed') === 'false'", arg=chat)
+
+        # An unpinned button remains keyboard-reachable even when not hovered.
+        page.keyboard.press('Tab')
+        pin.focus()
+        self.assertTrue(pin.evaluate("e => e.matches(':focus-visible')"))
+        self.assertEqual(pin.evaluate('e => getComputedStyle(e).opacity'), '1')
+        page.keyboard.press('Enter')
+        page.wait_for_function("id => document.querySelector(`[data-pin=\"${id}\"]`)?.getAttribute('aria-pressed') === 'true'", arg=chat)
+        self.assertEqual(page.evaluate(EVERY_BOX), before)
+
     def test_touch_mouse_menu_pin_and_row(self):
         ids = self.grow('합성 갈래')
         if self.engine == 'chromium':

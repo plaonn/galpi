@@ -763,15 +763,14 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 /* The pin stands in the line of the time, left of it, in a place that line always holds, so neither the name nor the time moves.
    Pinned: upright and dark. Not pinned: tilted and pale, only under the pointer or the keyboard. */
 .since { display: flex; align-items: flex-start; gap: 3px; } .pin-slot { flex: none; width: 14px; height: 16px; }
-.pin-button { position: absolute; z-index: 4; left: var(--pin-x, 0); top: var(--pin-y, 0); width: 14px; height: 16px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: #8f897c; opacity: 0; }
+.pin-button { position: absolute; z-index: 4; left: var(--pin-x, 0); top: var(--pin-y, 0); width: 14px; height: 16px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: #8f897c; opacity: 0; pointer-events: none; }
 /* more to press than to see, without reaching over the time */
 .pin-button::after { content: ""; position: absolute; inset: -4px -2px -4px -6px; }
 .pin-button .pin-mark { display: block; pointer-events: none; } .pin-mark svg { display: block; width: 14px; height: 14px; }
 .pin-button:not(.pinned) svg { transform: rotate(45deg); }
-.pin-button.pinned { opacity: 1; color: var(--text); }
-.branch-row:is(.mouse-over, :has(:focus-visible)) > .pin-button { opacity: 1; }
+.pin-button.pinned { opacity: 1; color: var(--text); pointer-events: auto; }
+.branch-row:is(.mouse-over, :has(:focus-visible)) > .pin-button { opacity: 1; pointer-events: auto; }
 .pin-button:hover { background: #e6e0d3; } .pin-button:not(.pinned):hover { color: var(--dim); }
-@media not all and (any-hover: hover) { .branch-row:not(.mouse-over) > .pin-button:not(.pinned):not(:focus-visible) { opacity: 0; pointer-events: none; } }
 
 /* The ⋯ has one place for a mouse and a finger: its middle is 24px in from the right of the row and 16px up from its foot.
    Under a mouse the other two stand left of it, on a ground that covers the states while they are there; nothing moves. */
