@@ -2100,8 +2100,7 @@ function fold(key, title, ...content) {
 const talksIn = (c) => state.moving.filter((t) => t.chat === c.id && talks(t)).length;
 const mark = (kind, text) => h("span", { class: `badge ${kind}` }, text);
 const NONE = { turns: 0, unread: 0, over: 0 };
-/** At the right of the line of the time, in this order and in places that are always there: whether something waits for the user,
- * delivery and unread, followed by the row actions. under: values of branches folded away below. */
+/** Status icons at the right of the time. under: values of branches folded away below. */
 function statusIcon(kind) {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
   const svg = make("svg", { viewBox: "0 0 20 20", width: 16, height: 16, "aria-hidden": "true" });
@@ -2136,10 +2135,15 @@ function marks(own, under = NONE, c = null) {
   const said = (name, n, more) => [n && `${name} ${n}`, more && `하위 ${name} ${more}`].filter(Boolean).join(", ");
   const turns = said("내 차례", own.turns, under.turns), unread = own.unread + under.unread;
   const delivery = deliveryOf(c), labels = { sending: "메시지 전송 중", ack: "서버에 저장됨", read: "비서가 메시지를 가져감 (이해 여부는 알 수 없음)", failed: "메시지 전송 실패", unknown: "메시지 전송 또는 읽음 상태 미확인" };
+  const unreadLabel = said("새 메시지", own.unread, under.unread) || "새 메시지 0";
+  const unresolved = ["sending", "failed"].includes(delivery) || (delivery === "unknown" && deliveryLocal.get(c?.id)?.status === "unknown");
+  const showDelivery = delivery && (!unread || unresolved);
+  const description = [showDelivery ? labels[delivery] : unreadLabel, showDelivery && unread ? unreadLabel : !showDelivery && delivery ? labels[delivery] : null].filter(Boolean).join(", ");
   return h("span", { class: "marks" },
     h("span", { class: "slot", "data-slot": "mine" }, turns && h("span", { class: "action-mark", role: "img", "aria-label": turns, title: turns }, statusIcon("person"))),
-    h("span", { class: "slot", "data-slot": "delivery" }, delivery && h("span", { class: `delivery ${delivery}`, role: "img", "aria-label": labels[delivery], title: labels[delivery] }, statusIcon(delivery))),
-    h("span", { class: "slot", "data-slot": "new" }, h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": said("새 메시지", own.unread, under.unread) || "새 메시지 0", title: said("새 메시지", own.unread, under.unread) || "새 메시지 0" }, unread > 9 ? "9+" : String(unread))));
+    h("span", { class: "slot", "data-slot": "message" }, showDelivery
+      ? h("span", { class: `delivery ${delivery}${unread ? " has-unread" : ""}`, role: "img", "aria-label": description, title: description }, statusIcon(delivery))
+      : h("span", { class: `unread-count ${unread ? "has-unread" : ""}`, role: "img", "aria-label": description, title: description }, unread > 9 ? "9+" : String(unread))));
 }
 /** The walk of a branch as one ring around its node: what remains, what is being done, or nothing left. No list, no ring. */
 const WALK = { todo: "걸음 남음", doing: "걸음 진행 중", done: "남은 걸음 없음" };
@@ -5805,9 +5809,32 @@ function setResponsiveWidth(el, width) {
   if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
   else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
 }
+const pendingResponsive = new Set();
+let responsiveFrame = 0;
 const responsiveWatch = new ResizeObserver((entries) => {
-  for (const entry of entries) if (entry.target.isConnected) setResponsiveWidth(entry.target, entry.contentRect.width);
+  for (const entry of entries) pendingResponsive.add(entry.target);
+  if (responsiveFrame) return;
+  // Tier changes can change an observed row's height. Write outside observer
+  // delivery so that WebKit can deliver that size in the next rendering cycle.
+  responsiveFrame = requestAnimationFrame(() => {
+    responsiveFrame = 0;
+    const nodes = [...pendingResponsive].filter((el) => el.isConnected && responsiveRows.has(el));
+    pendingResponsive.clear();
+    const lists = nodes.filter((el) => el.classList.contains("chats"));
+    const rows = nodes.filter((el) => !el.classList.contains("chats"));
+    const listWidths = lists.map(responsiveWidth);
+    lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
+    // A list tier changes indentation, so measure rows after applying it.
+    const widths = rows.map(responsiveWidth);
+    rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  });
 });
+function responsiveWidth(el) {
+  const rect = el.getBoundingClientRect();
+  if (!el.classList.contains("chats")) return rect.width;
+  const css = getComputedStyle(el);
+  return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
+}
 function responsiveNodes(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   return [...(node.matches(".chats, .branch-row") ? [node] : []), ...node.querySelectorAll(".chats, .branch-row")];
@@ -5818,15 +5845,9 @@ function watchResponsive(nodes) {
   // before paint, so newly drawn rows do not first appear in the wide layout.
   const lists = fresh.filter((el) => el.classList.contains("chats"));
   const rows = fresh.filter((el) => !el.classList.contains("chats"));
-  const measure = (el) => {
-    const rect = el.getBoundingClientRect();
-    if (!el.classList.contains("chats")) return rect.width;
-    const css = getComputedStyle(el);
-    return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
-  };
-  const listWidths = lists.map(measure);
+  const listWidths = lists.map(responsiveWidth);
   lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
-  const widths = rows.map(measure);
+  const widths = rows.map(responsiveWidth);
   rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
   fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
 }

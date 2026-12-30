@@ -337,7 +337,7 @@ class Tree(Page):
                 for count in (0, 1):
                     arrow.click()
                     self.assertEqual((place(), row("안0").count()), (was, count))
-                for spot in (arrow, row("중간").locator("a"), row("중간").locator(".row-more" if width < 500 else ".put")):
+                for spot in (arrow, row("중간").locator("a"), row("중간").locator(".row-more")):
                     spot.focus()
                     self.below("H-1", "새로 온 것")
                     more = page.locator(".chat-row:visible").count() + 1
@@ -507,7 +507,7 @@ class Rows(Page):
         marked = lambda r: (r.locator(".marks").inner_text().split(), [e.get_attribute("aria-label") for e in r.locator(".marks [role=img]").all()])
         self.assertEqual(marked(row("숙소")), (["2"], ["내 차례 1", "새 메시지 2"]))
         row(self.LONG).locator(".arrow").click()
-        self.assertEqual((marked(row(self.LONG)), marked(row("숙소"))), ((["0"], ["서버에 저장됨", "새 메시지 0"]), (["2"], ["내 차례 1", "새 메시지 2"])))  # listed, not counted again
+        self.assertEqual((marked(row(self.LONG)), marked(row("숙소"))), (([], ["서버에 저장됨"]), (["2"], ["내 차례 1", "새 메시지 2"])))  # listed, not counted again
         self.assertEqual(page.evaluate(self.CUT), [])
         page.goto(self.url + f"#chat/{deep}")
         page.locator(".path").wait_for()
@@ -829,7 +829,8 @@ class Tracking(Page):
                         page.get_by_role("menuitem", name="보관하기").tap()
                     else:
                         row(name).hover()
-                        row(name).locator(".put").click()
+                        row(name).locator(".row-more").click()
+                        page.get_by_role("menuitem", name="보관하기").click()
 
                 def menu(label):
                     page.goto(self.url + f"#task/{task}")
@@ -909,7 +910,8 @@ class Beginning(Page):
             row(name).locator(".row-more").tap()
             return page.get_by_role("menuitem", name="새 갈래 시작하기").tap()
         row(name).hover()
-        row(name).get_by_role("button", name="새 갈래 시작").click()
+        row(name).locator(".row-more").click()
+        page.get_by_role("menuitem", name="새 갈래 시작하기").click()
 
     def test_from_any_depth_an_empty_window_that_leaves_nothing_behind(self):
         for width in (344, 1440):
@@ -1291,7 +1293,8 @@ class SiblingOrder(Page):
                     page.get_by_role("menuitem", name="새 갈래 시작하기").tap()
                 else:
                     row(f"묶음{width}").hover()
-                    row(f"묶음{width}").get_by_role("button", name="새 갈래 시작").click()
+                    row(f"묶음{width}").locator(".row-more").click()
+                    page.get_by_role("menuitem", name="새 갈래 시작하기").click()
                 page.locator(".composer textarea").fill("초안 글")
                 page.goto(self.url + "#chats")
                 self.until([f"중간{width}", f"앞{width}", f"끝{width}", "새 갈래"], siblings)
@@ -1618,10 +1621,12 @@ class Points(Page):
                 # At every depth the middle of a row opens it, each button is under its own middle, and no button covers what is read.
                 for name in names:
                     row(name).scroll_into_view_if_needed()
+                    if width >= 500:
+                        row(name).hover()
                     self.assertEqual(row(name).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), at = (x) => { const b = box(x); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
-                        const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.offsetParent);
+                        const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.checkVisibility({opacityProperty: true}));
                         return { middle: !!at(link)?.closest('.chat-row'), buttons: buttons.length > 0 && buttons.every((b) => b.contains(at(b))),
-                            covered: ['strong', 'time', '.marks'].filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
+                            covered: (matchMedia('(pointer: fine)').matches ? ['time', '.marks'] : ['strong', 'time', '.marks']).filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
                         {"middle": True, "buttons": True, "covered": []}, name)
                 row(names[-1]).locator(".chat-row").click()
                 page.locator(".head h1", has_text=names[-1]).wait_for()
@@ -1646,7 +1651,8 @@ class PutAway(Page):
             page.get_by_role("menuitem", name="보관하기").tap()
         else:
             row(name).hover()
-            row(name).locator(".put").click()
+            row(name).locator(".row-more").click()
+            page.get_by_role("menuitem", name="보관하기").click()
 
     def test_away_at_once_and_back_in_its_place(self):
         ids = self.grow("여행", ("숙소", "여행"), ("맛집", "여행"), ("렌터카", "여행"), "운동")
@@ -1656,15 +1662,14 @@ class PutAway(Page):
                 order = page.locator(".chat-row:visible strong")
                 was = order.all_inner_texts()
                 icon, more = row("맛집").locator(".put"), row("맛집").locator(".row-more")
-                self.assertEqual((icon.is_visible(), more.is_visible()), (width > 500, True))
+                self.assertEqual((icon.is_visible(), more.is_visible()), (False, True))
                 if width > 500:  # with a mouse, only on the row it points at
                     opacity = "(e) => getComputedStyle(e).opacity"
                     page.mouse.move(width - 5, 5)
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity)), ("0", "0"))
                     row("맛집").hover()
-                    self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity), row("숙소").locator(".put").evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "1", "0", "0"))
-                    spots = [row("맛집").locator(x).bounding_box() for x in (".sprout", ".put", ".row-more")]
-                    self.assertTrue(all(a["x"] + a["width"] <= b["x"] + .5 for a, b in zip(spots, spots[1:])), spots)  # side by side
+                    self.assertEqual((more.evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "0"))
+                    self.assertEqual(round(more.bounding_box()["width"]), 24)
                 else:
                     # 44 wide and as high as the line under the name. 44 high would lie over the name or the next row.
                     box = more.bounding_box()
@@ -1914,7 +1919,8 @@ class PutAway(Page):
         ids = self.grow("가", "나", "다")
         page, names, row = self.list_at(1440)
         row("나").hover()
-        row("나").locator(".put").dblclick()
+        row("나").locator(".row-more").click()
+        page.get_by_role("menuitem", name="보관하기").dblclick()
         page.locator(".went").wait_for()
         page.wait_for_timeout(700)
         self.assertEqual([self.away(ids[n]) for n in "가나다"], [False, True, False])
@@ -2018,12 +2024,13 @@ class PutAway(Page):
     def test_the_focus_never_lands_on_the_button_of_another(self):
         ids = self.grow("가", "나", "다")
         page, names, row = self.list_at(1440)
-        for part in ("a", ".put"):
+        for part in ("a", ".row-more"):
             row("나").locator(part).focus()
             self.c.change("user", ids["나"], archived=True)
             page.evaluate("refresh()")
             self.until(sorted(["elm", "가", "다"]), names)
             self.assertNotIn("put", page.evaluate("document.activeElement.className"))
+            self.assertNotIn(page.evaluate("document.activeElement.dataset.more || null"), [ids["가"], ids["다"]])
             self.c.change("user", ids["나"], archived=False)
             page.evaluate("refresh()")
             self.until(sorted(["elm", "가", "나", "다"]), names)
@@ -2045,9 +2052,11 @@ class PutAway(Page):
         ids = self.grow("가", "나")
         page, names, row = self.list_at(1440)
         row("나").locator("a").focus()
-        page.keyboard.press("Tab")  # a new branch, then putting away: as they stand
         page.keyboard.press("Tab")
-        self.assertEqual(page.evaluate("[document.activeElement.dataset.put, document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [ids["나"], "‘나’ 보관", "1"])
+        self.assertEqual(page.evaluate("[document.activeElement.dataset.more, document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [ids["나"], "‘나’ 더보기", "1"])
+        page.keyboard.press("Enter")
+        page.keyboard.press("ArrowDown")
+        self.assertEqual(page.evaluate("document.activeElement.textContent"), "보관하기")
         page.keyboard.press("Enter")
         page.locator(".went").wait_for()
         self.until("‘나’ 보관 실행 취소", lambda: page.evaluate("document.activeElement.getAttribute('aria-label')"))
@@ -4037,7 +4046,7 @@ class StepsShown(Page):
                 mine = row("여행").get_by_role("img", name="내 차례 1", exact=True)
                 mine.wait_for()
                 self.assertEqual(mine.locator("svg").count(), 1)
-                self.assertEqual(row("여행").locator(".marks > .slot").evaluate_all("(all) => all.map((e) => e.dataset.slot)"), ["mine", "delivery", "new"])
+                self.assertEqual(row("여행").locator(".marks > .slot").evaluate_all("(all) => all.map((e) => e.dataset.slot)"), ["mine", "message"])
                 self.assertEqual(row("여행").locator(".walk-ring").get_attribute("data-walk"), "todo")
                 self.assertIn("걸음 남음", row("여행").locator(".chat-row").text_content())
                 self.assertNotIn("남음 3", row("여행").inner_text())

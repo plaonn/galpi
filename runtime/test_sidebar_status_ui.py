@@ -1,5 +1,9 @@
 """Synthetic sidebar status and conversation read-boundary regressions."""
+import io
+import re
 import unittest
+
+from PIL import Image
 from test_ui import Page, sync_playwright
 from test_sidebar_ui import SidebarBase
 from test_chat import ChatCase
@@ -25,6 +29,125 @@ class StatusAuthority(ChatCase):
 
 @unittest.skipUnless(sync_playwright, 'playwright is not installed')
 class SidebarStatus(SidebarBase):
+    def test_one_message_slot_keeps_both_relevant_states_accessible(self):
+        page, errors, row = self.open_at(1280)
+        results = page.evaluate("""() => {
+          const c = state.chats.find(x => x.base);
+          return [
+            [0, null], [1, null], [10, null], [0, 'sending'], [0, 'ack'],
+            [0, 'read'], [0, 'failed'], [0, 'unknown'], [3, 'ack'],
+            [3, 'sending'], [3, 'failed'], [3, 'unknown']
+          ].map(([unread, status]) => {
+            deliveryLocal.clear();
+            if (status && status !== 'read') deliveryLocal.set(c.id, {once: 'synthetic', status});
+            const word = status === 'read' ? {id: 1, from: 'user', assistant_fetched: true} : null;
+            const el = marks({turns: 1, unread}, NONE, {...c, last_word: word});
+            return {unread, status, slots: el.querySelectorAll('[data-slot=message]').length,
+              visual: el.querySelectorAll('.delivery, .unread-count').length,
+              delivery: el.querySelector('.delivery')?.classList[1] || null,
+              count: el.querySelector('.unread-count')?.textContent || null,
+              label: el.textContent + ' ' + [...el.querySelectorAll('[aria-label], [title]')].map(e => (e.getAttribute('aria-label') || '') + ' ' + (e.title || '')).join(' '),
+              action: el.querySelectorAll('.action-mark').length};
+          });
+        }""")
+        for got in results:
+            with self.subTest(got=got):
+                self.assertEqual((got['slots'], got['visual'], got['action']), (1, 1, 1))
+                unresolved = got['status'] in ('sending', 'failed', 'unknown')
+                if got['unread'] and not unresolved:
+                    self.assertEqual(got['count'], '9+' if got['unread'] > 9 else str(got['unread']))
+                elif got['status']:
+                    self.assertEqual(got['delivery'], got['status'])
+                else:
+                    self.assertEqual(got['count'], '0')
+                if got['unread']:
+                    self.assertIn(f"새 메시지 {got['unread']}", got['label'])
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_hidden_counts_and_missing_delivery_are_not_misrepresented(self):
+        page, errors, row = self.open_at(1280)
+        got = page.evaluate("""() => {
+          const c = {...state.chats.find(x => x.base)}; delete c.last_word;
+          deliveryLocal.delete(c.id);
+          const el = marks({turns: 0, unread: 1}, {turns: 2, unread: 10}, c);
+          const stateIcon = el.querySelector('[data-slot=message] [role=img]');
+          return [stateIcon.className, stateIcon.textContent, stateIcon.getAttribute('aria-label'),
+            el.querySelector('.action-mark').getAttribute('aria-label')];
+        }""")
+        self.assertIn('unread-count', got[0])
+        self.assertEqual(got[1], '9+')
+        self.assertIn('새 메시지 1', got[2])
+        self.assertIn('하위 새 메시지 10', got[2])
+        self.assertIn('미확인', got[2])
+        self.assertEqual(got[3], '하위 내 차례 2')
+        self.assertEqual(errors, [])
+        page.context.close()
+
+    def test_what_waits_for_the_user_outweighs_what_is_new_on_every_background(self):
+        ids = self.grow('둘 다')
+        self.c.seen(ids['둘 다'], 1 << 40)
+        self.c.contact('elm', 'question', '합성 확인', '합성 내용', '', chat=ids['둘 다'])
+        for width in (390, 1280):
+            page, errors, row = self.open_at(width)
+            got = row('둘 다').evaluate("""r => { const c = (e, k) => getComputedStyle(e)[k], a = r.querySelector('.action-mark'), u = r.querySelector('.unread-count');
+              const probe = document.createElement('i'); document.body.append(probe);
+              const token = name => { probe.style.color = `var(${name})`; return c(probe, 'color'); };
+              const out = {action: c(a, 'backgroundColor'), glyph: c(a, 'color'), newFill: c(u, 'backgroundColor'), newInk: c(u, 'color'),
+                behind: [token('--soft'), token('--bg'), token('--surface'), 'rgb(240, 236, 227)']};  // the list, the phone's list, the open row, the row pointed at
+              probe.remove(); return out; }""")
+            lum = lambda c: sum(w * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                                for w, v in zip((.2126, .7152, .0722), map(float, re.findall(r'[\d.]+', c)[:3])))
+            ratio = lambda a, b: (max(lum(a), lum(b)) + .05) / (min(lum(a), lum(b)) + .05)
+            for part in ('action', 'glyph', 'newFill', 'newInk'):
+                self.assertRegex(got[part], r'^rgb\(', (part, got))  # opaque: a colour that did not resolve is see-through
+            for behind in got['behind']:
+                with self.subTest(width=width, behind=behind):
+                    self.assertGreaterEqual(ratio(got['action'], behind), 4.5, got)
+                    self.assertGreater(ratio(got['action'], behind), ratio(got['newInk'], behind), got)
+                    self.assertGreater(ratio(got['action'], behind), 4 * ratio(got['newFill'], behind), got)
+            self.assertGreaterEqual(ratio(got['glyph'], got['action']), 4.5, got)
+            self.assertGreaterEqual(ratio(got['newInk'], got['newFill']), 4.5, got)
+            self.assertEqual(errors, [])
+            page.context.close()
+
+    def test_the_walk_is_a_soft_light_behind_the_node_and_its_lines(self):
+        ids = self.grow('할 것', ('할 것 아래', '할 것'), '하는 것', ('하는 것 아래', '하는 것'), '끝난 것', ('끝난 것 아래', '끝난 것'), '없는 것')
+        page, errors, row = self.open_at(1280, device_scale_factor=2)
+        page.evaluate("""() => { for (const [title, walk] of [['할 것', 'todo'], ['하는 것', 'doing'], ['끝난 것', 'done']]) state.chats.find(c => c.title === title).walk = walk;
+          listed = ''; draw(true); }""")
+        colours = []
+        for name, walk in (('할 것', 'todo'), ('하는 것', 'doing'), ('끝난 것', 'done')):
+            glow = row(name).locator('.walk-ring')
+            got = glow.evaluate("""e => { const s = getComputedStyle(e);
+              return [s.borderTopWidth, s.outlineStyle, s.backgroundImage.startsWith('radial-gradient'), s.animationName, s.color, s.zIndex,
+                getComputedStyle(e.parentElement).zIndex, getComputedStyle(e.closest('.chats')).isolation]; }""")
+            self.assertEqual(got[:4], ['0px', 'none', True, 'walk-glow' if walk == 'doing' else 'none'])
+            self.assertEqual(got[5:], ['-1', 'auto', 'isolate'])
+            colours.append(got[4])
+            arrow, light = row(name).locator('.arrow').bounding_box(), glow.bounding_box()
+            for at, size in (('x', 'width'), ('y', 'height')):  # wider than its column, and it moves nothing in it
+                self.assertAlmostEqual(light[at] + light[size] / 2, arrow[at] + arrow[size] / 2, delta=.5)
+        self.assertEqual(len(set(colours)), 3)
+        self.assertEqual(row('없는 것').locator('.walk-ring').count(), 0)
+        circles = page.evaluate("""() => [...document.querySelectorAll('.chats .arrow:not(.root-fold)')].map(a => getComputedStyle(a).gridTemplateColumns)""")
+        self.assertEqual(set(circles), {'30px'}, circles)  # the node stays on its line, with a light or without
+        # Painted: the light is seen beside the line below the node, and the line lies over it.
+        node = row('할 것').locator('.arrow').bounding_box()
+        x, y = node['x'] + node['width'] / 2, node['y'] + node['height'] / 2 + 11
+
+        def dots():
+            picture = Image.open(io.BytesIO(page.screenshot(animations='disabled'))).convert('RGB')
+            return [picture.getpixel((round(at * 2) - (1 if at == x else 0), round(y * 2))) for at in (x, x + 5)]
+
+        lit = dots()
+        page.evaluate("() => { for (const e of document.querySelectorAll('.walk-ring')) e.style.visibility = 'hidden'; }")
+        dark = dots()
+        self.assertEqual(lit[0], dark[0])  # on the line
+        self.assertNotEqual(lit[1], dark[1])  # beside it
+        self.assertEqual(errors, [])
+        page.context.close()
+
     def test_counts_halo_and_status_coexist(self):
         ids = self.grow('부모', ('자식', '부모'), ('손자', '자식'))
         for chat in ids.values(): self.c.seen(chat, 1 << 40)
@@ -38,7 +161,8 @@ class SidebarStatus(SidebarBase):
             child = row('자식')
             self.assertEqual(child.locator('.unread-count').inner_text(), '9+')
             self.assertEqual(child.locator('.action-mark').count(), 1)
-            self.assertEqual(child.locator('.delivery.ack').count(), 1)
+            self.assertEqual(child.locator('.delivery').count(), 0)
+            self.assertIn('서버에 저장됨', child.locator('.unread-count').get_attribute('aria-label'))
             self.assertEqual(child.locator('.walk-ring[data-walk=doing]').count(), 1)
             self.assertEqual(child.locator('.walk-ring').evaluate('(e) => getComputedStyle(e).animationName'), 'none')
             self.assertEqual(row('부모').locator('.num.kids').get_attribute('aria-label'), '하위 갈래 2개')
@@ -48,10 +172,10 @@ class SidebarStatus(SidebarBase):
     def test_ack_and_assistant_read_and_zero_unread(self):
         page, errors, row = self.open_at(1280, '#chat/H-1')
         page.locator('.composer textarea').fill('합성 사용자 메시지')
-        page.get_by_role('button', name='보내기').click()
+        page.get_by_role('button', name='보내기').press('Enter')
         root = row('elm')
         root.locator('.delivery.ack').wait_for()
-        self.assertEqual(root.locator('.unread-count').inner_text(), '0')
+        self.assertEqual(root.locator('.unread-count').count(), 0)
         self.c.read('H-1', me='elm')
         self.again(page)
         root.locator('.delivery.read').wait_for()
@@ -64,7 +188,7 @@ class SidebarStatus(SidebarBase):
         held = []
         page.route('**/api/say/H-1', lambda route: held.append(route))
         page.locator('.composer textarea').fill('전송 중 합성 발화')
-        page.get_by_role('button', name='보내기').click()
+        page.get_by_role('button', name='보내기').press('Enter')
         page.wait_for_function("() => document.querySelector('.branch-row.root .delivery.sending')")
         self.assertEqual(len(held), 1)
         held.pop().fulfill(status=409, content_type='application/json', body='{"message":"보내지 못했어요"}')
@@ -72,7 +196,7 @@ class SidebarStatus(SidebarBase):
         self.assertEqual(row('elm').locator('.delivery.failed').get_attribute('aria-label'), '메시지 전송 실패')
         page.unroute('**/api/say/H-1')
         page.route('**/api/say/H-1', lambda route: route.abort('failed'))
-        page.get_by_role('button', name='보내기').click()
+        page.get_by_role('button', name='보내기').press('Enter')
         row('elm').locator('.delivery.unknown').wait_for()
         self.assertIn('미확인', row('elm').locator('.delivery.unknown').get_attribute('aria-label'))
         page.context.close()
@@ -200,7 +324,7 @@ class DeliveryOutcome(SidebarBase):
 
     def send(self, page, text):
         page.locator('.composer textarea').fill(text)
-        page.get_by_role('button', name='보내기').click()
+        page.get_by_role('button', name='보내기').press('Enter')
 
     def leave(self, page):
         page.evaluate("location.hash = '#chats'")  # so what comes in stays unread
@@ -213,7 +337,7 @@ class DeliveryOutcome(SidebarBase):
 
     def marks(self, root):
         return (root.locator('.delivery').evaluate_all('(all) => all.map((e) => e.classList[1])'),
-                root.locator('.unread-count').inner_text(), root.locator('.action-mark').count())
+                root.locator('[data-slot=message] [role=img]').get_attribute('aria-label'), root.locator('.action-mark').count())
 
     def mine(self):
         return [m['text'] for m in self.c.show('H-1')['messages'] if m['from'] == 'user']
@@ -230,11 +354,14 @@ class DeliveryOutcome(SidebarBase):
                 root.locator('.delivery.sending').wait_for()
                 self.leave(page)
                 self.comes_in(page, question=True)
-                self.assertEqual(self.marks(root), (['sending'], '1', 1))  # still on its way
+                self.assertEqual(self.marks(root), (['sending'], '메시지 전송 중, 새 메시지 1', 1))
+                self.assertEqual(root.locator('.delivery.has-unread').count(), 1)
                 end(held[0])
                 root.locator(f'.delivery.{status}').wait_for()
                 self.comes_in(page)
-                self.assertEqual(self.marks(root), ([status], '2', 1))
+                self.assertIn('새 메시지 2', self.marks(root)[1])
+                self.assertEqual((self.marks(root)[0], self.marks(root)[2]), ([status], 1))
+                self.assertEqual(root.locator('.delivery.has-unread').count(), 1)
                 self.assertEqual(errors, [])
                 page.context.close()
 
@@ -262,12 +389,12 @@ class DeliveryOutcome(SidebarBase):
         page.unroute('**/api/say/H-1')
         page.route('**/api/say/H-1', lambda r: r.fulfill(status=409, content_type='application/json', body='{"message":"x"}'))
         with page.expect_response('**/api/say/H-1'):
-            page.get_by_role('button', name='보내기').click()
+            page.get_by_role('button', name='보내기').press('Enter')
         page.wait_for_timeout(300)
         self.assertEqual(self.marks(root)[0], ['unknown'])
         # The same words again, let through: saved once, and the server's answer is taken.
         page.unroute('**/api/say/H-1')
-        page.get_by_role('button', name='보내기').click()
+        page.get_by_role('button', name='보내기').press('Enter')
         root.locator('.delivery.ack').wait_for()
         self.assertEqual(self.mine(), ['응답이 끊긴 말'])
         self.c.read('H-1', me='elm')
