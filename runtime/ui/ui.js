@@ -5059,12 +5059,21 @@ function setMobileListOpen(open, opts = {}) {
   }
 }
 
-// A touch belongs to either a reply bubble or the blank conversation surface, never both.
-// Wait for direction before preventing native scrolling; reserve the system edge on both sides.
+// A touch belongs to either a reply bubble or the conversation drawer, never both.
+// Scoped touch-action: pan-y pinch-zoom preserves native vertical scrolling and pinch;
+// pointer capture engages only after horizontal axis lock, with rAF transforms,
+// velocity/distance thresholds, resisted bubble motion, and interruptible settle.
+let syncActiveSwipe = () => {};
 (() => {
-  let gesture = null, suppressClickUntil = 0;
-  const side = $("sidebar"), edge = 24, lock = 10, replyAt = 64, drawerAt = 80;
+  let gesture = null, suppressClickUntil = 0, drawerSettle = null, bubbleSettle = null;
+  const activePointers = new Set();
+  const side = $("sidebar"), edge = 24, lock = 8, replyAt = 56, replyMaxExtra = 40;
+  const replyFlickMin = 28, replyFlickV = 0.28, drawerFlickMin = 45, drawerFlickV = 0.28;
   const blocked = "a,button,input,textarea,select,summary,[contenteditable],[role=button],.md-wide,.files";
+  const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const drawerWidth = () => innerWidth || 390;
+  const drawerAt = () => Math.min(80, Math.round(drawerWidth() * 0.25));
+
   function horizontalContent(el, stop) {
     for (let p = el; p && p !== stop; p = p.parentElement) {
       const x = getComputedStyle(p).overflowX;
@@ -5072,85 +5081,305 @@ function setMobileListOpen(open, opts = {}) {
     }
     return false;
   }
+
+  function currentTranslateX(el) {
+    const t = getComputedStyle(el).transform;
+    if (!t || t === "none") return 0;
+    const m = t.match(/matrix\(([^)]+)\)/);
+    if (m) return Number(m[1].split(",")[4]) || 0;
+    const m3 = t.match(/matrix3d\(([^)]+)\)/);
+    if (m3) return Number(m3[1].split(",")[12]) || 0;
+    return 0;
+  }
+
+  function cleanBubble(b) {
+    if (!b) return;
+    b.style.transform = "";
+    b.classList.remove("swipe-reply", "swipe-left", "swipe-ready", "swipe-settling");
+  }
+
+  function abortBubbleSettle() {
+    if (!bubbleSettle) return;
+    const s = bubbleSettle;
+    bubbleSettle = null;
+    clearTimeout(s.timer);
+    if (s.bubble) {
+      s.bubble.removeEventListener("transitionend", s.onEnd);
+      cleanBubble(s.bubble);
+    }
+  }
+
+  function abortDrawerSettle() {
+    if (!drawerSettle) return null;
+    const s = drawerSettle;
+    drawerSettle = null;
+    clearTimeout(s.timer);
+    side.removeEventListener("transitionend", s.onEnd);
+    const tx = Math.max(-drawerWidth(), Math.min(0, currentTranslateX(side)));
+    side.classList.remove("swipe-settling");
+    return tx;
+  }
+
+  function liveBubble(g) {
+    if (!g) return null;
+    if (g.bubble?.isConnected) return g.bubble;
+    if (!g.msgId) return null;
+    const next = main.querySelector(`.message[data-message="${CSS.escape(g.msgId)}"] > .bubble`);
+    if (next) g.bubble = next;
+    return next;
+  }
+
+  function releaseCapture(g) {
+    if (!g?.captured) return;
+    g.captured = false;
+    try {
+      if (g.captureEl?.hasPointerCapture?.(g.id)) g.captureEl.releasePointerCapture(g.id);
+    } catch {}
+  }
+
   function clean(g) {
-    if (g.bubble) { g.bubble.style.transform = ""; g.bubble.classList.remove("swipe-reply", "swipe-left", "swipe-ready"); }
-    side.style.transform = "";
-    document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
-  }
-  let settling = false;
-  function settle(g, change) {
-    settling = true;
-    if (g.kind === "open" && change) setMobileListOpen(true, { skipFocus: true });
-    document.body.classList.remove("mobile-list-dragging");
-    side.classList.add("swipe-settling");
-    // Force the dragged position to be painted before moving to the resting position.
-    side.getBoundingClientRect();
-    side.style.transform = `translateX(${(g.kind === "open" ? change : !change) ? 0 : -innerWidth}px)`;
-    const delay = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
-    setTimeout(() => {
-      if (g.kind === "close" && change && route().key === g.route && phone.matches) setMobileListOpen(false);
+    if (!g) return;
+    if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
+    releaseCapture(g);
+    if (g.kind === "reply") {
+      cleanBubble(g.bubble);
+      const live = liveBubble(g);
+      if (live && live !== g.bubble) cleanBubble(live);
+    } else {
       side.classList.remove("swipe-settling");
-      clean(g);
-      settling = false;
-    }, delay);
+      side.style.transform = "";
+      document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
+    }
   }
-  function cancel() { if (gesture) clean(gesture); gesture = null; }
-  document.addEventListener("touchstart", (e) => {
+
+  function cancel() {
+    if (gesture) clean(gesture);
+    gesture = null;
+  }
+
+  function pushSample(g, x, t) {
+    g.samples.push({ x, t });
+    const cutoff = t - 100;
+    while (g.samples.length > 2 && g.samples[0].t < cutoff) g.samples.shift();
+  }
+
+  function velocity(g, now) {
+    if (g.samples.length < 2) return 0;
+    const last = g.samples[g.samples.length - 1];
+    if (now - last.t > 120) return 0;
+    const first = g.samples[0];
+    const dt = last.t - first.t;
+    if (dt < 4) return 0;
+    return (last.x - first.x) / dt;
+  }
+
+  function applyVisual(g) {
+    if (!g || !g.locked) return;
+    if (g.kind === "reply") {
+      const b = liveBubble(g);
+      if (!b || !swipeReplies.has(b)) { cancel(); return; }
+      const abs = Math.abs(g.effDx);
+      const dist = abs <= replyAt
+        ? g.effDx
+        : Math.sign(g.effDx) * (replyAt + ((abs - replyAt) * replyMaxExtra) / (abs - replyAt + replyMaxExtra));
+      b.classList.add("swipe-reply");
+      b.classList.toggle("swipe-left", g.effDx < 0);
+      b.classList.toggle("swipe-ready", abs >= replyAt);
+      b.style.transform = `translate3d(${dist.toFixed(1)}px, 0, 0)`;
+    } else {
+      const w = drawerWidth();
+      g.pos = Math.max(-w, Math.min(0, g.baseTx + g.dx));
+      side.style.transform = `translate3d(${g.pos.toFixed(1)}px, 0, 0)`;
+    }
+  }
+
+  function scheduleVisual(g) {
+    if (g.rafId) return;
+    g.rafId = requestAnimationFrame(() => {
+      g.rafId = 0;
+      if (gesture === g) applyVisual(g);
+    });
+  }
+
+  function settleBubble(g, b) {
+    abortBubbleSettle();
+    if (!b?.isConnected || reducedMotion()) { cleanBubble(b); return; }
+    b.classList.add("swipe-settling");
+    void b.offsetWidth;
+    b.style.transform = "translate3d(0px, 0, 0)";
+    const finish = () => {
+      if (bubbleSettle?.bubble !== b) return;
+      abortBubbleSettle();
+    };
+    const onEnd = (ev) => { if (ev.propertyName === "transform") finish(); };
+    b.addEventListener("transitionend", onEnd);
+    const timer = setTimeout(finish, 220);
+    bubbleSettle = { bubble: b, msgId: g.msgId, onEnd, timer };
+  }
+
+  function settleDrawer(g, targetOpen) {
+    abortDrawerSettle();
+    const w = drawerWidth();
+    const targetTx = targetOpen ? 0 : -w;
+    if (targetOpen && !mobileListOpen) setMobileListOpen(true, { skipFocus: true });
+    document.body.classList.remove("mobile-list-dragging");
+    const finish = () => {
+      if (!drawerSettle) return;
+      const s = drawerSettle;
+      drawerSettle = null;
+      clearTimeout(s.timer);
+      side.removeEventListener("transitionend", s.onEnd);
+      if (!targetOpen && mobileListOpen && route().key === g.route && phone.matches) setMobileListOpen(false, { skipShield: true });
+      side.classList.remove("swipe-settling");
+      side.style.transform = "";
+      document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
+    };
+    if (reducedMotion() || Math.abs(g.pos - targetTx) < 1) {
+      drawerSettle = { onEnd: () => {}, timer: 0 };
+      finish();
+      return;
+    }
+    side.classList.add("swipe-settling");
+    void side.offsetWidth;
+    side.style.transform = `translate3d(${targetTx}px, 0, 0)`;
+    const onEnd = (ev) => { if (ev.target === side && ev.propertyName === "transform") finish(); };
+    side.addEventListener("transitionend", onEnd);
+    const timer = setTimeout(finish, 240);
+    drawerSettle = { onEnd, timer, targetOpen, route: g.route };
+  }
+
+  syncActiveSwipe = () => {
+    if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
+    const g = gesture;
+    if (!g) return;
+    if (!phone.matches || route().key !== g.route || dialog.open) { cancel(); return; }
+    if (g.kind === "reply") {
+      const prev = g.bubble;
+      const live = liveBubble(g);
+      if (!live || !swipeReplies.has(live)) { cancel(); return; }
+      if (prev && prev !== live && prev.isConnected) cleanBubble(prev);
+      if (g.locked) applyVisual(g);
+    }
+  };
+
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    activePointers.add(e.pointerId);
     suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
-    if (settling) return;
-    if (gesture || e.touches.length !== 1) { cancel(); return; }
+    if (activePointers.size > 1 || gesture) { cancel(); return; }
     if (!phone.matches || route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
-    const t = e.touches[0], target = e.target instanceof Element ? e.target : e.target.parentElement;
-    if (!target || t.clientX < edge || t.clientX > innerWidth - edge || target.closest(blocked)) return;
+    const target = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
+
+    // If the drawer is mid-settle, let the user grab and reverse it from its actual current position.
+    if (drawerSettle && (side.contains(target) || main.contains(target))) {
+      const tx = abortDrawerSettle();
+      if (tx !== null) {
+        if (!mobileListOpen) document.body.classList.add("mobile-list-preview");
+        side.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
+        const now = e.timeStamp || performance.now();
+        gesture = {
+          id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
+          dx: 0, effDx: 0, lockOffset: 0, baseTx: tx, pos: tx,
+          kind: tx > -drawerWidth() / 2 ? "close" : "open",
+          caught: true, bubble: null, msgId: null, captureEl: side,
+          captured: false, locked: false, rafId: 0, samples: [{ x: e.clientX, t: now }],
+        };
+        return;
+      }
+    }
+
+    if (target.closest(blocked)) return;
+
     const inSide = mobileListOpen && side.contains(target);
-    const bubble = !mobileListOpen && target.closest(".message > .bubble");
+    const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
     if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
     if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
     if (horizontalContent(target, inSide ? side : main)) return;
-    gesture = { id: t.identifier, route: route().key, x: t.clientX, y: t.clientY, dx: 0, kind: inSide ? "close" : bubble ? "reply" : "open", bubble, locked: false };
+
+    if (bubble) abortBubbleSettle();
+    const kind = inSide ? "close" : bubble ? "reply" : "open";
+    const baseTx = kind === "open" ? -drawerWidth() : 0;
+    const msgId = bubble?.closest("li.message[data-message]")?.dataset.message || null;
+    const now = e.timeStamp || performance.now();
+    gesture = {
+      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
+      dx: 0, effDx: 0, lockOffset: 0, baseTx, pos: baseTx,
+      kind, caught: false, bubble: bubble || null, msgId,
+      captureEl: inSide ? side : main, captured: false, locked: false,
+      rafId: 0, samples: [{ x: e.clientX, t: now }],
+    };
   }, { passive: true });
-  document.addEventListener("touchmove", (e) => {
+
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") return;
     const g = gesture;
-    if (!g) return;
-    if (!phone.matches || route().key !== g.route || dialog.open || e.touches.length !== 1 || !getSelection().isCollapsed) { cancel(); return; }
-    const t = Array.from(e.touches).find((x) => x.identifier === g.id);
-    if (!t) { cancel(); return; }
-    const dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g || e.pointerId !== g.id) return;
+    if (!phone.matches || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const now = e.timeStamp || performance.now();
+    pushSample(g, e.clientX, now);
     if (!g.locked) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return;
-      if (Math.abs(dy) >= Math.abs(dx) || (g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0)) { cancel(); return; }
+      if (Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
+      if (!g.caught && ((g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0))) { cancel(); return; }
       g.locked = true;
-      if (g.kind === "open") document.body.classList.add("mobile-list-preview");
+      g.lockOffset = Math.sign(dx) * Math.min(Math.abs(dx), lock);
+      try { g.captureEl?.setPointerCapture?.(e.pointerId); g.captured = true; } catch {}
+      if (g.kind === "open" && !mobileListOpen) document.body.classList.add("mobile-list-preview");
       if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
     }
-    if (e.cancelable) e.preventDefault();
     g.dx = dx;
-    if (g.kind === "reply") {
-      const distance = Math.sign(dx) * Math.min(Math.abs(dx), 96);
-      g.bubble.classList.add("swipe-reply");
-      g.bubble.classList.toggle("swipe-left", dx < 0);
-      g.bubble.classList.toggle("swipe-ready", Math.abs(dx) >= replyAt);
-      g.bubble.style.transform = `translateX(${distance}px)`;
-    } else {
-      const distance = g.kind === "open" ? Math.min(0, -innerWidth + Math.max(0, dx)) : Math.min(0, dx);
-      side.style.transform = `translateX(${distance}px)`;
-    }
-  }, { passive: false });
-  document.addEventListener("touchend", (e) => {
-    const g = gesture;
-    if (!g || !Array.from(e.changedTouches).some((t) => t.identifier === g.id)) return;
-    gesture = null;
-    if (!phone.matches || route().key !== g.route || dialog.open) { clean(g); return; }
-    if (!g.locked) { clean(g); return; }
-    suppressClickUntil = Date.now() + 500;
-    const action = g.kind === "reply" && Math.abs(g.dx) >= replyAt ? swipeReplies.get(g.bubble) : null;
-    const change = g.kind === "open" ? g.dx >= drawerAt : g.kind === "close" ? g.dx <= -drawerAt : false;
-    if (g.kind === "reply") clean(g);
-    else settle(g, change);
-    if (action && g.bubble.isConnected) action();
+    g.effDx = dx - g.lockOffset;
+    scheduleVisual(g);
   }, { passive: true });
-  document.addEventListener("touchcancel", cancel, { passive: true });
-  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") cancel(); }, { passive: true });
+
+  function finishPointer(e, canceled) {
+    if (e.pointerType !== "touch") return;
+    activePointers.delete(e.pointerId);
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    gesture = null;
+    if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
+    releaseCapture(g);
+    if (canceled || !phone.matches || route().key !== g.route || dialog.open || !g.locked) {
+      if (g.kind === "reply") clean(g);
+      else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
+      else clean(g);
+      return;
+    }
+    applyVisual(g);
+    suppressClickUntil = Date.now() + 500;
+    const now = e.timeStamp || performance.now();
+    const vx = velocity(g, now);
+
+    if (g.kind === "reply") {
+      const abs = Math.abs(g.effDx);
+      const sameDir = vx === 0 || Math.sign(vx) === Math.sign(g.effDx);
+      const commit = abs >= replyAt || (abs >= replyFlickMin && Math.abs(vx) >= replyFlickV && sameDir);
+      const b = liveBubble(g);
+      const action = commit && b ? swipeReplies.get(b) : null;
+      settleBubble(g, b);
+      if (action && b?.isConnected) action();
+    } else {
+      const w = drawerWidth(), threshold = drawerAt();
+      let targetOpen;
+      if (vx >= drawerFlickV && g.dx >= drawerFlickMin) targetOpen = true;
+      else if (vx <= -drawerFlickV && g.dx <= -drawerFlickMin) targetOpen = false;
+      else if (g.caught) targetOpen = Math.abs(g.dx) >= threshold ? g.dx > 0 : g.pos >= -w / 2;
+      else targetOpen = g.kind === "open" ? g.pos >= -w + threshold : g.pos > -threshold;
+      settleDrawer(g, targetOpen);
+    }
+  }
+
+  document.addEventListener("pointerup", (e) => finishPointer(e, false), { passive: true });
+  document.addEventListener("pointercancel", (e) => finishPointer(e, true), { passive: true });
+  for (const host of [main, side]) {
+    host?.addEventListener("lostpointercapture", (e) => {
+      if (e.target === host && gesture && gesture.captured && gesture.id === e.pointerId) finishPointer(e, true);
+    });
+  }
+  window.addEventListener("blur", () => { activePointers.clear(); cancel(); });
   document.addEventListener("click", (e) => {
     if (Date.now() < suppressClickUntil && e.detail !== 0) { e.preventDefault(); e.stopImmediatePropagation(); suppressClickUntil = 0; }
   }, true);
@@ -5745,6 +5974,7 @@ function draw(force = false) {
   }
   if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
+  syncActiveSwipe();
 }
 
 function applyRouteChange(from) {
