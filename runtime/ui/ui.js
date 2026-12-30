@@ -13,6 +13,7 @@ const main = $("main"), dialog = $("dialog");
 const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
 const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
 const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
+const swipeReplies = new WeakMap(); // only live, replyable message bubbles have an action
 const talkingOf = new Map(); // conversation -> { id }: the task the next message is said to be about; each choice is its own
 // What was sent and has no answer: conversation -> the latest { once, text, raw, about, reply, files, flying }. It is asked about and never sent by itself.
 // Only the user sends it again, and the same words go under the same name, so the server keeps them once.
@@ -3145,8 +3146,10 @@ function bubbles(data, target) {
       picked = on ? m.id : null;
       if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
     };
+    const body = bubble(m.text, pick);
+    if (open && !m.auto && (mine || m.from === data.chat.who)) swipeReplies.set(body, () => selectReply(here, m));
     items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
-      h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), bubble(m.text, pick),
+      h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), body,
       m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
       !mine && data.ended_questions.includes(m.contact) && h("p", { class: "fate" }, "끝난 일의 질문이라 답하지 않아도 돼요"),
       h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), heard(m),
@@ -5055,6 +5058,103 @@ function setMobileListOpen(open, opts = {}) {
     }
   }
 }
+
+// A touch belongs to either a reply bubble or the blank conversation surface, never both.
+// Wait for direction before preventing native scrolling; reserve the system edge on both sides.
+(() => {
+  let gesture = null, suppressClickUntil = 0;
+  const side = $("sidebar"), edge = 24, lock = 10, replyAt = 64, drawerAt = 80;
+  const blocked = "a,button,input,textarea,select,summary,[contenteditable],[role=button],.md-wide,.files";
+  function horizontalContent(el, stop) {
+    for (let p = el; p && p !== stop; p = p.parentElement) {
+      const x = getComputedStyle(p).overflowX;
+      if ((x === "auto" || x === "scroll") && p.scrollWidth > p.clientWidth + 1) return true;
+    }
+    return false;
+  }
+  function clean(g) {
+    if (g.bubble) { g.bubble.style.transform = ""; g.bubble.classList.remove("swipe-reply", "swipe-left", "swipe-ready"); }
+    side.style.transform = "";
+    document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
+  }
+  let settling = false;
+  function settle(g, change) {
+    settling = true;
+    if (g.kind === "open" && change) setMobileListOpen(true, { skipFocus: true });
+    document.body.classList.remove("mobile-list-dragging");
+    side.classList.add("swipe-settling");
+    // Force the dragged position to be painted before moving to the resting position.
+    side.getBoundingClientRect();
+    side.style.transform = `translateX(${(g.kind === "open" ? change : !change) ? 0 : -innerWidth}px)`;
+    const delay = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
+    setTimeout(() => {
+      if (g.kind === "close" && change && route().key === g.route && phone.matches) setMobileListOpen(false);
+      side.classList.remove("swipe-settling");
+      clean(g);
+      settling = false;
+    }, delay);
+  }
+  function cancel() { if (gesture) clean(gesture); gesture = null; }
+  document.addEventListener("touchstart", (e) => {
+    suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
+    if (settling) return;
+    if (gesture || e.touches.length !== 1) { cancel(); return; }
+    if (!phone.matches || route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    const t = e.touches[0], target = e.target instanceof Element ? e.target : e.target.parentElement;
+    if (!target || t.clientX < edge || t.clientX > innerWidth - edge || target.closest(blocked)) return;
+    const inSide = mobileListOpen && side.contains(target);
+    const bubble = !mobileListOpen && target.closest(".message > .bubble");
+    if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
+    if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
+    if (horizontalContent(target, inSide ? side : main)) return;
+    gesture = { id: t.identifier, route: route().key, x: t.clientX, y: t.clientY, dx: 0, kind: inSide ? "close" : bubble ? "reply" : "open", bubble, locked: false };
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    const g = gesture;
+    if (!g) return;
+    if (!phone.matches || route().key !== g.route || dialog.open || e.touches.length !== 1 || !getSelection().isCollapsed) { cancel(); return; }
+    const t = Array.from(e.touches).find((x) => x.identifier === g.id);
+    if (!t) { cancel(); return; }
+    const dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if (!g.locked) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return;
+      if (Math.abs(dy) >= Math.abs(dx) || (g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0)) { cancel(); return; }
+      g.locked = true;
+      if (g.kind === "open") document.body.classList.add("mobile-list-preview");
+      if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
+    }
+    if (e.cancelable) e.preventDefault();
+    g.dx = dx;
+    if (g.kind === "reply") {
+      const distance = Math.sign(dx) * Math.min(Math.abs(dx), 96);
+      g.bubble.classList.add("swipe-reply");
+      g.bubble.classList.toggle("swipe-left", dx < 0);
+      g.bubble.classList.toggle("swipe-ready", Math.abs(dx) >= replyAt);
+      g.bubble.style.transform = `translateX(${distance}px)`;
+    } else {
+      const distance = g.kind === "open" ? Math.min(0, -innerWidth + Math.max(0, dx)) : Math.min(0, dx);
+      side.style.transform = `translateX(${distance}px)`;
+    }
+  }, { passive: false });
+  document.addEventListener("touchend", (e) => {
+    const g = gesture;
+    if (!g || !Array.from(e.changedTouches).some((t) => t.identifier === g.id)) return;
+    gesture = null;
+    if (!phone.matches || route().key !== g.route || dialog.open) { clean(g); return; }
+    if (!g.locked) { clean(g); return; }
+    suppressClickUntil = Date.now() + 500;
+    const action = g.kind === "reply" && Math.abs(g.dx) >= replyAt ? swipeReplies.get(g.bubble) : null;
+    const change = g.kind === "open" ? g.dx >= drawerAt : g.kind === "close" ? g.dx <= -drawerAt : false;
+    if (g.kind === "reply") clean(g);
+    else settle(g, change);
+    if (action && g.bubble.isConnected) action();
+  }, { passive: true });
+  document.addEventListener("touchcancel", cancel, { passive: true });
+  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") cancel(); }, { passive: true });
+  document.addEventListener("click", (e) => {
+    if (Date.now() < suppressClickUntil && e.detail !== 0) { e.preventDefault(); e.stopImmediatePropagation(); suppressClickUntil = 0; }
+  }, true);
+})();
 
 function clearDrawnChat() {
   drawnChatId = null;

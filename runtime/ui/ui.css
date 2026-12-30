@@ -614,13 +614,13 @@ body:has(.went) .chats { padding-bottom: 72px; }
   .list-toggle:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
   .head { min-height: 58px; padding: 6px 14px; } .head:has(.back), .head:has(.list-toggle) { padding-left: 2px; }
   body.mobile-list-open { overflow: hidden; }
-  body.mobile-list-open .sidebar { display: flex; position: fixed; inset: 0; z-index: 14; width: 100%; max-width: none; border-right: 0; background: var(--bg); overflow-y: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom); }
-  body.mobile-list-open .sidebar .brand-bar { position: sticky; top: 0; z-index: 2; min-height: 58px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
-  body.mobile-list-open .sidebar .mobile-list-close { display: inline-grid; font-size: 24px; line-height: 1; }
-  body.mobile-list-open .sidebar .chats { flex: none; overflow: visible; }
-  body.mobile-list-open .sidebar > .turn-assist { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; max-height: 40%; background-color: var(--surface); }
-  body.mobile-list-open .sidebar .turn-list.expanded, body.mobile-list-open .sidebar .diag-body { max-height: none; overflow: visible; }
-  body.mobile-list-open .sidebar .sidebar-look-check .look-check { margin: 12px 14px 0; }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar { display: flex; position: fixed; inset: 0; z-index: 14; width: 100%; max-width: none; border-right: 0; background: var(--bg); overflow-y: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom); }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar .brand-bar { position: sticky; top: 0; z-index: 2; min-height: 58px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar .mobile-list-close { display: inline-grid; font-size: 24px; line-height: 1; }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar .chats { flex: none; overflow: visible; }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar > .turn-assist { position: sticky; bottom: 0; z-index: 2; flex-shrink: 0; max-height: 40%; background-color: var(--surface); }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar .turn-list.expanded, body:is(.mobile-list-open, .mobile-list-preview) .sidebar .diag-body { max-height: none; overflow: visible; }
+  body:is(.mobile-list-open, .mobile-list-preview) .sidebar .sidebar-look-check .look-check { margin: 12px 14px 0; }
   .head-root-link { width: 36px; height: 36px; margin: -4px -2px -4px -4px; }
   .head-top { flex-wrap: nowrap; gap: 4px; }
   .head-top > .origin-link { max-width: 42%; font-size: 11px; line-height: 18px; padding: 0 6px; }
@@ -726,3 +726,13 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
   .row-acts { pointer-events: none; }
   .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { pointer-events: auto; }
 }
+
+@media (max-width: 760px) {
+  body.mobile-list-dragging .sidebar { transition: none; }
+  .sidebar.swipe-settling { transition: transform 180ms ease-out; }
+  .bubble.swipe-reply { position: relative; }
+  .bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
+  .bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
+  .bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
+}
+@media (prefers-reduced-motion: reduce) { .sidebar.swipe-settling { transition: none; } }
