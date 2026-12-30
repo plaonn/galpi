@@ -99,7 +99,7 @@ class InputCapabilities(Page):
                     page.locator('.mobile-list-close').tap()
                 with page.expect_file_chooser() as chooser:
                     page.get_by_role('button', name='파일 첨부').tap()
-                chooser.value.set_files({'name':'synthetic.txt', 'mimeType':'text/plain', 'buffer':b'synthetic'})
+                chooser.value.set_files({'name':f'synthetic-{width}.txt', 'mimeType':'text/plain', 'buffer':b'synthetic'})
                 remove = page.locator('.tray .tray-remove')
                 remove.wait_for()
                 def audit(control):
@@ -107,10 +107,48 @@ class InputCapabilities(Page):
                       return {width:b.width, height:b.height, clear:b.left >= n.right, hit:document.elementFromPoint(b.left+b.width/2,b.top+b.height/2) === e}; }""")
                 self.assertEqual(audit(remove), {'width':44, 'height':44, 'clear':True, 'hit':True})
                 page.locator('.composer textarea').fill(f'합성 {width}')
+                held = []
+                if width == 900:
+                    # The earlier width already sent a file. While this send is
+                    # in flight, an unqualified .message:last-child can still
+                    # identify that older file instead of this submission.
+                    page.route('**/api/say/H-1', held.append)
                 page.locator('.composer [type=submit]').tap()
-                more = page.locator('.message').last.locator('.file-more')
+                if width == 900:
+                    for _ in range(100):
+                        if held:
+                            break
+                        page.wait_for_timeout(20)
+                    self.assertEqual(len(held), 1)
+                    self.assertEqual(page.locator('.message').last.locator('.bubble').inner_text(), '합성 390')
+                    self.assertEqual(page.locator('.message').filter(has=page.locator('.bubble', has_text='합성 900')).count(), 0)
+                    held[0].continue_()
+                    page.unroute('**/api/say/H-1')
+                message = page.locator('#main .scroll:not(.early) .message').filter(has=page.locator('.bubble', has_text=f'합성 {width}'))
+                message.wait_for()
+                message_id = message.get_attribute('data-message')
+                self.assertIsNotNone(message_id)
+                more = message.locator('.file-more')
                 more.wait_for()
-                self.assertEqual(audit(more), {'width':44, 'height':44, 'clear':True, 'hit':True})
+                more.scroll_into_view_if_needed()
+                # Resolve the live message and measure its current button in one
+                # browser task: redraws can replace nodes between locator calls.
+                def live_audit():
+                    return page.evaluate("""id => { const m=document.querySelector(`#main .scroll:not(.early) .message[data-message="${CSS.escape(id)}"]`);
+                      const e=m?.querySelector('.file-more'), n=e?.parentElement.querySelector('.file-meta');
+                      if (!e || !n || !e.isConnected) return null;
+                      const b=e.getBoundingClientRect(), t=n.getBoundingClientRect();
+                      return {width:b.width, height:b.height, clear:b.left >= t.right,
+                        hit:document.elementFromPoint(b.left+b.width/2,b.top+b.height/2) === e,
+                        text:m.querySelector('.bubble').textContent, filename:n.querySelector('.file-name').textContent}; }""", message_id)
+                expected = {'width':44, 'height':44, 'clear':True, 'hit':True,
+                            'text':f'합성 {width}', 'filename':f'synthetic-{width}.txt'}
+                self.assertEqual(live_audit(), expected)
+                old = more.element_handle()
+                page.evaluate('() => draw(true)')
+                self.assertFalse(old.evaluate('e => e.isConnected'))
+                self.assertEqual(audit(old), {'width':0, 'height':0, 'clear':True, 'hit':False})
+                self.assertEqual(live_audit(), expected)
                 more.tap()
                 page.locator('dialog.file-menu-dialog').wait_for()
                 page.locator('dialog').get_by_role('button', name='닫기').tap()
