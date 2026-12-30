@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
+import os
 import random
 import sqlite3
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from PIL import Image
 
 import files
 import server
+import store
 import test_files
 import test_server
 from chat import Chats
@@ -123,6 +125,147 @@ class Drafts(unittest.TestCase):
         self.restart()
         self.assertEqual(self.send(f)["message"], sent["message"])
         self.assertRaises(Refused, self.c.abort_upload, *self.auth, f)
+
+    def test_busy_retry(self):
+        for at in (0, 3):
+            with self.subTest(at=at):
+                f = self.prepare(b"abcdef")
+                if at:
+                    self.append(f)
+                data = b"def" if at else b"abc"
+                other = sqlite3.connect(self.s.path, isolation_level=None)
+                try:
+                    other.execute("BEGIN IMMEDIATE")
+                    with patch.object(store, "WRITE_WAIT", 0.05):
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                            self.append(f, at, data)
+                    self.assertEqual(self.obj(f).read_bytes(), b"abcdef"[:at + 3])
+                finally:
+                    other.close()
+                self.assertRaises(Refused, self.append, f, at, b"bad")
+                self.assertEqual(self.append(f, at, data), at + 3)
+                self.assertEqual(self.obj(f).read_bytes(), b"abcdef"[:at + 3])
+
+    def lost(self, f, at, data, committed=False):
+        """The bytes reach the disk, and the call fails before or after its record is committed."""
+        real = self.c._run
+
+        def run(work, *args, **kwargs):
+            if committed:
+                real(work, *args, **kwargs)
+            raise sqlite3.OperationalError("database is locked")
+
+        with patch.object(self.c, "_run", side_effect=run):
+            self.assertRaises(sqlite3.OperationalError, self.append, f, at, data)
+
+    def test_ambiguous_commit_and_earlier_replay(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                f = self.prepare(b"abcdef")
+                self.append(f)
+                self.lost(f, 3, b"def", committed)
+                self.assertEqual(self.append(f), 6 if committed else 3)  # an earlier chunk again
+                self.assertRaises(Refused, self.append, f, 0, b"bad")
+                self.assertEqual(self.append(f, 3, b"def"), 6)
+                self.assertEqual(self.append(f, 3, b"def"), 6)
+                self.assertEqual(self.obj(f).read_bytes(), b"abcdef")
+                self.assertFalse(self.c._pending_chunks)
+                self.c.finish_upload(*self.auth, f)
+                self.c.abort_upload(*self.auth, f)
+
+    def test_changed_tail_is_never_adopted(self):
+        def rewrite(path):
+            path.write_bytes(b"abcdeX")
+
+        def shorten(path):
+            path.write_bytes(b"abcd")
+
+        def lengthen(path):
+            path.write_bytes(b"abcdefg")
+
+        def replace(path):
+            path.unlink()
+            path.write_bytes(b"abcdef")
+
+        def link(path):
+            os.link(path, path.with_name("other"))
+
+        def symlink(path):
+            path.rename(path.with_name("moved"))
+            path.symlink_to(path.with_name("moved"))
+
+        def restart(path):
+            self.restart()
+
+        for change in (rewrite, shorten, lengthen, replace, link, symlink, restart):
+            with self.subTest(change=change.__name__):
+                f = self.prepare(b"abcdef")
+                self.append(f)
+                self.lost(f, 3, b"def")
+                path = self.obj(f)
+                change(path)
+                before = path.read_bytes()
+                self.assertRaises(Refused, self.append, f, 3, b"def")
+                self.assertRaises(Refused, self.append, f)
+                self.assertRaises(Refused, self.c.finish_upload, *self.auth, f)
+                self.assertEqual(path.read_bytes(), before)
+                self.now += files.UPLOADING_FOR + 1
+
+    def test_changed_registration_cannot_retry_tail(self):
+        f = self.prepare(b"abcdef")
+        self.append(f)
+        self.lost(f, 3, b"def")
+        self.now_as["elm"] = "replacement"
+        for reg in (self.auth[1], "replacement"):
+            self.assertRaises(Refused, self.c.append_upload, "elm", reg, self.h, f, 3, encoded(b"def"), digest(b"def"))
+        self.now_as["elm"] = self.auth[1]
+        self.assertEqual(self.append(f, 3, b"def"), 6)
+
+    def test_reuse_is_extended_once_only(self):
+        f, began, seen = self.prepare(), self.now, set()
+        for age in range(0, files.UPLOADING_FOR + files.PREPARE_GRACE, 5):
+            self.now = began + age
+            try:
+                self.assertEqual(self.prepare(), f)
+            except Refused:
+                pass
+            seen.add(self.s._look(lambda db, now: db.execute("SELECT expires_at FROM files WHERE id=?", (int(f[2:]),)).fetchone()[0]) - began)
+        self.assertEqual(seen, {files.UPLOADING_FOR, files.UPLOADING_FOR + files.PREPARE_GRACE})
+        self.now = began + files.UPLOADING_FOR + files.PREPARE_GRACE
+        self.assertNotEqual(self.prepare(), f)
+
+    def test_reuse_deadline(self):
+        for age in (890, 899):
+            with self.subTest(age=age):
+                f = self.prepare()
+                self.now += age
+                self.assertEqual(self.prepare(), f)
+                self.now += 20
+                self.assertEqual(self.append(f), 3)
+                self.c.abort_upload(*self.auth, f)
+
+    def test_expiry_during_create(self):
+        f = self.prepare()
+        path = self.obj(f)
+        real_open, real_sync = os.open, os.fsync
+
+        def expire(name, flags, *args, **kwargs):
+            if name == path.name and flags & os.O_CREAT:
+                self.now += files.UPLOADING_FOR
+                self.c.tidy()
+            return real_open(name, flags, *args, **kwargs)
+
+        def fail_file_sync(fd):
+            if path.exists():
+                raise OSError
+            real_sync(fd)
+
+        with patch("files.os.open", side_effect=expire), patch("files.os.fsync", side_effect=fail_file_sync):
+            self.assertRaises(Refused, self.append, f)
+        # Without waiting for another upload or a restart.
+        self.assertFalse(path.exists())
+        self.assertFalse(self.s._look(lambda db, now: db.execute(
+            "SELECT stored FROM files UNION ALL SELECT stored FROM file_removals").fetchall()))
 
     def test_digest_crash_expiry_and_corruption(self):
         f = self.prepare()

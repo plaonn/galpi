@@ -79,6 +79,7 @@ SHA = re.compile("[a-f0-9]{64}")
 REQUEST_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 BAD_PART = "첨부 조각의 위치, 크기, base64 또는 SHA-256을 확인하세요."
 _LOCK_INIT = threading.Lock()
+_DRAFT_LOCKS = {}  # stored names currently held or awaited, across readers of the same store
 
 
 def prepare_uploads(db):
@@ -99,6 +100,7 @@ TOTAL = 2 * 1024 * 1024 * 1024  # bytes of all files kept, the reserved ones too
 SPARE = 1024 * 1024 * 1024  # an upload is refused rather than leave the disk with less than this
 STAGED_FOR = 24 * 3600  # how long an upload waits to be sent
 UPLOADING_FOR = 15 * 60  # an upload idle without forward progress by then is given up
+PREPARE_GRACE = 60  # one bounded extension for an untouched assistant draft
 UPLOADING_MAX = 2 * 3600  # hard upper bound on an active upload from creation, even with steady progress
 NAME = 150  # characters of a file's name
 AS_PICTURE = 5 * 1024 * 1024  # bytes: a larger picture is not handed to an assistant as a picture
@@ -380,7 +382,14 @@ class Files:
             rows = self.s._look(lambda db, now: db.execute("SELECT stored,file FROM file_removals WHERE ?1 IS NULL OR file=?1", (ident,)).fetchall())
             for r in rows:
                 try:
+                    # The removal row is committed, so a later lock holder cannot
+                    # pass _load_draft. An earlier one may still create the file.
+                    with _LOCK_INIT:
+                        if r["stored"] in _DRAFT_LOCKS:
+                            done = False
+                            continue
                     remove_file(self.files_at, r["stored"])
+                    self._pending_chunks.pop(r["stored"], None)
                     self.s._run(lambda db, now: self._removed(db, now, r["stored"], r["file"]), quiet=quiet)
                 except (OSError, sqlite3.Error):
                     done = False
@@ -469,7 +478,7 @@ class Files:
             if sender is not None:
                 # Lost prepare_upload response: safely reuse an untouched fresh draft of the same actor, registration, chat, name, size and digest.
                 same = db.execute(
-                    "SELECT id,name,size,stored FROM files WHERE chat=? AND source='assistant' AND who=? AND registration=?"
+                    "SELECT id,name,size,stored,created_at,expires_at FROM files WHERE chat=? AND source='assistant' AND who=? AND registration=?"
                     " AND state='uploading' AND ready=0 AND received=0 AND stride=0 AND name=? AND size=? AND sha256=? AND expires_at>?"
                     " ORDER BY id LIMIT 1",
                     (c["id"], who, shown, name, size, digest, now),
@@ -478,6 +487,11 @@ class Files:
                     obj = self.object_path(same["stored"])
                     if not obj.exists() and not obj.is_symlink():
                         self._space(db)
+                        if same["expires_at"] - now < PREPARE_GRACE:
+                            limit = same["created_at"] + min(UPLOADING_FOR + PREPARE_GRACE, UPLOADING_MAX)
+                            if limit - now < PREPARE_GRACE:
+                                raise Refused("첨부 준비 기한이 곧 끝납니다. 1분 뒤 다시 시도해 주세요.")
+                            db.execute("UPDATE files SET expires_at=? WHERE id=?", (limit, same["id"]))
                         return {"id": same["id"], "name": same["name"], "size": same["size"], "stored": same["stored"]}
                 # Count only active drafts of the current owner and registration so owner/registration changes never block slots or touch others' drafts.
                 active = db.execute(
@@ -746,17 +760,16 @@ class Files:
 
     # Assistant drafts. Completed drafts stay in state='uploading' with ready=1
     # so older versions hide them too. Per-draft locks keep slow disk IO out of
-    # the global SQLite write lock; if a write outlives a DB rollback the length
-    # mismatch blocks further use until abort or ordinary expiry.
+    # the global SQLite write lock. Only an exact, witnessed fsynced chunk
+    # may bridge a failed DB update. Unknown tails still require abort or expiry.
 
     @contextmanager
     def _draft_lock(self, stored):
         with _LOCK_INIT:
-            locks = self.__dict__.setdefault("_draft_locks", {})
-            entry = locks.get(stored)
+            entry = _DRAFT_LOCKS.get(stored)
             if entry is None:
                 entry = [threading.Lock(), 0]
-                locks[stored] = entry
+                _DRAFT_LOCKS[stored] = entry
             entry[1] += 1
         try:
             with entry[0]:
@@ -765,7 +778,11 @@ class Files:
             with _LOCK_INIT:
                 entry[1] -= 1
                 if entry[1] == 0:
-                    locks.pop(stored, None)
+                    _DRAFT_LOCKS.pop(stored, None)
+
+    @staticmethod
+    def _signature(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
     def _file_sig(self, stored):
         """Fast inode/size/timestamp check on a verified object without reading its bytes."""
@@ -776,7 +793,7 @@ class Files:
             return None
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return None
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return self._signature(info)
 
     def _verify_stream(self, stored, size, sha256):
         """Verify exact file length and SHA-256 in bounded chunks (O(64 KiB) memory)."""
@@ -914,17 +931,21 @@ class Files:
                     return f, stride, at
 
                 f, stride, at = self.s._look(read_state)
+                if stored in self._pending_chunks and self._pending_chunks[stored][0] < at:
+                    self._pending_chunks.pop(stored)
                 if not at:
                     self.object_path(stored).parent.mkdir(mode=0o700, exist_ok=True)
                 folder = _folder(self.files_at, "objects", stored[:2])
                 if folder is None:
                     raise Refused(GONE)
+                pending = self._pending_chunks.get(stored)
                 try:
                     if offset < at:
                         fd = os.open(stored, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
                         with open(fd, "rb") as out:
                             info = os.fstat(out.fileno())
-                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != at:
+                            tail = pending is not None and (pending[0], pending[2]) == (at, self._signature(info))
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != at and not tail:
                                 raise Refused(GONE)
                             out.seek(offset)
                             if out.read(len(chunk)) != chunk:
@@ -932,17 +953,30 @@ class Files:
                         if self._current(me) != shown:
                             raise Refused(CHANGED)
                         return {"file": ref, "offset": at}
-                    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT | os.O_EXCL if not at else 0)
-                    with open(os.open(stored, flags, 0o600, dir_fd=folder), "r+b") as out:
+                    retry = pending is not None and pending[0] == at
+                    flags = os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_RDONLY if retry else os.O_RDWR)
+                    if not at and not retry:
+                        flags |= os.O_CREAT | os.O_EXCL
+                    with open(os.open(stored, flags, 0o600, dir_fd=folder), "rb" if retry else "r+b") as out:
                         info = os.fstat(out.fileno())
-                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != at:
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                             raise Refused(GONE)
-                        out.seek(offset)
-                        out.write(chunk)
-                        out.flush()
-                        os.fsync(out.fileno())
-                        if not at:
-                            os.fsync(folder)
+                        if retry:
+                            if info.st_size != at + len(chunk) or pending != (at, sha256, self._signature(info)):
+                                raise Refused(GONE)
+                            out.seek(at)
+                            if out.read(len(chunk)) != chunk:
+                                raise Refused(BAD_PART)
+                        else:
+                            if info.st_size != at:
+                                raise Refused(GONE)
+                            out.seek(offset)
+                            out.write(chunk)
+                            out.flush()
+                            os.fsync(out.fileno())
+                            if not at:
+                                os.fsync(folder)
+                            pending = (at, sha256, self._signature(os.fstat(out.fileno())))
                 finally:
                     os.close(folder)
                 new_at = at + len(chunk)
@@ -963,23 +997,26 @@ class Files:
                         raise Refused(CHANGED)
                     return {"file": ref, "offset": new_at}
 
-                try:
-                    return self._run(commit, quiet=True)
-                except BaseException:
-                    if not at:
-                        # Clean up a newly created file only if the DB row is already gone and not tracked in file_removals.
-                        orphan = self.s._look(lambda db, now: not db.execute(
-                            "SELECT 1 FROM files WHERE stored=? UNION ALL SELECT 1 FROM file_removals WHERE stored=?",
-                            (stored, stored),
-                        ).fetchone())
-                        if orphan:
-                            try:
-                                remove_file(self.files_at, stored)
-                            except OSError:
-                                pass
-                    raise
+                # A raised commit may already have succeeded. Never truncate.
+                # The next locked read distinguishes committed replay from a
+                # retry of this exact tail. Do not trust it across a restart.
+                self._pending_chunks[stored] = pending
+                result = self._run(commit, quiet=True)
+                self._pending_chunks.pop(stored, None)
+                return result
         except OSError:
             raise Refused(GONE) from None
+        finally:
+            # A cleanup that met this call's lock left the file to a later one. Only what is
+            # already written down as to be removed is touched, and only once the lock is free.
+            if self._to_remove(stored):
+                self._clear(initial["id"], quiet=True)
+
+    def _to_remove(self, stored):
+        try:
+            return self.s._look(lambda db, now: db.execute("SELECT 1 FROM file_removals WHERE stored=?", (stored,)).fetchone()) is not None
+        except sqlite3.Error:
+            return False
 
     def finish_upload(self, me, shown, chat, ref):
         if not self._ready():

@@ -535,6 +535,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
         self.s, self.registered = store, registered or (lambda who: None)
+        self._pending_chunks = {}
         self.journal_at, self.journal_key, self.checkpoint_at = journal, journal_key, checkpoint
         with closing(store._connect()) as db:
             prepare(db)
