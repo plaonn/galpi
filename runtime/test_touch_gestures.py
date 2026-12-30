@@ -375,8 +375,6 @@ class TouchGestures(MobileNav):
                 page.close()
 
     def test_a_locked_swipe_holds_the_touch_so_it_cannot_become_a_fling(self):
-        # Synthetic PointerEvents carry no touch stream, so WebKit is sent the touchmove a browser would.
-        move = "() => !document.querySelector('#main').dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true}))"
         self.c.say('H-1', '합성 메시지: 밀기', cards=[])
         ctx=self.browser.new_context(viewport={'width':390,'height':720},has_touch=True,is_mobile=self.engine == 'chromium')
         page=self.open_page(width=390,height=720,url=self.url+'#chat/H-1',context=ctx)
@@ -385,19 +383,36 @@ class TouchGestures(MobileNav):
         bubble.scroll_into_view_if_needed()
         b=bubble.bounding_box()
         x, y = max(40,min(290,b['x']+b['width']/2)), b['y']+b['height']/2
-        page.evaluate("() => { window.__held = []; addEventListener('touchmove', e => __held.push(e.defaultPrevented)); }")
+        # Listen on the node the finger starts on: its touch events still arrive there after a redraw removes it.
+        page.evaluate("""() => { window.__held = []; addEventListener('touchstart', e => {
+          window.__node = e.target; e.target.addEventListener('touchmove', m => __held.push(m));
+        }, {once: true}); }""")
         finger=self.finger(page)
         finger.down(x, y)
-        for i, dx in enumerate((20, 40, 60)):
-            finger.move(x+dx, y, 16*(i+1))
-        if self.engine == 'webkit':
-            self.assertTrue(page.evaluate(move))
-        else:
-            self.drawn(page)
-            self.assertIn(True, page.evaluate('() => __held'))
-        finger.up(64)
-        if self.engine == 'webkit':
-            self.assertFalse(page.evaluate(move), 'no gesture, nothing held')
+        # Synthetic PointerEvents carry no touch stream, so WebKit is sent the touch events a browser would.
+        webkit=self.engine == 'webkit'
+        if webkit:
+            page.evaluate("([x,y]) => document.elementFromPoint(x,y).dispatchEvent(new Event('touchstart', {bubbles:true, cancelable:true}))", [x,y])
+        def held(*moves):
+            for dx, ms in moves:
+                finger.move(x+dx, y, ms)
+                self.drawn(page)
+                if webkit:
+                    page.evaluate("() => { __node.dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true})); }")
+            # Read after dispatch has finished, when every listener on the way has had its turn.
+            return page.evaluate('() => __held.splice(0).map(e => e.defaultPrevented)')
+        before=held((20,16), (40,32))
+        self.assertIn(True, before, 'locked swipe')
+        page.evaluate('() => draw(true)')
+        self.assertFalse(page.evaluate('() => __node.isConnected'), 'the redraw replaced the node under the finger')
+        after=held((60,48), (80,64))
+        self.assertTrue(after)
+        self.assertNotIn(False, after, 'still held after the redraw')
+        finger.up(80)
+        page.wait_for_timeout(250)
+        if webkit:
+            self.assertFalse(page.evaluate("() => !__node.dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true}))"),
+                             'no gesture, nothing held')
         page.close()
 
 class TouchGesturesWebKit(TouchGestures):

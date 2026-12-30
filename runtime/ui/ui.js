@@ -5338,9 +5338,11 @@ let syncActiveSwipe = () => {};
   // touch-action keeps the page from moving sideways, but a quick swipe can still become a fling that
   // swallows the next tap (seen on Linux Chromium). Holding the touch once the axis is locked stops that;
   // vertical scrolls and pinches never lock, so they stay native.
-  document.addEventListener("touchmove", (e) => {
-    if (gesture?.locked && e.cancelable) e.preventDefault();
-  }, { passive: false });
+  const holdTouch = (e) => { if (gesture?.locked && e.cancelable) e.preventDefault(); };
+  document.addEventListener("touchmove", holdTouch, { passive: false });
+  // A redraw mid-swipe can remove the node under the finger. Its touch events still go to that node but no
+  // longer reach document, so listen there as well.
+  document.addEventListener("touchstart", (e) => e.target.addEventListener("touchmove", holdTouch, { passive: false }), { passive: true });
 
   function finishPointer(e, canceled) {
     if (e.pointerType !== "touch") return;
