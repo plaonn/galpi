@@ -145,6 +145,21 @@ class NarrowSidebarRows(SidebarBase):
         self.c.contact("elm", "question", f"{label} 확인", "합성 확인 항목입니다", "", chat=chat_id)
         self.c.say(chat_id, f"{label} 후속 사용자 발화")
 
+    def test_resize_tier_height_change_does_not_loop(self):
+        self.grow("합성 갈래")
+        page, row = self.open_entry(1280)
+        target = row("합성 갈래")
+        # Force a measurable height change at a real tier boundary, independent
+        # of font metrics and whether this particular title happens to wrap.
+        page.evaluate("() => document.styleSheets[0].insertRule('.branch-row.row-w162 { min-height: 150px; }')")
+        target.evaluate("e => e.style.width = '300px'")
+        page.wait_for_function("() => !document.querySelector('.branch-row:not(.root)').classList.contains('row-w162')")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        target.evaluate("e => e.style.width = '150px'")
+        page.wait_for_function("() => document.querySelector('.branch-row:not(.root)').classList.contains('row-w162')")
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))))")
+        self.assertGreaterEqual(target.bounding_box()["height"], 150)
+
     def test_desktop_widths_240_280_320_400_deep_nested_long_time_pin_and_marks(self):
         short_d1 = "짧은갈래"
         short_d2 = "짧은자식"

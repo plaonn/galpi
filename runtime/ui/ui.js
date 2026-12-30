@@ -5809,9 +5809,32 @@ function setResponsiveWidth(el, width) {
   if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
   else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
 }
+const pendingResponsive = new Set();
+let responsiveFrame = 0;
 const responsiveWatch = new ResizeObserver((entries) => {
-  for (const entry of entries) if (entry.target.isConnected) setResponsiveWidth(entry.target, entry.contentRect.width);
+  for (const entry of entries) pendingResponsive.add(entry.target);
+  if (responsiveFrame) return;
+  // Tier changes can change an observed row's height. Write outside observer
+  // delivery so that WebKit can deliver that size in the next rendering cycle.
+  responsiveFrame = requestAnimationFrame(() => {
+    responsiveFrame = 0;
+    const nodes = [...pendingResponsive].filter((el) => el.isConnected && responsiveRows.has(el));
+    pendingResponsive.clear();
+    const lists = nodes.filter((el) => el.classList.contains("chats"));
+    const rows = nodes.filter((el) => !el.classList.contains("chats"));
+    const listWidths = lists.map(responsiveWidth);
+    lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
+    // A list tier changes indentation, so measure rows after applying it.
+    const widths = rows.map(responsiveWidth);
+    rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  });
 });
+function responsiveWidth(el) {
+  const rect = el.getBoundingClientRect();
+  if (!el.classList.contains("chats")) return rect.width;
+  const css = getComputedStyle(el);
+  return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
+}
 function responsiveNodes(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return [];
   return [...(node.matches(".chats, .branch-row") ? [node] : []), ...node.querySelectorAll(".chats, .branch-row")];
@@ -5822,15 +5845,9 @@ function watchResponsive(nodes) {
   // before paint, so newly drawn rows do not first appear in the wide layout.
   const lists = fresh.filter((el) => el.classList.contains("chats"));
   const rows = fresh.filter((el) => !el.classList.contains("chats"));
-  const measure = (el) => {
-    const rect = el.getBoundingClientRect();
-    if (!el.classList.contains("chats")) return rect.width;
-    const css = getComputedStyle(el);
-    return rect.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
-  };
-  const listWidths = lists.map(measure);
+  const listWidths = lists.map(responsiveWidth);
   lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
-  const widths = rows.map(measure);
+  const widths = rows.map(responsiveWidth);
   rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
   fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
 }
