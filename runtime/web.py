@@ -739,6 +739,8 @@ class Web:
             f = await run_in_threadpool(self.chats.original, request.path_params["ref"])
             if drawn and (f["kind"] != "image" or f["mime"] not in images.DRAWN or drawn == "thumb" and not f["thumb"]):
                 raise Refused("미리 볼 수 없는 파일입니다.")
+            if drawn == "thumb" and f["source"] == "assistant":
+                drawn = "preview"  # only bounded stills were marked as their own thumbnail
             tag = f'"{f["sha256"]}{f"-{drawn[0]}" if drawn else ""}"'
             headers = HEADERS | ORIGINAL | {"ETag": tag, "Content-Disposition": disposition("inline" if drawn else "attachment", f["name"])}
             if request.headers.get("if-none-match") == tag:
@@ -749,8 +751,10 @@ class Web:
                 data = await run_in_threadpool(self.chats.read_thumbnail, f["stored"])
             elif drawn:  # drawn only while it is still the very bytes that were looked at when it came in
                 data = await run_in_threadpool(self.chats.read_original, f["stored"])
-                if hashlib.sha256(data).hexdigest() != f["sha256"]:
+                if len(data) != f["size"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
                     raise Refused("원본이 올릴 때와 다릅니다.")
+            elif f["source"] == "assistant":  # stream-verify on the opened handle without buffering up to 20 MiB
+                opened = await run_in_threadpool(self.chats.open_verified_original, f["stored"], f["size"], f["sha256"])
             else:
                 opened = await run_in_threadpool(self.chats.open_original, f["stored"])
             await run_in_threadpool(self.chats.original, request.path_params["ref"])  # asked again with the bytes in hand: deleted meanwhile, nothing goes

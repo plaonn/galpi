@@ -4275,6 +4275,38 @@ class Attached(Page):
     def open_file_menu(self, scope, name):
         scope.get_by_role("button", name=f"‘{name}’ 파일 메뉴").click()
 
+    def test_assistant_picture_on_question_and_notice(self):
+        from test_outbound import upload
+        chat, shown = self.chats["elm"], self.c.registered("elm")
+        for kind in ("notice", "question"):
+            f = upload(self.c, chat, shown, self.PICTURE, kind + ".png")
+            self.c.contact("elm", kind, kind, "picture", chat=chat, presented=shown, files=[f], request_key=kind)
+        upload(self.c, chat, shown, self.PICTURE, "draft.png")
+        for engine, browser in self.engines():
+            for width in (390, 1200):
+                with self.subTest(engine=engine, width=width):
+                    errors = []
+                    page = self.at(browser, width, f"#chat/{chat}", errors)
+                    def activate(button):
+                        if width < 500:
+                            button.tap()
+                        elif engine == "webkit":
+                            button.press("Enter")
+                        else:
+                            button.click()
+
+                    for kind in ("notice", "question"):
+                        card = page.locator(".file-card", has_text=kind + ".png")
+                        self.until(2, lambda: card.locator("img").evaluate("e => e.naturalWidth"))
+                        activate(card.locator(".file-thumb"))
+                        page.locator("dialog.picture img").wait_for()
+                        self.fits(page)
+                        activate(page.locator("dialog").get_by_role("button", name="닫기"))
+                        page.locator("dialog").wait_for(state="hidden")
+                    self.assertEqual(page.locator(".tray li").count(), 0)
+                    self.assertEqual(errors, [])
+                    page.close()
+
     def test_pick_send_save_and_share(self):
         n = 0
         for engine, browser in self.engines():

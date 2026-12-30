@@ -1061,7 +1061,7 @@ function tray(c, staged, coming) {
     h("p", { class: "dim" }, `보내면 ${c.who}만 읽을 수 있어요. 함께 보낼 말을 적어 주세요.`));
 }
 /** A file on a message: a compact thumbnail card when it is a safe still picture, or an icon card with name and size.
- * The original is never fetched by drawing the conversation: only when the user opens or saves it. */
+ * Only bounded thumbnails load automatically. */
 function fileItem(f) {
   if (f.deleted || f.locked) forget(f.id);
   if (f.locked) return h("li", { class: "file-card gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
@@ -3121,19 +3121,20 @@ function bubbles(data, target) {
     const carded = [...data.decisions, ...data.results].findLast((x) => x.after >= m.id && x.after < (messages[i + 1]?.id ?? Infinity));
     subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
     const back = m.asks_about && (data.decisions.find((d) => d.id === m.asks_about)?.title || "질문");
+    const attachments = m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem));
     if (question) {
-      items.push(h("li", { class: `asked ${question.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
+      items.push(h("li", { class: `asked ${question.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), attachments, h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
       continue;
     }
     const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
     if (gone) {
-      items.push(h("li", { class: `asked ${gone.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      items.push(h("li", { class: `asked ${gone.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), attachments, h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const answered = !mine && m.contact && answeredBy.get(m.contact);
     if (answered) {
       items.push(h("li", { class: `asked ${answered.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
-        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), attachments,
         h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
@@ -3150,7 +3151,7 @@ function bubbles(data, target) {
     if (open && !m.auto && (mine || m.from === data.chat.who)) swipeReplies.set(body, () => selectReply(here, m));
     items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
       h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), body,
-      m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+      attachments,
       !mine && data.ended_questions.includes(m.contact) && h("p", { class: "fate" }, "끝난 일의 질문이라 답하지 않아도 돼요"),
       h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), heard(m),
         adjacent && replyLink(here, m.previews[0], true),

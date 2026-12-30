@@ -1,6 +1,6 @@
-"""Files the user attaches to what they say, and which assistant may read each one.
+"""Files attached to a message, and which assistant may read each one.
 
-Only the user puts a file in, from the web page: first staged beside a conversation, then attached to the message they send there.
+The user's web uploads and the assistant's drafts are staged separately beside a conversation.
 The assistant of that conversation at the time of the upload is written on the file and never changes. Reading needs a grant for that very file:
 the message that carries it gives one to that assistant, and afterwards only the user adds or takes away. Having the conversation, having had it,
 a moved branch or a changed worker gives nothing: an assistant without a grant is not told that there is a file at all.
@@ -28,8 +28,11 @@ conversation does not fetch originals. It goes with its original.
 """
 
 from functools import lru_cache
-from contextlib import closing
+from contextlib import closing, contextmanager
+import base64
+import codecs
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -37,6 +40,8 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import struct
+import threading
 import unicodedata
 
 import images
@@ -63,14 +68,38 @@ CREATE TABLE IF NOT EXISTS file_removals(stored TEXT PRIMARY KEY, file INTEGER N
 CREATE TABLE IF NOT EXISTS file_events(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, kind TEXT NOT NULL,
  stored TEXT NOT NULL, who TEXT NOT NULL, registration TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_journal(one INTEGER PRIMARY KEY CHECK(one=1), ident TEXT NOT NULL, n INTEGER NOT NULL, mac TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS file_sends(
+ who TEXT NOT NULL, request TEXT NOT NULL, fingerprint TEXT NOT NULL, message INTEGER UNIQUE NOT NULL REFERENCES messages(id),
+ PRIMARY KEY(who,request));
 """
+
+CHUNK = 48 * 1024
+VERIFY_CHUNK = 64 * 1024
+SHA = re.compile("[a-f0-9]{64}")
+REQUEST_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+BAD_PART = "첨부 조각의 위치, 크기, base64 또는 SHA-256을 확인하세요."
+_LOCK_INIT = threading.Lock()
+
+
+def prepare_uploads(db):
+    """Existing rows are all web uploads. Migrate inside the chat schema transaction."""
+    columns = {r["name"] for r in db.execute("PRAGMA table_info(files)")}
+    for name, kind in (("source", "TEXT NOT NULL DEFAULT 'user' CHECK(source IN ('user','assistant'))"),
+                       ("received", "INTEGER NOT NULL DEFAULT 0"), ("stride", "INTEGER NOT NULL DEFAULT 0"),
+                       ("ready", "INTEGER NOT NULL DEFAULT 0 CHECK(ready IN (0,1))")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE files ADD COLUMN {name} {kind}")
+    # Keep completed assistant drafts in state='uploading' with ready=1 so older versions never expose them as user staged files.
+    db.execute("UPDATE files SET state='uploading',ready=1 WHERE source='assistant' AND state='staged'")
+
 
 ONE = 20 * 1024 * 1024  # bytes in one file
 PER_MESSAGE = 5  # files on one message, and so staged beside one conversation
 TOTAL = 2 * 1024 * 1024 * 1024  # bytes of all files kept, the reserved ones too
 SPARE = 1024 * 1024 * 1024  # an upload is refused rather than leave the disk with less than this
 STAGED_FOR = 24 * 3600  # how long an upload waits to be sent
-UPLOADING_FOR = 15 * 60  # an upload not finished by then is given up
+UPLOADING_FOR = 15 * 60  # an upload idle without forward progress by then is given up
+UPLOADING_MAX = 2 * 3600  # hard upper bound on an active upload from creation, even with steady progress
 NAME = 150  # characters of a file's name
 AS_PICTURE = 5 * 1024 * 1024  # bytes: a larger picture is not handed to an assistant as a picture
 TEXT_PART = 40_000  # characters of a text file in one read
@@ -87,6 +116,7 @@ DELETED = "삭제한 파일입니다."
 UNFINISHED = "이 파일은 이제 아무도 열 수 없지만 삭제를 다 마치지 못했습니다(원본 지우기 또는 복원에 대비한 기록). 메시지의 ‘다시 삭제’를 눌러 주세요."
 UNRECORDED = "공유는 거뒀지만 복원에 대비한 기록을 남기지 못했습니다. 서버에 알려 주세요. 기록은 나중에 다시 씁니다."
 NOT_READY = "첨부 기록을 확인할 수 없어 지금은 파일을 올리거나 열거나 공유할 수 없습니다. 서버를 확인해 주세요."
+NO_STORAGE = "서버의 저장 공간을 확인할 수 없어 지금은 파일을 올릴 수 없습니다."
 UNFINISHED_STAGED = "보낼 목록에서는 뺐지만 서버에서 원본을 아직 지우지 못했습니다. 서버가 나중에 다시 지웁니다."
 STORED = re.compile(r"[0-9a-f]{32}")  # the only names kept under DATA/files
 
@@ -343,7 +373,7 @@ class Files:
         if db.execute("DELETE FROM file_removals WHERE stored=?", (stored,)).rowcount:
             db.execute("INSERT INTO file_log(at,file,action,who) SELECT ?,id,'원본 삭제','user' FROM files WHERE id=? AND state='deleted'", (now, ident))
 
-    def _clear(self, ident=None):
+    def _clear(self, ident=None, *, quiet=False):
         """Remove what is written down as to be removed, and only then forget that it was. False when some of what was asked for is left."""
         done = True
         try:
@@ -351,7 +381,7 @@ class Files:
             for r in rows:
                 try:
                     remove_file(self.files_at, r["stored"])
-                    self.s._run(lambda db, now: self._removed(db, now, r["stored"], r["file"]))
+                    self.s._run(lambda db, now: self._removed(db, now, r["stored"], r["file"]), quiet=quiet)
                 except (OSError, sqlite3.Error):
                     done = False
         except sqlite3.Error:
@@ -368,30 +398,55 @@ class Files:
         except sqlite3.Error:
             pass
 
-    def tidy(self):
+    def tidy(self, *, quiet=False):
         """Give up what expired, level with the journal and finish removals that were left. Never touches a readable original, nor a file on disk
         the database does not name: after a restore from an older copy such a file may be the only one there is."""
         self.sync()
         if self.s._look(lambda db, now: db.execute("SELECT 1 FROM files WHERE state IN ('uploading','staged') AND expires_at<=?", (now,)).fetchone()):
-            self.s._run(self._expired)
-        self._clear()
+            self.s._run(self._expired, quiet=quiet)
+        self._clear(quiet=quiet)
 
     def open_original(self, stored):
         return open_file(self.files_at, stored)
 
+    def open_verified_original(self, stored, size, sha256):
+        """Open an original once, verify its exact length and SHA-256 in bounded chunks, and rewind for streaming."""
+        src = self.open_original(stored)
+        try:
+            info = os.fstat(src.fileno())
+            if info.st_nlink != 1 or info.st_size != size:
+                raise Refused("원본이 올릴 때와 다릅니다.")
+            hasher, total = hashlib.sha256(), 0
+            while buf := src.read(VERIFY_CHUNK):
+                total += len(buf)
+                if total > size:
+                    raise Refused("원본이 올릴 때와 다릅니다.")
+                hasher.update(buf)
+            if total != size or hasher.hexdigest() != sha256:
+                raise Refused("원본이 올릴 때와 다릅니다.")
+            src.seek(0)
+            return src
+        except BaseException:
+            src.close()
+            raise
+
     def read_original(self, stored):
         with self.open_original(stored) as f:
-            return f.read()
+            return f.read(ONE + 1)
 
     # the user's side
 
-    def reserve(self, ref, name, size):
+    def reserve(self, ref, name, size, *, sender=None):
         """Room for one upload beside a conversation, taken before a byte of it is read, so that several at once cannot pass a limit together."""
         if type(size) is not int or size <= 0:
             raise Refused("빈 파일은 올릴 수 없습니다.")
         if size > ONE:
             raise Refused(f"파일 하나는 {ONE // 1024 // 1024}MB까지입니다.")
-        if not self._ready():
+        # Expired reservations and pending removals must be cleared before a
+        # full-quota refusal can roll back the new transaction.
+        quiet = sender is not None
+        self.tidy(quiet=quiet)
+        if not self.trusted:
             raise Refused(NOT_READY)
         name, stored = display_name(name), secrets.token_hex(16)
         self._folders(self.files_at / "parts", self.files_at / "objects")
@@ -403,28 +458,66 @@ class Files:
             mine = self._current(c["who"])
             if not mine:
                 raise Refused(UNSURE)
-            if c["archived_at"]:
+            source, digest = "user", ""
+            if sender is not None:
+                who, shown, digest = sender
+                if who != c["who"] or shown != mine:
+                    raise Refused(CHANGED)
+                source = "assistant"
+            if c["archived_at"] is not None:
                 raise Refused("보관한 대화입니다. 먼저 다시 열어 주세요.")
-            if db.execute("SELECT COUNT(*) FROM files WHERE chat=? AND state IN ('uploading','staged')", (c["id"],)).fetchone()[0] >= PER_MESSAGE:
+            if sender is not None:
+                # Lost prepare_upload response: safely reuse an untouched fresh draft of the same actor, registration, chat, name, size and digest.
+                same = db.execute(
+                    "SELECT id,name,size,stored FROM files WHERE chat=? AND source='assistant' AND who=? AND registration=?"
+                    " AND state='uploading' AND ready=0 AND received=0 AND stride=0 AND name=? AND size=? AND sha256=? AND expires_at>?"
+                    " ORDER BY id LIMIT 1",
+                    (c["id"], who, shown, name, size, digest, now),
+                ).fetchone()
+                if same:
+                    obj = self.object_path(same["stored"])
+                    if not obj.exists() and not obj.is_symlink():
+                        self._space(db)
+                        return {"id": same["id"], "name": same["name"], "size": same["size"], "stored": same["stored"]}
+                # Count only active drafts of the current owner and registration so owner/registration changes never block slots or touch others' drafts.
+                active = db.execute(
+                    "SELECT COUNT(*) FROM files WHERE chat=? AND source='assistant' AND who=? AND registration=? AND state='uploading' AND expires_at>?",
+                    (c["id"], who, shown, now),
+                ).fetchone()[0]
+            else:
+                active = db.execute(
+                    "SELECT COUNT(*) FROM files WHERE chat=? AND source='user' AND state IN ('uploading','staged') AND expires_at>?",
+                    (c["id"], now),
+                ).fetchone()[0]
+            if active >= PER_MESSAGE:
                 raise Refused(f"한 번에 {PER_MESSAGE}개까지 첨부할 수 있습니다.")
             used = db.execute("SELECT (SELECT COALESCE(SUM(size),0) FROM files)+(SELECT COALESCE(SUM(size),0) FROM file_removals)").fetchone()[0]
             if used + size > TOTAL:
                 raise Refused("첨부를 담을 공간이 가득 찼습니다.")
-            if shutil.disk_usage(self.files_at).free - size < SPARE:
-                raise Refused("서버의 저장 공간이 부족해 올릴 수 없습니다.")
-            ident = db.execute("INSERT INTO files(chat,who,registration,name,size,stored,state,created_at,expires_at) VALUES(?,?,?,?,?,?,'uploading',?,?)",
-                               (c["id"], c["who"], mine, name, size, stored, now, now + UPLOADING_FOR)).lastrowid
-            self._file_log(db, now, ident, "올리기 시작")
+            self._space(db, size)
+            ident = db.execute("INSERT INTO files(chat,who,registration,name,size,stored,state,created_at,expires_at,source,sha256)"
+                               " VALUES(?,?,?,?,?,?,'uploading',?,?,?,?)",
+                               (c["id"], c["who"], mine, name, size, stored, now, now + UPLOADING_FOR, source, digest)).lastrowid
+            self._file_log(db, now, ident, "올리기 시작", c["who"] if sender else "user")
             return {"id": ident, "name": name, "size": size, "stored": stored}
 
-        held = self._run(work)
-        self._clear()  # only once it holds: a refusal takes the forgetting back with it
+        held = self._run(work, quiet=quiet)
+        self._clear(quiet=quiet)  # only once it holds: a refusal takes the forgetting back with it
         return held
+
+    def _space(self, db, extra=0):
+        pending = db.execute("SELECT COALESCE(SUM(size-received),0) FROM files WHERE state='uploading' AND ready=0").fetchone()[0]
+        try:
+            free = shutil.disk_usage(self.files_at).free
+        except OSError:
+            raise Refused(NO_STORAGE) from None
+        if free - pending - extra < SPARE:
+            raise Refused("서버의 저장 공간이 부족해 올릴 수 없습니다.")
 
     def release(self, held):
         """The upload did not arrive whole."""
         self._run(lambda db, now: self._drop(
-            db, now, db.execute("SELECT * FROM files WHERE id=? AND state='uploading'", (held["id"],)).fetchall(), "올리지 못함"))
+            db, now, db.execute("SELECT * FROM files WHERE id=? AND source='user' AND state='uploading'", (held["id"],)).fetchall(), "올리지 못함"))
         self._clear(held["id"])
         self.part_path(held["stored"]).unlink(missing_ok=True)
 
@@ -449,7 +542,7 @@ class Files:
             os.close(folder)
 
         def work(db, now):
-            if not db.execute("UPDATE files SET state='staged',kind=?,mime=?,sha256=?,expires_at=? WHERE id=? AND state='uploading'",
+            if not db.execute("UPDATE files SET state='staged',kind=?,mime=?,sha256=?,expires_at=? WHERE id=? AND source='user' AND state='uploading'",
                               (kind, mime, hashlib.sha256(data).hexdigest(), now + STAGED_FOR, held["id"])).rowcount:
                 raise Refused(GONE)  # given up while it was coming in
             return self._shown_file(db, db.execute("SELECT * FROM files WHERE id=?", (held["id"],)).fetchone())
@@ -464,6 +557,8 @@ class Files:
         """The user takes back what was not sent. An attached file stays."""
         def work(db, now):
             f = self._file(db, ref)
+            if f["source"] != "user":
+                raise Refused(GONE)
             if f["state"] == "deleted":
                 raise Refused(DELETED)
             if f["state"] == "attached":
@@ -499,23 +594,31 @@ class Files:
             raise Refused("없는 파일입니다.")
         return f
 
-    def _attach(self, db, now, c, message, refs):
+    def _attach(self, db, now, c, message, refs, presented=None, verified=None):
         """In the transaction that posts the message: all of them go on it, or nothing is said."""
         if not self.trusted:
             raise Refused(NOT_READY + " 이 말은 보내지 않았습니다.")
-        for f in self._to_send(db, now, c, refs):
-            db.execute("UPDATE files SET state='attached',message=?,expires_at=NULL WHERE id=?", (message, f["id"]))
+        source = "assistant" if presented is not None else "user"
+        for f in self._to_send(db, now, c, refs, source):
+            if source == "assistant":
+                if f["registration"] != presented:
+                    raise Refused(CHANGED)
+                pre = verified.get(f["id"]) if verified else None
+                if not (pre and pre == (f["stored"], f["size"], f["sha256"], self._file_sig(f["stored"]))):
+                    self._verify_stream(f["stored"], f["size"], f["sha256"])
+            db.execute("UPDATE files SET state='attached',message=?,expires_at=NULL,received=0,stride=0,ready=0 WHERE id=?", (message, f["id"]))
             db.execute("INSERT INTO file_grants(file,who,registration,granted_at) VALUES(?,?,?,?)", (f["id"], f["who"], f["registration"], now))
             note(db, now, "grant", f["stored"], f["who"], f["registration"])
             self._file_log(db, now, f["id"], "첨부", f["who"])
 
-    def _to_send(self, db, now, c, refs):
-        if not isinstance(refs, list) or len(refs) > PER_MESSAGE or len({str(r).upper() for r in refs}) != len(refs):
+    def _to_send(self, db, now, c, refs, source="user"):
+        if not isinstance(refs, list) or len(refs) > PER_MESSAGE or len({ident(r) for r in refs}) != len(refs):
             raise Refused(f"첨부는 한 번에 {PER_MESSAGE}개까지입니다.")
         found = []
         for ref in refs:
             f = db.execute("SELECT * FROM files WHERE id=?", (ident(ref),)).fetchone()
-            if not f or f["state"] != "staged" or f["chat"] != c["id"] or f["expires_at"] <= now:
+            ready_row = bool(f) and ((f["state"] == "uploading" and f["ready"] == 1) if source == "assistant" else f["state"] == "staged")
+            if not f or f["source"] != source or not ready_row or f["chat"] != c["id"] or not f["expires_at"] or f["expires_at"] <= now:
                 raise Refused(GONE + " 이 말은 보내지 않았습니다.")
             if f["who"] != c["who"] or f["registration"] != self._current(c["who"]):
                 raise Refused(CHANGED)
@@ -585,7 +688,7 @@ class Files:
     def _files_shown(self, db, now, chat):
         """(message -> its files, the staged ones) of a conversation, for the user's screen."""
         on, waiting, current = {}, [], lru_cache(None)(self._current)  # each name looked up once for the whole screen
-        for f in db.execute("SELECT * FROM files WHERE chat=? AND (state IN ('attached','deleted') OR state='staged' AND expires_at>?) ORDER BY id", (chat, now)):
+        for f in db.execute("SELECT * FROM files WHERE chat=? AND (state IN ('attached','deleted') OR source='user' AND state='staged' AND expires_at>?) ORDER BY id", (chat, now)):
             (waiting if f["state"] == "staged" else on.setdefault(f["message"], [])).append(self._shown_file(db, f, current))
         return on, waiting
 
@@ -596,7 +699,7 @@ class Files:
 
         def work(db, now):
             f = db.execute("SELECT * FROM files WHERE id=?", (ident(ref),)).fetchone()
-            if not f or not (f["state"] == "attached" or f["state"] == "staged" and f["expires_at"] > now):
+            if not f or not (f["state"] == "attached" or f["source"] == "user" and f["state"] == "staged" and f["expires_at"] > now):
                 raise Refused("없는 파일입니다.")
             return dict(f) | {"path": self.object_path(f["stored"])}
 
@@ -610,7 +713,7 @@ class Files:
 
         def waiting(db, now):
             f = self._file(db, ref)
-            if f["state"] != "staged" or f["kind"] != "image" or f["expires_at"] <= now:
+            if f["source"] != "user" or f["state"] != "staged" or f["kind"] != "image" or f["expires_at"] <= now:
                 raise Refused(GONE)
             return f
 
@@ -641,7 +744,393 @@ class Files:
         with open_file(self.files_at, stored, "thumbs") as f:
             return f.read()
 
-    # the assistants' side: everything here goes through a grant
+    # Assistant drafts. Completed drafts stay in state='uploading' with ready=1
+    # so older versions hide them too. Per-draft locks keep slow disk IO out of
+    # the global SQLite write lock; if a write outlives a DB rollback the length
+    # mismatch blocks further use until abort or ordinary expiry.
+
+    @contextmanager
+    def _draft_lock(self, stored):
+        with _LOCK_INIT:
+            locks = self.__dict__.setdefault("_draft_locks", {})
+            entry = locks.get(stored)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                locks[stored] = entry
+            entry[1] += 1
+        try:
+            with entry[0]:
+                yield
+        finally:
+            with _LOCK_INIT:
+                entry[1] -= 1
+                if entry[1] == 0:
+                    locks.pop(stored, None)
+
+    def _file_sig(self, stored):
+        """Fast inode/size/timestamp check on a verified object without reading its bytes."""
+        try:
+            with self.open_original(stored) as src:
+                info = os.fstat(src.fileno())
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _verify_stream(self, stored, size, sha256):
+        """Verify exact file length and SHA-256 in bounded chunks (O(64 KiB) memory)."""
+        if not 0 < size <= ONE:
+            raise Refused(BAD_PART)
+        try:
+            with self.open_original(stored) as src:
+                info = os.fstat(src.fileno())
+                if info.st_nlink != 1 or info.st_size != size:
+                    raise Refused(BAD_PART)
+                hasher, total = hashlib.sha256(), 0
+                while buf := src.read(VERIFY_CHUNK):
+                    total += len(buf)
+                    if total > size:
+                        raise Refused(BAD_PART)
+                    hasher.update(buf)
+        except OSError:
+            raise Refused(GONE) from None
+        if total != size or hasher.hexdigest() != sha256:
+            raise Refused(BAD_PART)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _inspect_verified(self, f):
+        """Stream-verify size and SHA-256 and classify the draft outside the DB write lock."""
+        size = f["size"]
+        if not 0 < size <= ONE or f["received"] != size:
+            raise Refused(BAD_PART)
+        claimed = PICTURES.get(Path(f["name"]).suffix.lower())
+        try:
+            with self.open_original(f["stored"]) as src:
+                info = os.fstat(src.fileno())
+                if info.st_nlink != 1 or info.st_size != size:
+                    raise Refused(BAD_PART)
+                hasher, total, head = hashlib.sha256(), 0, bytearray()
+                raw, found, need_bytes, utf8_ok = bytearray(), None, False, True
+                decoder, checked_head = codecs.getincrementaldecoder("utf-8")(), False
+                while buf := src.read(VERIFY_CHUNK):
+                    total += len(buf)
+                    if total > size:
+                        raise Refused(BAD_PART)
+                    hasher.update(buf)
+                    if not checked_head:
+                        head.extend(buf[:12 - len(head)])
+                        if len(head) >= 12 or total == size:
+                            checked_head = True
+                            found = looks_like(bytes(head))
+                            if claimed and found != claimed:
+                                raise Refused("파일 내용이 확장자와 다릅니다. 올바른 이름으로 다시 올려 주세요.")
+                            need_bytes = bool(claimed and found == claimed)
+                    if need_bytes:
+                        raw.extend(buf)
+                    elif not found and utf8_ok:
+                        if b"\0" in buf:
+                            utf8_ok = False
+                        else:
+                            try:
+                                decoder.decode(buf)
+                            except UnicodeDecodeError:
+                                utf8_ok = False
+        except OSError:
+            raise Refused(GONE) from None
+        if total != size or hasher.hexdigest() != f["sha256"]:
+            raise Refused(BAD_PART)
+        if not checked_head:
+            found = looks_like(bytes(head))
+            if claimed and found != claimed:
+                raise Refused("파일 내용이 확장자와 다릅니다. 올바른 이름으로 다시 올려 주세요.")
+        if need_bytes:
+            data = bytes(raw)
+            kind, mime = inspect(f["name"], data)
+            small = kind == "image" and len(data) <= THUMB and (
+                max(struct.unpack_from(">II", data, 16)) <= THUMB_SIDE if mime == "image/png" else bool(images.bare_jpeg(data, THUMB_SIDE)))
+        elif found:
+            kind, mime, small = "file", "application/octet-stream", False
+        else:
+            if utf8_ok:
+                try:
+                    decoder.decode(b"", final=True)
+                except UnicodeDecodeError:
+                    utf8_ok = False
+            kind, mime, small = ("text", "text/plain", False) if utf8_ok else ("file", "application/octet-stream", False)
+        sig = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return kind, mime, small, sig
+
+    def prepare_upload(self, me, shown, chat, name, size, sha256):
+        if not isinstance(sha256, str) or not SHA.fullmatch(sha256):
+            raise Refused(BAD_PART)
+        try:
+            held = self.reserve(chat, name, size, sender=(me, shown, sha256))
+        except OSError:
+            raise Refused(NO_STORAGE) from None
+        return {"file": f"F-{held['id']}", "offset": 0, "chunk_bytes": CHUNK}
+
+    def _sender(self, db, me, shown, chat):
+        c = self._chat(db, chat)
+        if not shown or me != c["who"] or c["archived_at"] is not None or shown != self._current(me):
+            raise Refused(CHANGED)
+        self.s._member(me)
+        return c
+
+    def _load_draft(self, db, now, me, shown, chat, ref):
+        c = self._sender(db, me, shown, chat)
+        f = db.execute("SELECT * FROM files WHERE id=? AND source='assistant' AND who=? AND registration=? AND chat=?"
+                       " AND state='uploading' AND expires_at>?",
+                       (ident(ref), me, shown, c["id"], now)).fetchone()
+        if not f or not 0 < f["size"] <= ONE or not 0 <= f["received"] <= f["size"]:
+            raise Refused(GONE)
+        return dict(f)
+
+    def append_upload(self, me, shown, chat, ref, offset, data, sha256):
+        if type(offset) is not int or offset < 0 or not isinstance(data, str) or not 0 < len(data) <= CHUNK * 4 // 3:
+            raise Refused(BAD_PART)
+        try:
+            chunk = base64.b64decode(data, validate=True)
+        except ValueError:
+            raise Refused(BAD_PART) from None
+        if not 0 < len(chunk) <= CHUNK or base64.b64encode(chunk).decode() != data or hashlib.sha256(chunk).hexdigest() != sha256:
+            raise Refused(BAD_PART)
+        if not self._ready():
+            raise Refused(NOT_READY)
+        initial = self.s._look(lambda db, now: self._load_draft(db, now, me, shown, chat, ref))
+        stored = initial["stored"]
+        if not STORED.fullmatch(stored):
+            raise Refused(BAD_PART)
+        try:
+            with self._draft_lock(stored):
+                def read_state(db, now):
+                    f = self._load_draft(db, now, me, shown, chat, ref)
+                    if f["ready"]:
+                        raise Refused(BAD_PART)
+                    stride, at = f["stride"] or len(chunk), f["received"]
+                    if offset > at or offset % stride or len(chunk) != min(stride, f["size"] - offset) or f["stored"] != stored:
+                        raise Refused(BAD_PART)
+                    self._space(db)
+                    return f, stride, at
+
+                f, stride, at = self.s._look(read_state)
+                if not at:
+                    self.object_path(stored).parent.mkdir(mode=0o700, exist_ok=True)
+                folder = _folder(self.files_at, "objects", stored[:2])
+                if folder is None:
+                    raise Refused(GONE)
+                try:
+                    if offset < at:
+                        fd = os.open(stored, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                        with open(fd, "rb") as out:
+                            info = os.fstat(out.fileno())
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != at:
+                                raise Refused(GONE)
+                            out.seek(offset)
+                            if out.read(len(chunk)) != chunk:
+                                raise Refused(BAD_PART)
+                        if self._current(me) != shown:
+                            raise Refused(CHANGED)
+                        return {"file": ref, "offset": at}
+                    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT | os.O_EXCL if not at else 0)
+                    with open(os.open(stored, flags, 0o600, dir_fd=folder), "r+b") as out:
+                        info = os.fstat(out.fileno())
+                        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != at:
+                            raise Refused(GONE)
+                        out.seek(offset)
+                        out.write(chunk)
+                        out.flush()
+                        os.fsync(out.fileno())
+                        if not at:
+                            os.fsync(folder)
+                finally:
+                    os.close(folder)
+                new_at = at + len(chunk)
+
+                def commit(db, now):
+                    cur = self._load_draft(db, now, me, shown, chat, ref)
+                    if cur["ready"] or cur["received"] != at or cur["stored"] != stored:
+                        raise Refused(GONE)
+                    next_exp = min(max(cur["expires_at"], now + UPLOADING_FOR), cur["created_at"] + UPLOADING_MAX)
+                    if next_exp <= now:
+                        raise Refused(GONE)
+                    if not db.execute(
+                        "UPDATE files SET received=?,stride=?,expires_at=? WHERE id=? AND state='uploading' AND ready=0 AND received=?",
+                        (new_at, stride, next_exp, cur["id"], at),
+                    ).rowcount:
+                        raise Refused(GONE)
+                    if self._current(me) != shown:
+                        raise Refused(CHANGED)
+                    return {"file": ref, "offset": new_at}
+
+                try:
+                    return self._run(commit, quiet=True)
+                except BaseException:
+                    if not at:
+                        # Clean up a newly created file only if the DB row is already gone and not tracked in file_removals.
+                        orphan = self.s._look(lambda db, now: not db.execute(
+                            "SELECT 1 FROM files WHERE stored=? UNION ALL SELECT 1 FROM file_removals WHERE stored=?",
+                            (stored, stored),
+                        ).fetchone())
+                        if orphan:
+                            try:
+                                remove_file(self.files_at, stored)
+                            except OSError:
+                                pass
+                    raise
+        except OSError:
+            raise Refused(GONE) from None
+
+    def finish_upload(self, me, shown, chat, ref):
+        if not self._ready():
+            raise Refused(NOT_READY)
+        initial = self.s._look(lambda db, now: self._load_draft(db, now, me, shown, chat, ref))
+        stored = initial["stored"]
+        try:
+            with self._draft_lock(stored):
+                def check_state(db, now):
+                    f = self._load_draft(db, now, me, shown, chat, ref)
+                    self._space(db)
+                    return f
+
+                f = self.s._look(check_state)
+                if f["ready"]:
+                    self._verify_stream(f["stored"], f["size"], f["sha256"])
+                    if self._current(me) != shown:
+                        raise Refused(CHANGED)
+                    return {"file": ref, "size": f["size"], "sha256": f["sha256"]}
+                kind, mime, small, sig = self._inspect_verified(f)
+
+                def commit(db, now):
+                    cur = self._load_draft(db, now, me, shown, chat, ref)
+                    self._space(db)
+                    if cur["ready"]:
+                        if self._current(me) != shown:
+                            raise Refused(CHANGED)
+                        return {"file": ref, "size": cur["size"], "sha256": cur["sha256"]}
+                    if cur["received"] != cur["size"] or cur["stored"] != stored or self._file_sig(stored) != sig:
+                        raise Refused(BAD_PART)
+                    db.execute("UPDATE files SET ready=1,kind=?,mime=?,thumb=?,expires_at=? WHERE id=? AND state='uploading' AND ready=0",
+                               (kind, mime, int(small), now + STAGED_FOR, cur["id"]))
+                    if self._current(me) != shown:
+                        raise Refused(CHANGED)
+                    return {"file": ref, "size": cur["size"], "sha256": cur["sha256"]}
+
+                return self._run(commit, quiet=True)
+        except OSError:
+            raise Refused(GONE) from None
+
+    def abort_upload(self, me, shown, chat, ref):
+        if not self._ready():
+            raise Refused(NOT_READY)
+        initial = self.s._look(lambda db, now: self._load_draft(db, now, me, shown, chat, ref))
+        stored = initial["stored"]
+        try:
+            with self._draft_lock(stored):
+                def abort(db, now):
+                    f = self._load_draft(db, now, me, shown, chat, ref)
+                    self._drop(db, now, [f], "보내기 전에 지움")
+                    if self._current(me) != shown:
+                        raise Refused(CHANGED)
+                    return f["id"]
+
+                dropped = self._run(abort, quiet=True)
+        except OSError:
+            raise Refused(GONE) from None
+        if not self._clear(dropped, quiet=True):
+            raise Refused(UNFINISHED_STAGED)
+        return {}
+
+    def _send_files(self, work, me, shown, chat, refs, key, request):
+        """Run reply or contact in its ordinary transaction. Only a compact
+        receipt is replayed, never a cached view, grant or file description."""
+        if refs is None and key is None:
+            return self._run(work)
+        if not chat or not isinstance(refs, list) or not 1 <= len(refs) <= PER_MESSAGE or not isinstance(key, str) or not REQUEST_KEY.fullmatch(key):
+            raise Refused("첨부와 함께 chat과 고유한 request_key를 적어 주세요.")
+        chat_id = number(chat, "H")
+        chat_ref = f"H-{chat_id}"
+        ref_ids = [ident(r) for r in refs]
+        if len(set(ref_ids)) != len(ref_ids):
+            raise Refused(f"첨부는 한 번에 {PER_MESSAGE}개까지입니다.")
+        canon_refs = [f"F-{i}" for i in ref_ids]
+        # Bind the logical request (chat, ordered files, endpoint args) without the ephemeral registration token so the same valid actor
+        # gets its exact replay receipt across archive, re-registration, or conversation owner change without exposing files or grants.
+        fingerprint = hashlib.sha256(json.dumps([chat_ref, canon_refs, request], sort_keys=True).encode()).hexdigest()
+        token = hashlib.sha256(key.encode()).hexdigest()
+
+        # Verify current actor identity before consulting receipts or pre-verifying bytes.
+        self.s._member(me)
+        if not shown or shown != self._current(me):
+            raise Refused(CHANGED)
+        self._ready()
+
+        # Pre-verify candidate drafts outside the global write lock when no receipt exists yet.
+        verified = {}
+        def candidates(db, now):
+            if db.execute("SELECT 1 FROM file_sends WHERE who=? AND request=?", (me, token)).fetchone():
+                return []
+            out = []
+            for fid in ref_ids:
+                f = db.execute(
+                    "SELECT id,stored,size,sha256 FROM files WHERE id=? AND source='assistant' AND who=? AND registration=?"
+                    " AND chat=? AND state='uploading' AND ready=1 AND expires_at>?",
+                    (fid, me, shown, chat_id, now),
+                ).fetchone()
+                if f:
+                    out.append(dict(f))
+            return out
+
+        for cand in self.s._look(candidates):
+            try:
+                sig = self._verify_stream(cand["stored"], cand["size"], cand["sha256"])
+                verified[cand["id"]] = (cand["stored"], cand["size"], cand["sha256"], sig)
+            except Refused:
+                pass  # let the atomic transaction check replay first and fail cleanly if fresh
+
+        def send(db, now):
+            self.s._member(me)
+            if not shown or shown != self._current(me):
+                raise Refused(CHANGED)
+            row = db.execute(
+                "SELECT s.fingerprint,m.id,m.chat,m.sender,m.contact FROM file_sends s JOIN messages m ON s.message=m.id"
+                " WHERE s.who=? AND s.request=?",
+                (me, token),
+            ).fetchone()
+            if row:
+                if row["fingerprint"] != fingerprint or row["chat"] != chat_id or row["sender"] != me:
+                    raise Refused("이미 다른 전송에 쓴 request_key입니다.")
+                if self._current(me) != shown:
+                    raise Refused(CHANGED)
+                receipt = {"chat": f"H-{row['chat']}", "message": row["id"], "replayed": True}
+                if row["contact"]:
+                    receipt.update(proceed=True, contact=f"C-{row['contact']}")
+                return receipt
+            if not self.trusted:
+                raise Refused(NOT_READY)
+            c = self._sender(db, me, shown, chat)
+            self._space(db)
+            for f in self._to_send(db, now, c, refs, "assistant"):
+                if f["registration"] != shown:
+                    raise Refused(CHANGED)
+            result = work(db, now)
+            if result.get("proceed") is False:
+                return result
+            message = result.get("message")
+            if not message or not db.execute("SELECT 1 FROM messages WHERE id=? AND sender=? AND chat=?",
+                                             (message, me, c["id"])).fetchone():
+                raise Refused(CHANGED)
+            self._attach(db, int(self.s.clock()), c, message, refs, presented=shown, verified=verified)
+            self._sender(db, me, shown, chat)
+            db.execute("INSERT INTO file_sends(who,request,fingerprint,message) VALUES(?,?,?,?)", (me, token, fingerprint, message))
+            return result
+
+        result = self._run(send)
+        if not result.get("replayed") and result.get("proceed") is not False:
+            self.sync()
+        return result
+
+    # Assistant reads always go through a grant
 
     @staticmethod
     def _file_told(f):
