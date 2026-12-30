@@ -327,7 +327,7 @@ textarea, input:not([type]) { display: block; width: 100%; padding: 10px 12px; b
 .md > * + * { margin-top: 8px; } .md > .md-head:not(:first-child) { margin-top: 14px; } .md-head { margin: 0; font-size: 1em; font-weight: 700; line-height: 1.4; } .size-1 { font-size: 1.27em; } .size-2 { font-size: 1.13em; }
 .md-list { display: grid; gap: 3px; } .md-list.loose { gap: 9px; } .md-list > li { min-width: 0; padding-left: 1.5em; } ol.md-list > li { padding-left: 1.9em; }
 .md-mark { display: inline-block; min-width: 1.5em; margin-left: -1.5em; } ol > li > .md-mark { min-width: 1.9em; margin-left: -1.9em; font-variant-numeric: tabular-nums; }
-.md-list > li > :is(.md-list, .md-text, .md-wide, .md-head, .md-fence) { margin-top: 4px; }
+.md-list > li > :is(.md-list, .md-text, .md-wide, .md-head, .md-fence) { margin-top: 4px; } .md-list > li > .tex.display { margin-top: 4px; }
 .md-fence { max-width: 100%; border: 1px solid var(--line2); border-radius: 8px; background: var(--soft); } .md-fence > .md-wide { border: 0; border-radius: 0 0 8px 8px; }
 .md-bar { display: flex; align-items: center; gap: 12px; min-height: 32px; padding-left: 12px; border-bottom: 1px solid var(--line); } .md-kind { flex: 1; min-width: 0; overflow: hidden; color: var(--dim); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .md-copy { flex: none; align-self: stretch; min-width: 48px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--accent); font-size: 12.5px; font-weight: 600; } .md-copy::before { content: "복사"; } .md-copy:hover { text-decoration: underline; } .md-copy:focus-visible { outline-offset: -2px; }
@@ -344,6 +344,14 @@ textarea, input:not([type]) { display: block; width: 100%; padding: 10px 12px; b
 /* A row with fewer cells than the others is drawn to the end as they are, with nothing added to its words. */
 .md-table .short { position: relative; } .md-table .short > :last-child { border-right: 1px solid var(--line2); } .md-table .short > :last-child::after { content: ""; position: absolute; inset: 0; border-bottom: 1px solid var(--line2); pointer-events: none; } .md-table :is(tbody tr, thead:last-child tr):last-child > :last-child::after { border-bottom: 0; }
 .md-table thead > .short > * { background: none; } .md-table thead > .short > :last-child::after { background: rgb(28 27 24 / 5%); }
+/* Formulas and the pictures of Mermaid and SVG (rich.js). */
+.tex { display: inline-block; vertical-align: middle; max-width: 100%; max-height: 24em; overflow: auto; contain: paint; white-space: normal; } .tex.display { display: block; } .tex.long { display: inline-block; overflow-x: auto; vertical-align: middle; }
+.md-wide.md-math { contain: paint; max-height: 24em; border: 0; background: none; padding: 2px 0; } .md-math .tex { display: block; width: max-content; min-width: 100%; overflow: visible; contain: none; } .md-math math { flex-wrap: nowrap; }
+.md-view { flex: none; align-self: stretch; min-width: 48px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--accent); font-size: 12.5px; font-weight: 600; } .md-view[aria-label="원문 보기"]::before { content: "원문"; } .md-view[aria-label="그림 보기"]::before { content: "그림"; } .md-view:hover { text-decoration: underline; } .md-view:focus-visible { outline-offset: -2px; }
+.md-figure[data-note]:not([data-note=""])::after { content: attr(data-note); display: block; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; white-space: normal; }
+.md-picture > .md-wide { max-width: 100%; border: 0; border-radius: 0 0 8px 8px; background: #fff; padding: 8px; } .md-image img { display: block; width: auto; max-width: 100%; height: auto; margin: 0 auto; }
+.md-source > .md-wide { border: 0; border-radius: 0 0 8px 8px; }
+.diagram-frame { position: fixed; left: 0; top: 0; width: 800px; height: 600px; border: 0; opacity: 0; pointer-events: none; z-index: -1; }
 .target .bubble { box-shadow: 0 0 0 3px #f7c873; }
 .quote { display: block; max-width: 100%; padding: 6px 10px; color: var(--accent); background: var(--accent-soft); border-left: 3px solid var(--accent); border-radius: 4px 10px 10px 4px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .replying, .ancestry { width: 100%; max-width: 820px; margin: 0 auto; }
