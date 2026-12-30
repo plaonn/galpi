@@ -5280,7 +5280,7 @@ let syncActiveSwipe = () => {};
         const now = e.timeStamp || performance.now();
         gesture = {
           id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
-          dx: 0, effDx: 0, lockOffset: 0, baseTx: tx, pos: tx,
+          dx: 0, effDx: 0, baseTx: tx, pos: tx,
           kind: tx > -drawerWidth() / 2 ? "close" : "open",
           caught: true, bubble: null, msgId: null, captureEl: side,
           captured: false, locked: false, rafId: 0, samples: [{ x: e.clientX, t: now }],
@@ -5304,7 +5304,7 @@ let syncActiveSwipe = () => {};
     const now = e.timeStamp || performance.now();
     gesture = {
       id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
-      dx: 0, effDx: 0, lockOffset: 0, baseTx, pos: baseTx,
+      dx: 0, effDx: 0, baseTx, pos: baseTx,
       kind, caught: false, bubble: bubble || null, msgId,
       captureEl: inSide ? side : main, captured: false, locked: false,
       rafId: 0, samples: [{ x: e.clientX, t: now }],
@@ -5324,13 +5324,14 @@ let syncActiveSwipe = () => {};
       if (Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
       if (!g.caught && ((g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0))) { cancel(); return; }
       g.locked = true;
-      g.lockOffset = Math.sign(dx) * Math.min(Math.abs(dx), lock);
       try { g.captureEl?.setPointerCapture?.(e.pointerId); g.captured = true; } catch {}
       if (g.kind === "open" && !mobileListOpen) document.body.classList.add("mobile-list-preview");
       if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
     }
     g.dx = dx;
-    g.effDx = dx - g.lockOffset;
+    // The dead zone is taken off on whichever side the finger is now, so flicking back past the start
+    // needs as much travel as the first direction did.
+    g.effDx = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
     scheduleVisual(g);
   }, { passive: true });
 
