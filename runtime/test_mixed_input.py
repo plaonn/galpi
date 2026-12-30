@@ -4,13 +4,10 @@ from test_sidebar_ui import SidebarBase
 from test_narrow_sidebar_ui import EVERY_BOX
 
 
-class MixedInput(SidebarBase):
-    engine = 'chromium'
+class MixedPinChromium(SidebarBase):
     primary = 'primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3'
 
     def test_hidden_pin_first_touch(self):
-        if self.engine != 'chromium':
-            self.skipTest('Chromium CDP provides the mixed-capability touch input')
         ids = self.grow('합성 비고정 갈래')
         chat = ids['합성 비고정 갈래']
         browser = self.play.chromium.launch(args=['--blink-settings='+self.primary])
@@ -63,6 +60,15 @@ class MixedInput(SidebarBase):
         page.keyboard.press('Enter')
         page.wait_for_function("id => document.querySelector(`[data-pin=\"${id}\"]`)?.getAttribute('aria-pressed') === 'true'", arg=chat)
         self.assertEqual(page.evaluate(EVERY_BOX), before)
+
+
+class MixedPinCoarse(MixedPinChromium):
+    primary = 'primaryPointerType=2,availablePointerTypes=6,primaryHoverType=1,availableHoverTypes=3'
+
+
+class MixedInput(SidebarBase):
+    engine = 'chromium'
+    primary = 'primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=3'
 
     def test_touch_mouse_menu_pin_and_row(self):
         ids = self.grow('합성 갈래')

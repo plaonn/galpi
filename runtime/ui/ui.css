@@ -771,6 +771,8 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 .pin-button.pinned { opacity: 1; color: var(--text); pointer-events: auto; }
 .branch-row:is(.mouse-over, :has(:focus-visible)) > .pin-button { opacity: 1; pointer-events: auto; }
 .pin-button:hover { background: #e6e0d3; } .pin-button:not(.pinned):hover { color: var(--dim); }
+/* On touch-only devices the unpinned action is in the row menu; a pinned mark remains visible. */
+@media (any-pointer: coarse) { @media not all and (any-hover: hover) { .pin-button:not(.pinned) { display: none; } } }
 
 /* The ⋯ has one place for a mouse and a finger: its middle is 24px in from the right of the row and 16px up from its foot.
    Under a mouse the other two stand left of it, on a ground that covers the states while they are there; nothing moves. */

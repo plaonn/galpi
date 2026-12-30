@@ -83,6 +83,28 @@ class AgreedSidebar(SidebarBase):
                 page.screenshot(path=str(Path(out) / f'{self.engine}-{width}.png'))
             page.context.close()
 
+    def test_touch_unpinned_pin_is_hidden_but_menu_works(self):
+        ids = self.grow('합성 비고정 갈래')
+        page, row = self.open_entry(390, mobile=True)
+        self.assertTrue(page.evaluate("matchMedia('(any-pointer: coarse)').matches && !matchMedia('(any-hover: hover)').matches"))
+        r = row('합성 비고정 갈래')
+        pin = r.locator('.pin-button')
+        self.assertFalse(pin.is_visible())
+        self.assertEqual(pin.evaluate("e => getComputedStyle(e).display"), 'none')
+        more = r.locator('.row-more')
+        more.tap()
+        menu = page.locator('.row-menu:popover-open')
+        menu.get_by_role('menuitem', name='Pin 하기').tap()
+        self.until(True, lambda: next(c for c in self.c.state()['chats'] if c['id'] == ids['합성 비고정 갈래']).get('pinned', False))
+        r.locator('.pin-button.pinned').wait_for(state='visible')
+        more.focus()
+        more.press('Enter')
+        menu.get_by_role('menuitem', name='Pin 해제').focus()
+        page.keyboard.press('Enter')
+        self.until(False, lambda: next(c for c in self.c.state()['chats'] if c['id'] == ids['합성 비고정 갈래']).get('pinned', False))
+        r.locator('.pin-button:not(.pinned)').wait_for(state='hidden')
+        page.context.close()
+
     ANCHOR = """r => { const row = r.getBoundingClientRect(), i = r.querySelector('.row-more svg, .who-more svg').getBoundingClientRect(),
       b = r.querySelector('.row-more, .who-more').getBoundingClientRect();
       return {width: row.width, glyph: [row.right - (i.left + i.width / 2), r.classList.contains('root') ? i.top + i.height / 2 - row.top : row.bottom - (i.top + i.height / 2)],
