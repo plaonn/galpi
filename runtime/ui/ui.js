@@ -16,11 +16,15 @@ let enterMode = "default";
 try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {}
 const enterSends = () => enterMode === "send" || (enterMode !== "newline" && !touch.matches);
 addEventListener("storage", (e) => { if (e.key === ENTER_MODE || e.key === null) { try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {} } });
-// A short window alone is not evidence that an input has reduced the visible viewport.
+// Adapt only after a focused editor actually loses substantial visible space.
+let writingWindowHeight = 0;
 function syncWritingSpace() {
   const v = window.visualViewport, active = document.activeElement;
   const writing = active?.matches("textarea, input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), [contenteditable=true]");
-  document.body.classList.toggle("writing-space-small", Boolean(writing && v && v.scale === 1 && v.height < 520 && innerHeight - v.height > 150));
+  if (!writing) writingWindowHeight = 0;
+  else writingWindowHeight = Math.max(writingWindowHeight, innerHeight);
+  const lost = v ? Math.max(innerHeight - v.height, writingWindowHeight - innerHeight) : 0;
+  document.body.classList.toggle("writing-space-small", Boolean(writing && v && v.scale === 1 && v.height < 520 && lost > 150));
 }
 window.visualViewport?.addEventListener("resize", syncWritingSpace);
 addEventListener("resize", syncWritingSpace);
@@ -2334,6 +2338,68 @@ function pinButton(c) {
     "aria-label": `‘${nameOf(c)}’ ${c.pinned ? "Pin 해제" : "Pin 하기"}`, "aria-pressed": String(Boolean(c.pinned)),
     onclick: (e) => togglePin(e.currentTarget, c) }, pinMark());
 }
+
+// CSS :hover can remain stuck after a tap. Track the actual mouse instead, and let a
+// finger use the same menu position without activating the mouse-only shortcuts.
+(() => {
+  let over = null, pending = null, suppress = null;
+  const setOver = (row) => {
+    if (over === row) return;
+    over?.classList.remove("mouse-over");
+    over = row;
+    over?.classList.add("mouse-over");
+  };
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType !== "mouse") return;
+    document.body.classList.remove("touch-input");
+    setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse") {
+      document.body.classList.remove("touch-input");
+      setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+    } else if (pending && e.pointerId === pending.id && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 8) pending = null;
+  }, true);
+  document.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "mouse" && over && !(e.relatedTarget instanceof Node && over.contains(e.relatedTarget))) setOver(null);
+  }, true);
+  document.addEventListener("pointerdown", (e) => {
+    suppress = null;
+    if (e.pointerType !== "touch") return;
+    document.body.classList.add("touch-input");
+    setOver(null);
+    if (!e.isPrimary) { pending = null; return; }
+    pending = null; // a new primary touch also clears a detached previous target
+    if (!getSelection().isCollapsed) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const row = target?.closest(".branch-row:not(.root)");
+    const more = row?.querySelector(":scope > .row-acts > .row-more");
+    if (!more || !target.closest(".chat-row, .row-acts > button")) return;
+    const b = more.getBoundingClientRect();
+    const onMore = e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+    const shortcut = target.closest(".row-acts > button:not(.row-more)");
+    // A hidden menu may not have been the hit-test target when the first touch began.
+    if ((onMore && !target.closest(".row-more")) || shortcut) pending = { id: e.pointerId, x: e.clientX, y: e.clientY, row, action: onMore ? more : row.querySelector(":scope > .chat-row") };
+  }, true);
+  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") pending = null; }, true);
+  document.addEventListener("pointerup", (e) => {
+    if (e.pointerType !== "touch") return;
+    if (!pending || pending.id !== e.pointerId) return;
+    const p = pending; pending = null;
+    if (!p.row.isConnected || !p.action?.isConnected || !getSelection().isCollapsed || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) return;
+    suppress = { row: p.row, action: p.action, until: Date.now() + 500 };
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.detail && suppress && Date.now() < suppress.until && suppress.row.contains(e.target)) {
+      const p = suppress; suppress = null;
+      e.preventDefault(); e.stopImmediatePropagation();
+      // The original click must finish before opening a popover; otherwise its
+      // own light-dismiss processing immediately closes the newly opened menu.
+      setTimeout(() => { if (p.row.isConnected && p.action.isConnected) p.action.click(); }, 0);
+    }
+  }, true);
+  addEventListener("blur", () => { pending = null; setOver(null); });
+})();
 function togglePin(trigger, c) {
   send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."));
 }
@@ -2426,7 +2492,7 @@ addEventListener("hashchange", () => shutRowMenu());
 
 const TAKE_BACK = 7000, AGAIN = 5000; // how long it can be taken back at once, and again after the pointer or the focus has left the notice
 const byKeys = () => Boolean(document.activeElement?.matches(":focus-visible"));
-const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
+const inList = (name, id) => (phone.matches ? (mobileListOpen ? $("sidebar") : main) : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
 /** A selector for the same control in a list after it is drawn again, or on return to it. */
 function spotSelector(el) {
   if (!el || el === document.body) return null;

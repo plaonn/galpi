@@ -27,11 +27,12 @@ button { cursor: pointer; }
 .brand-icon[data-alert="true"] { color: var(--mine); }
 .brand-icon .icon-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mine); box-shadow: 0 0 0 2px var(--soft); }
 .head .brand-icon .icon-dot { box-shadow: 0 0 0 2px var(--surface); }
-.give-open { min-height: 34px; padding: 0 10px; font-size: 13px; }
+.give-open { position: relative; min-height: 34px; padding: 0 10px; font-size: 13px; }
 .home-head { justify-content: space-between; }
 .home-title { font-size: 22px; font-weight: 700; color: var(--text); }
 .home-meta { font-size: 13.5px; color: var(--dim); }
-@media (pointer: coarse) { .brand { min-height: 44px; } .brand-icon { width: 44px; height: 44px; } .give-open { min-height: 40px; } }
+@media (pointer: coarse) { .brand { min-height: 44px; } .brand-icon { width: 44px; height: 44px; } .btn.small.give-open { min-height: 44px; } }
+@media (any-pointer: coarse) and (pointer: fine) { .give-open::after { content: ""; position: absolute; inset: -4px 0; } }
 .chat-row:hover { background: #f0ece3; }
 .chat-row[aria-current] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line2); }
 .count, .unread { display: inline-grid; place-items: center; flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px; background: #c2410c; color: #fff; font-size: 12px; font-weight: 650; line-height: 1; }
@@ -532,7 +533,7 @@ body.resizing, body.resizing * { user-select: none !important; -webkit-user-sele
 .file-menu-items > :is(button, a):hover { background: var(--soft); }
 .file-menu-items > .danger { border-color: var(--bad-line); } .file-menu-items > .danger b { color: var(--bad); }
 dialog.picture { width: min(900px, calc(100vw - 24px)); } dialog.picture h2 { overflow-wrap: anywhere; } dialog.picture img { display: block; max-width: 100%; max-height: 65dvh; margin: auto; object-fit: contain; }
-@media (pointer: coarse) { .file-more, .tray-remove { width: 40px; height: 40px; } .tray-media .tray-remove { width: 34px; height: 34px; } .file-card.gone .link { min-height: 40px; line-height: 40px; } }
+@media (any-pointer: coarse) { .file-more, .tray-remove { width: 44px; height: 44px; } .tray-media .tray-remove { width: 34px; height: 34px; } .file-card.gone .link { min-height: 44px; line-height: 44px; } }
 .foot-note { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 14px; border-top: 1px solid var(--line); background: var(--surface); color: var(--dim); }
 
 /* consent to a report instead of a review: nothing the user has to do, so not in the colour of what waits for them */
@@ -573,11 +574,11 @@ dialog h2 { font-size: 18px; }
 .row-acts { position: absolute; z-index: 3; top: calc(var(--mid) - 10px); right: 2px; display: flex; gap: 2px; border-radius: 8px; }
 .row-acts > button { display: grid; flex: none; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 8px; background: var(--surface); box-shadow: 0 0 0 1px var(--line2), -8px 0 6px -2px var(--surface); color: var(--dim); opacity: 0; } .row-acts > button:focus-visible { outline-offset: -2px; }
 /* under the pointer, the keyboard or its own menu. A row that is only the open one shows none */
-.branch-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
+.branch-row:is(.mouse-over, :has(:focus-visible), :has([aria-expanded="true"].row-more)) > .row-acts > button { opacity: 1; } .row-acts > button:hover { background: #e6e0d3; color: var(--text); } .row-acts > button:disabled { cursor: default; }
 .put svg { display: block; } .row-more svg, .who-more svg { display: block; margin: auto; } .row-acts > .row-more { padding-block: 0; } .row-acts > .sprout:hover { color: var(--accent); }
 .row-menu { position: fixed; inset: auto; min-width: 168px; max-width: calc(100vw - 16px); margin: 0; padding: 4px; border: 1px solid var(--line2); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgb(28 27 24 / .18); }
 .row-menu:popover-open { display: grid; } .row-menu > button { min-height: 36px; padding: 0 12px; border: 0; border-radius: 7px; background: none; text-align: left; } .row-menu > button:is(:hover, :focus-visible) { background: var(--soft); } .row-menu > button:focus-visible { outline-offset: -2px; }
-@media (pointer: coarse) { .row-menu > button { min-height: 44px; } }
+@media (any-pointer: coarse) { .row-menu > button { min-height: 44px; } }
 /* the first row has its buttons in sight, on the line of the name of the assistant; the places are on the line below, where they are on every row.
    --btn: the height of those buttons; --buttons: the width they take from the name */
 .branch-row.root { --mid: 14px; --btn: 30px; --buttons: 66px; } .branch-row.root.gone { --buttons: 30px; }
@@ -600,7 +601,7 @@ dialog h2 { font-size: 18px; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .row-body > .row-sub > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .branch-row.row-w132:not(.root, .draft) > .chat-row > .marks { margin-right: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 .branch-row.row-w264:not(.draft) > .chat-row > .row-body > .row-sub > :is(time, .since) { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; } .since > time { min-width: 0; }
-@media (hover: none), (pointer: coarse) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: auto; bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; box-shadow: none; opacity: 1; } .chats { --foot: 2px; --row-act-h: 28px; } .branch-row:has(> .row-acts) > .chat-row { --controls: 44px; }
+@media not all and (any-hover: hover) { .row-acts > :is(.sprout, .put) { display: none; } .sprout.stays { width: 44px; } .branch-row > .row-acts.row-acts { top: auto; bottom: 0; } .branch-row > .row-acts > .row-more { width: 44px; height: 28px; padding-bottom: 4px; background: none; box-shadow: none; opacity: 1; } .chats { --foot: 2px; --row-act-h: 28px; } .branch-row:has(> .row-acts) > .chat-row { --controls: 44px; }
   /* the menu is as high as the line below the name and stops short of the name */
   .row-sub { height: 26px; } .marks { bottom: 7px; }
   .branch-row.root { --mid: 22px; --btn: 44px; --buttons: 88px; } .branch-row.root.gone { --buttons: 44px; }
@@ -736,9 +737,11 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 @media (pointer: coarse) { .branch-row.root > .root-fold { height: 44px; margin-top: calc(var(--mid) - 22px); } }
 
 /* Under a mouse the menu lies over the row: hidden it takes no room and no press. */
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   .row-acts { pointer-events: none; }
-  .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts > button { pointer-events: auto; }
+  .branch-row:is(.mouse-over, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts > button { pointer-events: auto; }
+  body.touch-input .row-acts > .row-more { opacity: 1; pointer-events: auto; }
+  body.touch-input .branch-row:not(:has(:focus-visible)) .row-acts > :is(.sprout, .put) { opacity: 0; pointer-events: none; }
 }
 
 @media (max-width: 760px) {
@@ -766,23 +769,23 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 .pin-button .pin-mark { display: block; pointer-events: none; } .pin-mark svg { display: block; width: 14px; height: 14px; }
 .pin-button:not(.pinned) svg { transform: rotate(45deg); }
 .pin-button.pinned { opacity: 1; color: var(--text); }
-.branch-row:is(:hover, :has(:focus-visible)) > .pin-button { opacity: 1; }
+.branch-row:is(.mouse-over, :has(:focus-visible)) > .pin-button { opacity: 1; }
 .pin-button:hover { background: #e6e0d3; } .pin-button:not(.pinned):hover { color: var(--dim); }
-@media (hover: none), (pointer: coarse) { .pin-button:not(.pinned) { display: none; } }
+@media not all and (any-hover: hover) { .branch-row:not(.mouse-over) > .pin-button:not(.pinned):not(:focus-visible) { opacity: 0; pointer-events: none; } }
 
 /* The ⋯ has one place for a mouse and a finger: its middle is 24px in from the right of the row and 16px up from its foot.
    Under a mouse the other two stand left of it, on a ground that covers the states while they are there; nothing moves. */
-@media (hover: hover) and (pointer: fine) {
+@media (any-hover: hover) and (any-pointer: fine) {
   .branch-row { --row-bg: #f0ece3; } .branch-row:has(> .chat-row[aria-current]) { --row-bg: var(--surface); }
   .branch-row:not(.root):has(:focus-visible) > .chat-row:not([aria-current]) { background: var(--row-bg); }
   .branch-row > .row-acts { top: auto; bottom: 5px; right: 1px; height: 20px; padding: 0 11px 2px 4px; align-items: flex-end; }
-  .branch-row:is(:hover, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { background: var(--row-bg); box-shadow: -8px 0 6px -2px var(--row-bg); }
+  .branch-row:is(.mouse-over, :has(:focus-visible), :has(.row-more[aria-expanded="true"])) > .row-acts { background: var(--row-bg); box-shadow: -8px 0 6px -2px var(--row-bg); }
   .row-acts > button { height: 18px; background: none; box-shadow: none; }
   /* a press on the name, or on the middle of a narrow row, opens the row: a button takes presses from under there */
   .row-acts > button:not(:focus-visible) { clip-path: inset(2.75px 0 0 0); } .row-acts .sprout svg { width: 16px; height: 16px; }
 }
 /* the same for the first row, whose ⋯ a finger finds 22px in from the right, level with the name */
-@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+@media (min-width: 761px) and (any-hover: hover) and (any-pointer: fine) {
   .branch-row.root { --buttons: 68px; } .branch-row.root.gone { --buttons: 37px; }
   .root > .acts { top: -1px; } .root .sprout.stays { width: 30px; } .root .who-more { margin-right: 7px; }
 }

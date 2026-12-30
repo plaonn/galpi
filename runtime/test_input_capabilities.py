@@ -11,6 +11,7 @@ class InputCapabilities(Page):
         if self.engine == 'webkit':
             self.browser = self.play.webkit.launch()
             self.addCleanup(self.browser.close)
+        self.c.registered = lambda who: f'the registration of {who}'
         self.c.state()
 
     def test_enter_preference_and_short_window(self):
@@ -44,6 +45,76 @@ class InputCapabilities(Page):
         page.locator('dialog').get_by_role('button', name='닫기').tap()
         self.assertFalse(taken({}))
         ctx.close()
+
+    def test_visual_viewport_focus_zoom_and_layout_resize(self):
+        ctx = self.browser.new_context(viewport={'width': 900, 'height': 800}, has_touch=True)
+        self.addCleanup(ctx.close)
+        page = ctx.new_page()
+        page.goto(self.url+'#chat/H-1')
+        page.locator('.composer [type=submit]:not([disabled])').wait_for()
+        box = page.locator('.composer textarea')
+        box.focus()
+        # Simulate the split viewport dimensions a browser can report when the
+        # focused editor is obscured. This does not emulate a physical keyboard.
+        page.evaluate("""() => { const v=window.visualViewport; window.testHeight=420; window.testScale=1;
+          Object.defineProperty(v,'height',{configurable:true,get:()=>window.testHeight});
+          Object.defineProperty(v,'scale',{configurable:true,get:()=>window.testScale}); v.dispatchEvent(new Event('resize')); }""")
+        body = page.locator('body')
+        self.assertTrue(body.evaluate("e => e.classList.contains('writing-space-small')"))
+        page.evaluate("() => { window.testScale=2; visualViewport.dispatchEvent(new Event('resize')); }")
+        self.assertFalse(body.evaluate("e => e.classList.contains('writing-space-small')"))
+        page.evaluate("() => { window.testScale=1; visualViewport.dispatchEvent(new Event('resize')); }")
+        box.blur()
+        page.wait_for_function("() => !document.body.classList.contains('writing-space-small')")
+        page.evaluate("() => { delete visualViewport.height; delete visualViewport.scale; }")
+        page.set_viewport_size({'width': 900, 'height': 480})
+        box.focus()
+        self.assertFalse(body.evaluate("e => e.classList.contains('writing-space-small')"))
+        self.assertTrue(page.locator('.composer [type=submit]').is_visible())
+        page.set_viewport_size({'width': 760, 'height': 800})
+        self.assertTrue(page.locator('.head .list-toggle').is_visible())
+        page.wait_for_timeout(250)  # let the breakpoint redraw finish before the editor gains focus
+        page.locator('.composer textarea').focus()
+        page.set_viewport_size({'width': 760, 'height': 450})
+        page.wait_for_function("() => document.body.classList.contains('writing-space-small')")
+        self.assertTrue(page.locator('.composer [type=submit]').is_visible())
+        page.set_viewport_size({'width': 760, 'height': 800})
+        page.wait_for_function("() => !document.body.classList.contains('writing-space-small')")
+
+    def test_file_controls_are_touchable_without_covering_name(self):
+        for width in (390, 900):
+            with self.subTest(width=width):
+                ctx = self.browser.new_context(viewport={'width': width, 'height': 800}, has_touch=True,
+                                               is_mobile=width == 390 and self.engine == 'chromium')
+                page = ctx.new_page()
+                page.set_default_timeout(8000)
+                page.goto(self.url+'#chat/H-1')
+                page.locator('.composer [type=submit]:not([disabled])').wait_for()
+                if width == 390:
+                    page.locator('.head .list-toggle').tap()
+                give = page.locator('#sidebar .give-open')
+                self.assertGreaterEqual(give.bounding_box()['height'], 44)
+                self.assertTrue(give.evaluate("e => { const r=e.getBoundingClientRect(), t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return e.contains(t); }"))
+                if width == 390:
+                    page.locator('.mobile-list-close').tap()
+                with page.expect_file_chooser() as chooser:
+                    page.get_by_role('button', name='파일 첨부').tap()
+                chooser.value.set_files({'name':'synthetic.txt', 'mimeType':'text/plain', 'buffer':b'synthetic'})
+                remove = page.locator('.tray .tray-remove')
+                remove.wait_for()
+                def audit(control):
+                    return control.evaluate("""e => { const b=e.getBoundingClientRect(), n=e.parentElement.querySelector('.file-meta').getBoundingClientRect();
+                      return {width:b.width, height:b.height, clear:b.left >= n.right, hit:document.elementFromPoint(b.left+b.width/2,b.top+b.height/2) === e}; }""")
+                self.assertEqual(audit(remove), {'width':44, 'height':44, 'clear':True, 'hit':True})
+                page.locator('.composer textarea').fill(f'합성 {width}')
+                page.locator('.composer [type=submit]').tap()
+                more = page.locator('.message').last.locator('.file-more')
+                more.wait_for()
+                self.assertEqual(audit(more), {'width':44, 'height':44, 'clear':True, 'hit':True})
+                more.tap()
+                page.locator('dialog.file-menu-dialog').wait_for()
+                page.locator('dialog').get_by_role('button', name='닫기').tap()
+                ctx.close()
 
 
 class InputCapabilitiesWebKit(InputCapabilities):
