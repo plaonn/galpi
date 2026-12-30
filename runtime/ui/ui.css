@@ -659,6 +659,7 @@ body:has(.went) .chats { padding-bottom: 72px; }
   textarea, input:not([type]), .field textarea, .field input { font-size: 16px; }
 }
 @media (pointer: coarse) { .progress-steps summary, .progress-steps .early-step-row, .walk-btn { min-height: 44px; } }
+@media (any-pointer: coarse) { textarea, input:not([type]), input:is([type=text], [type=search], [type=email], [type=url], [type=number]), .field textarea, .field input { font-size: 16px; } }
 .early-status-wrap { position: sticky; top: 8px; z-index: 4; display: flex; justify-content: center; align-items: flex-start; flex: none; height: 0; overflow: visible; pointer-events: none; padding: 0 12px; }
 .early-status { display: inline-block; max-width: 100%; padding: 4px 12px; border: 1px solid var(--line2); border-radius: 99px; background: color-mix(in srgb, var(--surface) 94%, transparent); color: var(--dim); font-size: 12.5px; line-height: 1.4; text-align: center; box-shadow: 0 2px 8px rgb(28 27 24 / .08); }
 .early-ancestry-stub { padding: 8px 4px; font-size: 13.5px; }
@@ -680,8 +681,8 @@ body:has(.went) .chats { padding-bottom: 72px; }
 .standing-box > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .standing-item { list-style: none; margin-left: -18px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); display: grid; gap: 4px; }
 .standing-item.ended { opacity: .68; }
-@media (max-height: 520px) { #under, .standing-box, .return { display: none; } }
-@media (max-height: 520px) and (max-width: 1179px) { .walk-btn { display: none; } } /* a keyboard is up: room for what is being written */
+body.writing-space-small :is(#under, .standing-box, .return) { display: none; }
+@media (max-width: 1179px) { body.writing-space-small .walk-btn { display: none; } }
 
 /* owner-only runtime version info dialog (low-clutter secondary disclosure) */
 dialog:modal { overscroll-behavior: contain; }
@@ -742,18 +743,18 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 
 @media (max-width: 760px) {
   [data-screen="chat"] :is(.head, .scroll),
-  .message > .bubble,
   body:is(.mobile-list-open, .mobile-list-preview) .sidebar { touch-action: pan-y pinch-zoom; }
   .md-wide, .files { touch-action: pan-x pan-y pinch-zoom; }
   body:is(.mobile-list-open, .mobile-list-preview) #main :is(.md-wide, .files) { touch-action: pan-y pinch-zoom; }
   body.mobile-list-dragging .sidebar { transition: none; will-change: transform; }
   .sidebar.swipe-settling { transition: transform 200ms cubic-bezier(.22, 1, .36, 1); will-change: transform; }
-  .bubble.swipe-reply { position: relative; will-change: transform; }
-  .bubble.swipe-settling { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
-  .bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
-  .bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
-  .bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
 }
+.message > .bubble { touch-action: pan-y pinch-zoom; }
+.bubble.swipe-reply { position: relative; will-change: transform; }
+.bubble.swipe-settling { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
+.bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
+.bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
+.bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .sidebar.swipe-settling, .bubble.swipe-settling { transition: none; } }
 
 /* The pin stands in the line of the time, left of it, in a place that line always holds, so neither the name nor the time moves.

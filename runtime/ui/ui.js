@@ -11,6 +11,21 @@ const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits fo
 const $ = (id) => document.getElementById(id);
 const main = $("main"), dialog = $("dialog");
 const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
+const ENTER_MODE = "enter-send-mode";
+let enterMode = "default";
+try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {}
+const enterSends = () => enterMode === "send" || (enterMode !== "newline" && !touch.matches);
+addEventListener("storage", (e) => { if (e.key === ENTER_MODE || e.key === null) { try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {} } });
+// A short window alone is not evidence that an input has reduced the visible viewport.
+function syncWritingSpace() {
+  const v = window.visualViewport, active = document.activeElement;
+  const writing = active?.matches("textarea, input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), [contenteditable=true]");
+  document.body.classList.toggle("writing-space-small", Boolean(writing && v && v.scale === 1 && v.height < 520 && innerHeight - v.height > 150));
+}
+window.visualViewport?.addEventListener("resize", syncWritingSpace);
+addEventListener("resize", syncWritingSpace);
+document.addEventListener("focusin", syncWritingSpace);
+document.addEventListener("focusout", () => setTimeout(syncWritingSpace, 0));
 const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
 const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
 const swipeReplies = new WeakMap(); // only live, replyable message bubbles have an action
@@ -884,7 +899,7 @@ function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css
       (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); }, quick);
   };
   box.addEventListener("keydown", (e) => { // Enter that only confirms a Korean syllable must not send. WebKit can give it after the syllable is done, with only the code 229 to tell
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     form.requestSubmit();
   });
@@ -3971,6 +3986,13 @@ function settingsDialog(trigger = null) {
     h("h2", { id: "dialog-title" }, "설정"),
     h("button", { class: "looks-open", type: "button", "aria-haspopup": "dialog", onclick: () => looksDialog() },
       h("b", {}, looksLabel()), h("small", {}, "비서 순서, 숨기기, 그림·테마색과 모양 제안을 관리해요.")),
+    h("label", { class: "field" }, h("span", {}, "Enter 키"),
+      h("select", { "aria-label": "Enter 키", value: enterMode, onchange: (e) => {
+        enterMode = e.currentTarget.value;
+        try { localStorage.setItem(ENTER_MODE, enterMode); } catch {}
+      } }, h("option", { value: "default", selected: enterMode === "default" }, "기존 기본 동작"),
+      h("option", { value: "send", selected: enterMode === "send" }, "Enter로 보내기"),
+      h("option", { value: "newline", selected: enterMode === "newline" }, "Enter로 줄 바꾸기"))),
     h("button", { class: "version-open", type: "button", "aria-haspopup": "dialog", onclick: () => versionDialog() },
       h("b", {}, "실행 버전 ›"), h("small", {}, "현재 실행 빌드, 배포 이력과 시각별 버전 조회를 확인해요.")),
     button("닫기", () => dialog.close())));
@@ -4938,7 +4960,7 @@ function earlyComposerForm(c, key) {
   } }, attach, box, h("div", { class: "buttons" }, go));
   form.write = () => {};
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     if (!form.dataset.early) form.requestSubmit();
   });
@@ -5309,7 +5331,7 @@ let syncActiveSwipe = () => {};
     if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
     const g = gesture;
     if (!g) return;
-    if (!phone.matches || route().key !== g.route || dialog.open) { cancel(); return; }
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
     if (g.kind === "reply") {
       const prev = g.bubble;
       const live = liveBubble(g);
@@ -5324,12 +5346,12 @@ let syncActiveSwipe = () => {};
     activePointers.add(e.pointerId);
     suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
     if (activePointers.size > 1 || gesture) { cancel(); return; }
-    if (!phone.matches || route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    if (route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
     const target = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
 
     // If the drawer is mid-settle, let the user grab and reverse it from its actual current position.
-    if (drawerSettle && (side.contains(target) || main.contains(target))) {
+    if (phone.matches && drawerSettle && (side.contains(target) || main.contains(target))) {
       const tx = abortDrawerSettle();
       if (tx !== null) {
         if (!mobileListOpen) document.body.classList.add("mobile-list-preview");
@@ -5346,11 +5368,14 @@ let syncActiveSwipe = () => {};
       }
     }
 
-    if (target.closest(blocked)) return;
+    const inSide = phone.matches && mobileListOpen && side.contains(target);
+    const interactive = target.closest(blocked);
+    // The row link is the body of the close gesture; all other controls keep their own press.
+    if (interactive && !(inSide && interactive.matches("a.chat-row"))) return;
 
-    const inSide = mobileListOpen && side.contains(target);
     const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
     if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
+    if (!phone.matches && !bubble) return;
     if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
     if (horizontalContent(target, inSide ? side : main)) return;
 
@@ -5372,7 +5397,7 @@ let syncActiveSwipe = () => {};
     if (e.pointerType !== "touch") return;
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
-    if (!phone.matches || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const now = e.timeStamp || performance.now();
     pushSample(g, e.clientX, now);
@@ -5409,7 +5434,7 @@ let syncActiveSwipe = () => {};
     gesture = null;
     if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
     releaseCapture(g);
-    if (canceled || !phone.matches || route().key !== g.route || dialog.open || !g.locked) {
+    if (canceled || (g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
       if (g.kind === "reply") clean(g);
       else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
       else clean(g);
