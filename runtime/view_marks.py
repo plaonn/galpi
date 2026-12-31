@@ -57,6 +57,7 @@ KEYS = {
     "own_tasks": _keys(_MESSAGE, _TASK),
     "placed": _keys(_TASK, _CHAT, ("H-", "source"), _MESSAGE),
     "files": _keys(_CHAT, _MESSAGE),
+    "review_file_drafts": _keys(_TASK) + [_OF_TASK, "SELECT 'H-'||chat FROM files WHERE id={r}.file"],
     "file_grants": ["SELECT 'H-'||chat FROM files WHERE id={r}.file"],
     "file_removals": ["SELECT 'H-'||chat FROM files WHERE id={r}.file"],  # a deleted file says so until its bytes are gone
     "file_events": ["SELECT 'H-'||chat FROM files WHERE stored={r}.stored"],
