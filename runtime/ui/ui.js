@@ -2909,6 +2909,24 @@ const DEEP = 8, COLUMNS = 40, OPEN = 32; // lists in lists, columns of a table, 
 const MARKED = /[*_`\[|#$]|\\\(|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
 const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
 
+// Only a confirmed conversation supplies a scope. Never use a cached preview or a
+// task belonging to another assistant to infer access. W records are not in this view.
+let writtenRefs = new Map();
+function indexWrittenRefs(data) {
+  const refs = new Map(), owner = data?.chat?.who;
+  const here = state?.chats?.find((c) => c.id === data?.chat?.id);
+  if (!owner || here?.who !== owner || state.hidden?.includes(owner)) return refs;
+  for (const c of state.chats) {
+    if (c.who === owner && /^H-[1-9]\d*$/.test(c.id) && typeof c.title === "string" && c.title)
+      refs.set(c.id, { title: c.title, href: chatHash(c.id) });
+  }
+  for (const [id, t] of Object.entries(data.tasks || {})) {
+    if (t.id === id && t.worker === owner && /^T-[1-9]\d*$/.test(id) && typeof t.title === "string" && t.title)
+      refs.set(id, { title: t.title, href: taskHash(id) });
+  }
+  return refs;
+}
+
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
 function safeLink(raw) {
   const own = /^(?:#(?:now|chats|task\/T-\d+|chat\/H-\d+(?:\/(?:\d+|[DCRP]-(?:T-)?\d+)?(?:\/T-\d+)?)?)|\/records(?:#[a-z]+)?|\/[TMWC]-\d+)$/;
@@ -2924,6 +2942,8 @@ const linkTo = (to, kids) => h("a", to.host ? { href: to.href, title: to.href, t
 
 const BARE = /https?:\/\/[^\s<>"'`\\|\u0080-\uffff]+/iy;
 const LINKED = /(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]{0,200}\]){0,500})\]\([ \t]{0,9}(<[^<>\n]{1,2000}>|(?:[^\s()<>]|\([^\s()<>]{0,500}\)){1,2000})(?:[ \t]{1,9}"([^"\n]{0,300})")?[ \t]{0,9}\)/y;
+const REFERENCE_LINK = /!?\[[^\[\]\n]{0,500}\]\[[^\[\]\n]{0,500}\]/y;
+const INTERNAL_REF = /#([HTW]-[1-9]\d*)(?![\p{L}\p{N}_-])/uy;
 const LETTER = /[\p{L}\p{N}_]/u;
 /** May this run open or close emphasis? Stricter than Markdown where words written without it have such marks (3*4, a_b, *.py), looser where Korean follows at once (**말**은). */
 const opens = (c, n, before, after) => after && !/\s/.test(after) && !(c === "*" && n === 1 ? /[.,/;:)!?]/ : /[/,;:)!?]/).test(after)
@@ -2932,15 +2952,30 @@ const closes = (c, n, before, after) => before && !/\s/.test(before) && !(c === 
 
 /** The marks within one paragraph -> strings and elements. Every character is looked at a bounded number of times, whatever is written. */
 function inline(text, linked = false) {
+  // Suppress references in quoted paragraphs (including lazy continuation) and indented code.
+  const literalParagraph = /(?:^|\n)[ \t]*>/.test(text) || /(?:^|\n)(?: {4}|\t)/.test(text);
   const out = [], stack = [], ticks = new Map();
+  const otherUrls = new Map();
+  for (const m of text.matchAll(/\b(?:www\.|[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s<>"'`]+/g))
+    if (!/^https?:\/\//i.test(m[0])) otherUrls.set(m.index, m.index + m[0].length);
+  const quotes = new Map(), ends = { '"': '"', "'": "'", '“': '”', '‘': '’', '「': '」', '『': '』' };
+  let quote = null;
+  for (let p = 0; p < text.length; p += 1) {
+    const ch = text[p];
+    if (quote && ch === quote.end && text[p - 1] !== "\\" && !(ch === "'" && LETTER.test(text[p + 1] || ""))) {
+      quotes.set(quote.at, p + 1); quote = null;
+    } else if (!quote && ends[ch] && text[p - 1] !== "\\" && !(ch === "'" && LETTER.test(text[p - 1] || ""))) quote = { at: p, end: ends[ch] };
+  }
   for (const m of text.matchAll(/`+/g)) { if (!ticks.has(m[0].length)) ticks.set(m[0].length, []); ticks.get(m[0].length).push(m.index); }
   for (const list of ticks.values()) list.reverse(); // the next one is at the end
   const put = (x) => { if (typeof x === "string" && typeof out.at(-1) === "string" && stack.at(-1)?.at !== out.length - 1) out[out.length - 1] += x; else out.push(x); };
-  let i = 0, plain = 0;
+  let i = 0, plain = 0, quotedUntil = 0;
   const flush = () => { if (i > plain) put(text.slice(plain, i)); };
   const skip = (to) => { i = plain = to; };
   while (i < text.length) {
     const c = text[i];
+    if (quotes.has(i)) quotedUntil = quotes.get(i);
+    if (otherUrls.has(i)) { i = otherUrls.get(i); continue; }
     if (c === "$" || (c === "\\" && text[i + 1] === "(")) {
       const { tex, to } = richTexAt(text, i), drawn = tex !== undefined && richMath(tex, false);
       if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
@@ -2972,6 +3007,9 @@ function inline(text, linked = false) {
         continue;
       }
       if (m) { i += m[0].length; continue; } // as it was written, all of it
+      REFERENCE_LINK.lastIndex = i;
+      const reference = REFERENCE_LINK.exec(text);
+      if (reference) { i += reference[0].length; continue; }
     }
     if (!linked && (c === "h" || c === "H") && !/[A-Za-z0-9]/.test(text[i - 1] || "")) {
       BARE.lastIndex = i;
@@ -2984,6 +3022,12 @@ function inline(text, linked = false) {
         if (to) { flush(); put(linkTo(to, m[0].slice(0, end))); skip(i + end); } else i += m[0].length;
         continue;
       }
+    }
+    if (!linked && !literalParagraph && i >= quotedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
+      INTERNAL_REF.lastIndex = i;
+      const m = INTERNAL_REF.exec(text);
+      const ref = m && writtenRefs.get(m[1]);
+      if (ref) { flush(); put(h("a", { href: ref.href, "data-written-ref": m[0] }, ref.title)); skip(i + m[0].length); continue; }
     }
     if (c === "*" || c === "_") {
       let n = 1;
@@ -3170,6 +3214,8 @@ document.addEventListener("copy", (e) => {
   const chosen = getSelection(), tight = (x) => x.replace(/\s+/g, "");
   if (!chosen.rangeCount || chosen.isCollapsed || e.target.closest?.("textarea, input")) return;
   const range = chosen.getRangeAt(0);
+  const node = range.commonAncestorContainer, ref = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest?.("a[data-written-ref]");
+  if (ref && String(chosen) === ref.textContent) { e.clipboardData.setData("text/plain", ref.dataset.writtenRef); e.preventDefault(); return; }
   if (range.startContainer === range.endContainer && range.startContainer.matches?.("pre code")) return; // chosen by copyCode: the code and not its marks
   const over = [...main.querySelectorAll(".bubble, .prose"), ...dialog.querySelectorAll(".prose")].filter((b) => range.intersectsNode(b));
   if (over.length !== 1 || !sources.has(over[0]) || tight(String(chosen)) !== tight(over[0].innerText)) return;
@@ -5911,6 +5957,7 @@ function drawSidebar() {
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
   richScreen();
+  writtenRefs = new Map(); // a preview or another route must never inherit a previous conversation's scope
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
@@ -6042,6 +6089,7 @@ function draw(force = false) {
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
   applySidebarWidths();
+  if (r.screen === "chat" && current?.chat?.id === r.id) writtenRefs = indexWrittenRefs(current);
   const bodies = r.screen === "chat" && messageBodies(current);
   if (!same && !wasEarly) $("panel-body").replaceChildren();
   if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
