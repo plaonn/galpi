@@ -5204,7 +5204,8 @@ function setMobileListOpen(open, opts = {}) {
   }
 }
 
-// A touch belongs to either a reply bubble or the conversation drawer, never both.
+// A touch belongs to either a reply bubble or the conversation drawer, never both: leftward on a
+// replyable bubble answers it, rightward anywhere in the conversation opens the drawer.
 // Scoped touch-action: pan-y pinch-zoom preserves native vertical scrolling and pinch;
 // pointer capture engages only after horizontal axis lock, with rAF transforms,
 // velocity/distance thresholds, resisted bubble motion, and interruptible settle.
@@ -5214,10 +5215,15 @@ let syncActiveSwipe = () => {};
   const activePointers = new Set();
   const side = $("sidebar"), edge = 24, lock = 8, replyAt = 56, replyMaxExtra = 40;
   const replyFlickMin = 28, replyFlickV = 0.28, drawerFlickMin = 45, drawerFlickV = 0.28;
+  const holdFor = 500; // a finger resting this long is a long press (menu, selection), not the start of a swipe
   const blocked = "a,button,input,textarea,select,summary,[contenteditable],[role=button],.md-wide,.files";
   const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const drawerWidth = () => innerWidth || 390;
   const drawerAt = () => Math.min(80, Math.round(drawerWidth() * 0.25));
+  const zoomed = () => (window.visualViewport?.scale || 1) > 1.01; // zoomed in, a sideways drag is for looking around
+  window.visualViewport?.addEventListener("resize", () => document.body.classList.toggle("zoomed", zoomed()));
+  const needsDrawer = (g) => g.kind === "open" || g.kind === "close"; // "pending": no direction yet
+  const editing = (t) => Boolean(document.activeElement?.matches("textarea, input, [contenteditable]") && document.activeElement.contains(t));
 
   function horizontalContent(el, stop) {
     for (let p = el; p && p !== stop; p = p.parentElement) {
@@ -5240,7 +5246,7 @@ let syncActiveSwipe = () => {};
   function cleanBubble(b) {
     if (!b) return;
     b.style.transform = "";
-    b.classList.remove("swipe-reply", "swipe-left", "swipe-ready", "swipe-settling");
+    b.classList.remove("swipe-reply", "swipe-ready", "swipe-settling");
   }
 
   function abortBubbleSettle() {
@@ -5290,7 +5296,7 @@ let syncActiveSwipe = () => {};
       cleanBubble(g.bubble);
       const live = liveBubble(g);
       if (live && live !== g.bubble) cleanBubble(live);
-    } else {
+    } else if (needsDrawer(g)) {
       side.classList.remove("swipe-settling");
       side.style.transform = "";
       document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
@@ -5328,10 +5334,9 @@ let syncActiveSwipe = () => {};
         ? g.effDx
         : Math.sign(g.effDx) * (replyAt + ((abs - replyAt) * replyMaxExtra) / (abs - replyAt + replyMaxExtra));
       b.classList.add("swipe-reply");
-      b.classList.toggle("swipe-left", g.effDx < 0);
       b.classList.toggle("swipe-ready", abs >= replyAt);
       b.style.transform = `translate3d(${dist.toFixed(1)}px, 0, 0)`;
-    } else {
+    } else if (needsDrawer(g)) {
       const w = drawerWidth();
       g.pos = Math.max(-w, Math.min(0, g.baseTx + g.dx));
       side.style.transform = `translate3d(${g.pos.toFixed(1)}px, 0, 0)`;
@@ -5397,7 +5402,7 @@ let syncActiveSwipe = () => {};
     if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
     const g = gesture;
     if (!g) return;
-    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
+    if ((needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
     if (g.kind === "reply") {
       const prev = g.bubble;
       const live = liveBubble(g);
@@ -5412,7 +5417,7 @@ let syncActiveSwipe = () => {};
     activePointers.add(e.pointerId);
     suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
     if (activePointers.size > 1 || gesture) { cancel(); return; }
-    if (route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    if (!["chat", "new"].includes(route().screen) || dialog.open || !getSelection().isCollapsed) return;
     const target = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
 
@@ -5435,25 +5440,27 @@ let syncActiveSwipe = () => {};
     }
 
     const inSide = phone.matches && mobileListOpen && side.contains(target);
-    const interactive = target.closest(blocked);
-    // The row link is the body of the close gesture; all other controls keep their own press.
-    if (interactive && !(inSide && interactive.matches("a.chat-row"))) return;
-
-    const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
-    if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
-    if (!phone.matches && !bubble) return;
-    if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
-    if (horizontalContent(target, inSide ? side : main)) return;
+    let bubble = null, canOpen = false;
+    if (inSide) {
+      // The row link is the body of the close gesture; all other controls keep their own press.
+      const interactive = target.closest(blocked);
+      if ((interactive && !interactive.matches("a.chat-row")) || horizontalContent(target, side)) return;
+    } else {
+      // What scrolls sideways itself, and the text being typed, keep the drag in both directions.
+      if (mobileListOpen || !main.contains(target) || editing(target) || horizontalContent(target, main)) return;
+      canOpen = phone.matches && !zoomed();
+      const under = target.closest(".message > .bubble");
+      if (under && swipeReplies.has(under) && !target.closest(blocked)) bubble = under;
+      if (!bubble && !canOpen) return;
+    }
 
     if (bubble) abortBubbleSettle();
-    const kind = inSide ? "close" : bubble ? "reply" : "open";
-    const baseTx = kind === "open" ? -drawerWidth() : 0;
     const msgId = bubble?.closest("li.message[data-message]")?.dataset.message || null;
     const now = e.timeStamp || performance.now();
     gesture = {
-      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
-      dx: 0, effDx: 0, baseTx, pos: baseTx,
-      kind, caught: false, bubble: bubble || null, msgId,
+      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY, at: now,
+      dx: 0, effDx: 0, baseTx: 0, pos: 0,
+      kind: inSide ? "close" : "pending", caught: false, bubble, canOpen, msgId,
       captureEl: inSide ? side : main, captured: false, locked: false,
       rafId: 0, samples: [{ x: e.clientX, t: now }],
     };
@@ -5463,25 +5470,38 @@ let syncActiveSwipe = () => {};
     if (e.pointerType !== "touch") return;
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
-    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    if ((needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const now = e.timeStamp || performance.now();
     pushSample(g, e.clientX, now);
     if (!g.locked) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return;
       if (Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
-      if (!g.caught && ((g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0))) { cancel(); return; }
+      if (!g.caught) {
+        // The first direction decides what this touch is, and turning back later does not change it.
+        if (now - g.at > holdFor) { cancel(); return; }
+        if (g.kind === "close") {
+          if (dx > 0) { cancel(); return; }
+        } else if (dx < 0 && swipeReplies.has(liveBubble(g))) {
+          g.kind = "reply";
+        } else if (dx > 0 && g.canOpen && phone.matches && !mobileListOpen) {
+          g.kind = "open";
+          g.baseTx = g.pos = -drawerWidth();
+        } else { cancel(); return; }
+      }
       g.locked = true;
       try { g.captureEl?.setPointerCapture?.(e.pointerId); g.captured = true; } catch {}
       if (g.kind === "open" && !mobileListOpen) document.body.classList.add("mobile-list-preview");
       if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
     }
     g.dx = dx;
-    // The dead zone is taken off on whichever side the finger is now, so flicking back past the start
-    // needs as much travel as the first direction did.
-    g.effDx = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
+    // The dead zone is taken off on whichever side the finger is now. A reply only ever follows leftward.
+    const eff = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
+    g.effDx = g.kind === "reply" ? Math.min(0, eff) : eff;
     scheduleVisual(g);
   }, { passive: true });
+  // A long press that brought up a menu is not a swipe that has yet to begin.
+  document.addEventListener("contextmenu", () => { if (gesture && !gesture.locked && !gesture.caught) cancel(); }, true);
 
   // touch-action keeps the page from moving sideways, but a quick swipe can still become a fling that
   // swallows the next tap (seen on Linux Chromium). Holding the touch once the axis is locked stops that;
@@ -5500,7 +5520,7 @@ let syncActiveSwipe = () => {};
     gesture = null;
     if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
     releaseCapture(g);
-    if (canceled || (g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
+    if (canceled || (needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
       if (g.kind === "reply") clean(g);
       else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
       else clean(g);

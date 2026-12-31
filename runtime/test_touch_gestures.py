@@ -1,4 +1,5 @@
 """Gestures against a disposable synthetic Galpi server."""
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import time
 from test_mobile_nav import MobileNav
@@ -93,11 +94,18 @@ class TouchGestures(MobileNav):
                 self.live_chat(page)
                 bubble = page.locator('.message .bubble').last
                 bubble.scroll_into_view_if_needed()
-                for dx in (90, -90):
-                    b = bubble.bounding_box()
-                    self.swipe(page, b['x'] + b['width']/2, b['y'] + b['height']/2, dx)
-                    self.assertEqual(self.replying(page), 1)
-                    self.clear_reply(page)
+                b = bubble.bounding_box()
+                x, y = b['x'] + b['width']/2, b['y'] + b['height']/2
+                self.swipe(page, x, y, -90)
+                self.assertEqual(self.replying(page), 1)
+                self.clear_reply(page)
+                b = bubble.bounding_box()
+                self.swipe(page, b['x'] + b['width']/2, b['y'] + b['height']/2, 90)
+                self.assertEqual(self.replying(page), 0)
+                self.assertEqual(self.drawer_open(page), width <= 760)
+                if width <= 760:
+                    page.locator('#mobile-list-close').tap()
+                    page.wait_for_timeout(500)
                 if width <= 760:
                     page.locator('.head .list-toggle').tap()
                     row = page.locator('#sidebar .chat-row[aria-current]').first
@@ -134,12 +142,17 @@ class TouchGestures(MobileNav):
                     if self.engine == 'chromium' and dx == 85:
                         Path('/tmp/galpi-touch-synthetic').mkdir(exist_ok=True)
                         page.screenshot(path=f'/tmp/galpi-touch-synthetic/before-{width}.png')
-                        shot = f'/tmp/galpi-touch-synthetic/reply-drag-{width}.png'
+                        shot = f'/tmp/galpi-touch-synthetic/open-drag-{width}.png'
                     self.swipe(page,x,y,dx,screenshot=shot)
-                    self.assertEqual(page.locator('.foot .replying').count(),1)
-                    self.clear_reply(page)
+                    self.assertEqual(self.replying(page), int(dx < 0))
+                    self.assertEqual(self.drawer_open(page), dx > 0)
+                    if dx < 0:
+                        self.clear_reply(page)
+                    else:
+                        self.swipe(page,width-50,700,-100)
+                        self.assertFalse(self.drawer_open(page))
                     bubble=page.locator('.message .bubble').last; x,y=center()
-                self.swipe(page,x,y,85,cancel=True)
+                self.swipe(page,x,y,-85,cancel=True)
                 self.assertEqual(page.locator('.foot .replying').count(),0)
                 self.swipe(page,x,y,15,100)
                 self.assertEqual(page.locator('.foot .replying').count(),0)
@@ -167,6 +180,7 @@ class TouchGestures(MobileNav):
         self.assertEqual(page.locator('.foot .replying').count(),0)
         self.assertFalse(page.locator('body').evaluate("e => e.classList.contains('mobile-list-open')"))
         ta=page.locator('.composer textarea').bounding_box()
+        page.locator('.composer textarea').focus()
         self.swipe(page,ta['x']+30,ta['y']+ta['height']/2,100)
         self.assertFalse(page.locator('body').evaluate("e => e.classList.contains('mobile-list-open')"))
         self.swipe(page,5,100,130)
@@ -188,10 +202,10 @@ class TouchGestures(MobileNav):
           }));
           // Multi-touch (second finger down) cancels active gesture
           fire('pointerdown',1,x,y); fire('pointerdown',2,x+20,y);
-          fire('pointermove',1,x+90,y); fire('pointerup',1,x+90,y); fire('pointerup',2,x+20,y);
+          fire('pointermove',1,x-90,y); fire('pointerup',1,x-90,y); fire('pointerup',2,x+20,y);
           // pointercancel cancels active gesture
-          fire('pointerdown',1,x,y); fire('pointermove',1,x+90,y);
-          fire('pointercancel',1,x+90,y); fire('pointerup',1,x+90,y);
+          fire('pointerdown',1,x,y); fire('pointermove',1,x-90,y);
+          fire('pointercancel',1,x-90,y); fire('pointerup',1,x-90,y);
         }""")
         self.assertEqual(page.locator('.foot .replying').count(),0)
         page.evaluate("""() => { const el=[...document.querySelectorAll('.message .bubble')].at(-1); const r=document.createRange(); r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r); }""")
@@ -252,10 +266,11 @@ class TouchGestures(MobileNav):
         cur=0
         for i, step in enumerate([2]*5 + [3]*22):
             cur += step
-            finger.move(x+cur, y+1, 16*(i+1))
+            finger.move(x-cur, y+1, 16*(i+1))
             self.drawn(page)
             tx=tx_of('.message:last-of-type .bubble')
             if abs(tx) > 0.5:
+                self.assertLess(tx, 0)
                 tracked.append((cur, round(tx, 1)))
         finger.up(16*28)
         page.wait_for_timeout(250)
@@ -267,7 +282,7 @@ class TouchGestures(MobileNav):
 
         # 2. Reversal cancels reply and returns bubble cleanly
         x, y = bubble_center()
-        finger.path(x, y, [(dx, 0, 16*(i+1)) for i, dx in enumerate((16, 40, 72, 42, 16, 6))])
+        finger.path(x, y, [(-dx, 0, 16*(i+1)) for i, dx in enumerate((16, 40, 72, 42, 16, 6))])
         page.wait_for_timeout(250)
         self.assertEqual(self.replying(page), 0)
         self.assertEqual(tx_of('.message:last-of-type .bubble'), 0)
@@ -276,14 +291,14 @@ class TouchGestures(MobileNav):
         x, y = bubble_center()
         finger.down(x, y)
         for idx, dx in enumerate((12, 24, 36, 54, 76)):
-            finger.move(x+dx, y, 16*(idx+1))
+            finger.move(x-dx, y, 16*(idx+1))
             self.drawn(page)
             if idx == 2:
                 page.evaluate('() => draw(true)')
         tx_mid = tx_of('.message:last-of-type .bubble')
         finger.up(96)
         page.wait_for_timeout(250)
-        self.assertGreater(tx_mid, 40)
+        self.assertLess(tx_mid, -40)
         self.assertEqual(self.replying(page), 1)
         self.assertEqual(page.evaluate("() => [...document.querySelectorAll('.bubble')].filter(b => b.style.transform || b.classList.contains('swipe-reply')).length"), 0)
         self.clear_reply(page)
@@ -325,7 +340,7 @@ class TouchGestures(MobileNav):
                     return self.replying(page)
                 def even(dx, ms):
                     return [(dx*n/5, 0, ms*n/5) for n in range(1,6)]
-                for sign in (1,-1):
+                for sign in (-1,):
                     # Short of the 56px commit distance (64px of finger travel): only speed can commit it.
                     self.assertEqual(reply_after(even(44*sign, 400)), 0, 'slow short drag')
                     self.assertEqual(reply_after(even(30*sign, 30)), 0, 'fast but too short')
@@ -371,10 +386,12 @@ class TouchGestures(MobileNav):
                 files=page.locator('.message .files').last
                 files.scroll_into_view_if_needed()
                 f=files.bounding_box()
-                for dx in (90,-90):
+                for dx in (-90,90):
                     self.swipe(page, f['x']+f['width']/2, f['y']+f['height']/2, dx, ms=60, rest=0)
                     self.assertEqual(self.replying(page), 0)
-                    self.assertFalse(self.drawer_open(page))
+                    self.assertEqual(self.drawer_open(page), dx > 0)
+                page.locator('#mobile-list-close').tap()
+                page.wait_for_timeout(500)
 
                 if self.engine == 'chromium':  # only real touch input can move or zoom the page
                     top=lambda: page.locator('#main .scroll').evaluate('e => e.scrollTop')
@@ -428,11 +445,11 @@ class TouchGestures(MobileNav):
                     page.evaluate("() => { __node.dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true})); }")
             # Read after dispatch has finished, when every listener on the way has had its turn.
             return page.evaluate('() => __held.splice(0).map(e => e.defaultPrevented)')
-        before=held((20,16), (40,32))
+        before=held((-20,16), (-40,32))
         self.assertIn(True, before, 'locked swipe')
         page.evaluate('() => draw(true)')
         self.assertFalse(page.evaluate('() => __node.isConnected'), 'the redraw replaced the node under the finger')
-        after=held((60,48), (80,64))
+        after=held((-60,48), (-80,64))
         self.assertTrue(after)
         self.assertNotIn(False, after, 'still held after the redraw')
         finger.up(80)
@@ -441,6 +458,223 @@ class TouchGestures(MobileNav):
             self.assertFalse(page.evaluate("() => !__node.dispatchEvent(new Event('touchmove', {bubbles:true, cancelable:true}))"),
                              'no gesture, nothing held')
         page.close()
+
+    def conversation(self, width, height=720, url='#chat/H-1'):
+        ctx = self.browser.new_context(viewport={'width': width, 'height': height}, has_touch=True,
+                                       is_mobile=self.engine == 'chromium')
+        page = self.open_page(width=width, height=height, url=self.url + url, context=ctx)
+        self.live_chat(page)
+        return page
+
+    def middle(self, locator, width):
+        locator.scroll_into_view_if_needed()
+        b = locator.bounding_box()
+        return max(40, min(width - 130, b['x'] + b['width'] / 2)), b['y'] + min(b['height'] / 2, 20)
+
+    def close_drawer(self, page):
+        page.locator('#mobile-list-close').tap()
+        page.wait_for_timeout(500)  # the shield that keeps the closing touch off what is under it
+
+    def seed_parts(self):
+        """A short answer with a link, a long code line, a wide table, then a plain answer."""
+        wide = '```\n' + 'wide-code-' * 40 + '\n```\n\n|' + ' 머리 |' * 14 + '\n|' + '---|' * 14 + '\n|' + ' 넓은-칸-내용 |' * 14
+        for text, answer in (('합성 링크 https://example.invalid/a', '네'), (wide, '받음'),
+                             ('합성 마지막 질문', '합성 마지막 답')):
+            self.c.say('H-1', text, cards=[])
+            m = self.c.read('H-1')['waiting'][-1]['id']
+            self.c.reply('elm', 'H-1', [m], answer, 'answered')
+        self.c.seen('H-1', 1 << 40)
+
+    def test_drawer_opens_from_anywhere_in_the_conversation_and_reply_is_leftward(self):
+        self.seed_parts()
+        for width in (320, 390, 760, 761, 900):
+            page = self.conversation(width)
+            places = {
+                'my bubble': '.message.from-me .bubble >> nth=-1', 'their bubble': '.message.theirs .bubble >> nth=-1',
+                'link': '.message .bubble a >> nth=0', 'button': '.message .meta button >> nth=-1',
+                'time': '.message .meta time >> nth=-1', 'head': '.head-text', 'writing box': '.composer textarea',
+                'send': '.composer [type=submit]',
+            }
+            for name, selector in places.items():
+                with self.subTest(width=width, engine=self.engine, place=name):
+                    target = page.locator(selector)
+                    x, y = self.middle(target, width)
+                    if name == 'send':  # it stands at the right end, inside the edge kept for the system
+                        x = target.bounding_box()['x'] + 5
+                    address = page.url
+                    target.evaluate("e => { window.__pressed = 0; e.addEventListener('click', () => __pressed++); }")
+                    self.swipe(page, x, y, 120)
+                    self.assertEqual(self.drawer_open(page), width <= 760)
+                    self.assertEqual(page.evaluate('window.__pressed'), 0, 'the drag pressed nothing')
+                    self.assertEqual(len(page.context.pages), 1)
+                    self.assertEqual(self.replying(page), 0)
+                    self.assertEqual(page.url, address)
+                    if width <= 760:
+                        self.close_drawer(page)
+            with self.subTest(width=width, engine=self.engine, place='leftward'):
+                for selector in ('.message.from-me .bubble >> nth=-1', '.message.theirs .bubble >> nth=-1'):
+                    x, y = self.middle(page.locator(selector), width)
+                    self.swipe(page, x, y, -100)
+                    self.assertEqual(self.replying(page), 1)
+                    self.assertFalse(self.drawer_open(page))
+                    self.clear_reply(page)
+                for selector in ('.head-text', '.composer textarea', '.message .meta time >> nth=-1'):
+                    x, y = self.middle(page.locator(selector), width)
+                    self.swipe(page, x, y, -100)
+                    self.assertEqual(self.replying(page), 0)
+                    self.assertFalse(self.drawer_open(page))
+            page.context.close()
+
+    def test_drawer_opens_over_the_task_strip_and_on_a_branch_not_yet_begun(self):
+        self.seed_parts()
+        self.c.say('H-1', '합성 맡길 일', cards=[])
+        m = self.c.read('H-1')['waiting'][-1]['id']
+        self.c.reply('elm', 'H-1', [m], '네', 'taking', '합성 작업', '끝', datetime.now(timezone.utc) + timedelta(hours=3))
+        page = self.conversation(390)
+        strip = page.locator('#strip')
+        x, y = self.middle(strip, 390)
+        self.swipe(page, x, y, 120)
+        self.assertTrue(self.drawer_open(page))
+        self.close_drawer(page)
+        self.assertEqual(strip.get_attribute('aria-expanded'), 'false')
+        page.goto(self.url + '#new/H-1')
+        area = page.locator('.composer textarea')
+        area.wait_for()
+        page.evaluate('() => document.activeElement.blur()')
+        x, y = self.middle(area, 390)
+        self.swipe(page, x, y, 120)
+        self.assertTrue(self.drawer_open(page))
+
+    def test_what_scrolls_sideways_keeps_the_drag_both_ways_from_either_end(self):
+        self.seed_parts()
+        for width in (320, 390, 760):
+            page = self.conversation(width)
+            boxes = page.locator('.message .bubble .md-wide')
+            self.assertGreaterEqual(boxes.count(), 2)
+            for n in range(boxes.count()):
+                box = boxes.nth(n)
+                self.assertTrue(box.evaluate('e => e.scrollWidth > e.clientWidth + 1'), 'synthetic content overflows')
+                for at, dx in (('start', 110), ('start', -110), ('end', -110), ('end', 110), ('mid', 110), ('mid', -110)):
+                    with self.subTest(width=width, engine=self.engine, box=n, at=at, dx=dx):
+                        box.scroll_into_view_if_needed()
+                        was = box.evaluate("""(e, at) => (e.scrollLeft = at === 'start' ? 0 : at === 'end' ? e.scrollWidth
+                                              : (e.scrollWidth - e.clientWidth) / 2, e.scrollLeft)""", at)
+                        b = box.bounding_box()
+                        self.swipe(page, width / 2, b['y'] + b['height'] / 2, dx)
+                        self.assertFalse(self.drawer_open(page))
+                        self.assertEqual(self.replying(page), 0)
+                        if self.engine == 'chromium' and at == 'mid':  # only real touch input scrolls
+                            now = box.evaluate('e => e.scrollLeft')
+                            (self.assertLess if dx > 0 else self.assertGreater)(now, was)
+            page.context.close()
+
+    def test_a_table_that_fits_leaves_the_drag_to_the_conversation(self):
+        self.c.say('H-1', '| 가 | 나 |\n|---|---|\n| 1 | 2 |', cards=[])
+        page = self.conversation(390)
+        box = page.locator('.message .bubble .md-wide').last
+        self.assertFalse(box.evaluate('e => e.scrollWidth > e.clientWidth + 1'))
+        x, y = self.middle(box, 390)
+        self.swipe(page, x, y, 120)
+        self.assertTrue(self.drawer_open(page))
+
+    def test_the_first_direction_holds_for_the_whole_touch(self):
+        self.seed_parts()
+        page = self.conversation(390)
+        finger = self.finger(page)
+        bubble = page.locator('.message.theirs .bubble').last
+        for name, points in {
+            'leftward then far rightward': [(-30, 0), (-70, 0), (0, 0), (90, 0), (160, 0)],
+            'rightward then far leftward': [(30, 0), (70, 0), (0, 0), (-90, 0), (-160, 0)],
+            'vertical then sideways': [(0, 30), (4, 60), (90, 60), (140, 60)],
+            'vertical then leftward': [(0, -30), (-4, -60), (-90, -60)],
+        }.items():
+            with self.subTest(engine=self.engine, path=name):
+                x, y = self.middle(bubble, 390)
+                finger.path(x, y, [(dx, dy, 60 * (i + 1)) for i, (dx, dy) in enumerate(points)], rest=200)
+                page.wait_for_timeout(350)
+                self.assertFalse(self.drawer_open(page))
+                self.assertEqual(self.replying(page), 0)
+                self.assertEqual(bubble.evaluate('e => e.style.transform'), '')
+        x, y = self.middle(bubble, 390)
+        self.swipe(page, x, y, 120, cancel=True)
+        self.assertFalse(self.drawer_open(page), 'cancelled drawer drag')
+        self.assertEqual(page.locator('#sidebar').evaluate('e => e.style.transform'), '')
+
+    def test_a_long_press_and_a_tap_stay_what_they_were(self):
+        self.seed_parts()
+        page = self.conversation(390)
+        bubble = page.locator('.message.theirs .bubble').last
+        finger = self.finger(page)
+        for dx in (110, -110):
+            with self.subTest(engine=self.engine, held_then=dx):
+                x, y = self.middle(bubble, 390)
+                finger.path(x, y, [(0, 0, 300), (0, 0, 650), (dx / 2, 0, 700), (dx, 0, 750)])
+                page.wait_for_timeout(350)
+                self.assertFalse(self.drawer_open(page))
+                self.assertEqual(self.replying(page), 0)
+        x, y = self.middle(bubble, 390)
+        finger.down(x, y)
+        bubble.dispatch_event('contextmenu')
+        finger.move(x + 110, y, 120)
+        finger.up(140)
+        page.wait_for_timeout(350)
+        self.assertFalse(self.drawer_open(page), 'after a context menu')
+        page.evaluate('() => getSelection().removeAllRanges()')
+        bubble.tap()
+        self.assertTrue(page.locator('.message.theirs').last.evaluate("e => e.classList.contains('picked')"))
+        x, y = self.middle(page.locator('.head .list-toggle'), 390)
+        page.locator('.head .list-toggle').tap()
+        self.assertTrue(self.drawer_open(page))
+
+    def test_folding_and_unfolding_changes_what_the_same_drag_does(self):
+        self.seed_parts()
+        page = self.conversation(390)
+        bubble = page.locator('.message.theirs .bubble').last
+        finger = self.finger(page)
+        x, y = self.middle(bubble, 390)
+        finger.down(x, y)
+        finger.move(x + 60, y, 60)
+        self.drawn(page)
+        page.set_viewport_size({'width': 900, 'height': 720})  # unfolded in the middle of the drag
+        finger.move(x + 110, y, 120)
+        finger.up(320)
+        page.wait_for_timeout(350)
+        self.assertFalse(self.drawer_open(page))
+        self.assertFalse(page.locator('body').evaluate("e => e.matches('.mobile-list-preview, .mobile-list-dragging')"))
+        self.assertEqual(page.locator('#sidebar').evaluate('e => e.style.transform'), '')
+        for width, opens in ((900, False), (390, True), (900, False), (320, True)):
+            with self.subTest(width=width, engine=self.engine):
+                page.set_viewport_size({'width': width, 'height': 720})
+                page.wait_for_timeout(300)
+                x, y = self.middle(bubble, width)
+                self.swipe(page, x, y, 120)
+                self.assertEqual(self.drawer_open(page), opens)
+                if opens:
+                    self.close_drawer(page)
+                x, y = self.middle(bubble, width)
+                self.swipe(page, x, y, -100)
+                self.assertEqual(self.replying(page), 1)
+                self.clear_reply(page)
+
+    def test_a_zoomed_page_is_not_taken_by_the_drawer(self):
+        if self.engine != 'chromium':
+            self.skipTest('only real touch input can zoom')
+        self.seed_parts()
+        page = self.conversation(390)
+        action = lambda: page.locator('#main').evaluate('e => getComputedStyle(e).touchAction')
+        self.assertEqual(action(), 'pan-y pinch-zoom')
+        cdp = self.finger(page).cdp
+        for n in range(10):
+            kind = 'touchStart' if n == 0 else 'touchEnd' if n == 9 else 'touchMove'
+            points = [] if n == 9 else [{'x': 195 - 25 - 12 * n, 'y': 400, 'id': 1}, {'x': 195 + 25 + 12 * n, 'y': 400, 'id': 2}]
+            cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': points})
+            page.wait_for_timeout(20)
+        page.wait_for_timeout(400)
+        self.assertGreater(page.evaluate('visualViewport.scale'), 1)
+        self.assertEqual(action(), 'auto', 'zoomed: what is under the writing box can be looked around as before')
+        at = page.evaluate('() => ({ x: visualViewport.offsetLeft, y: visualViewport.offsetTop, w: visualViewport.width, h: visualViewport.height })')
+        self.swipe(page, at['x'] + at['w'] / 3, at['y'] + at['h'] / 2, at['w'] / 3)
+        self.assertFalse(self.drawer_open(page))
 
 class TouchGesturesWebKit(TouchGestures):
     engine='webkit'
