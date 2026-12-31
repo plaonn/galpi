@@ -1506,6 +1506,31 @@ function resultBody(t, decisions, inChat = false) { // in a conversation the dec
       t.agreed && [h("h3", {}, "맡을 때 적은 완료 기준"), prose(t.agreed, "said", "p")]))];
 }
 
+/** Ending a task ends that task only. What is still on the branch's list is said as recorded: nothing about what comes next is guessed.
+    at: the branch as the screen got it. A step that follows this very task ends with it and is not counted. */
+function stepsLeft(t, at) {
+  const rows = (at?.steps?.steps || []).filter((x) => !["done", "dropped"].includes(x.status)
+    && !(x.automatic && x.owned_tasks[0] === t.id) && !(x.derived && x.task === t.id)).sort((a, b) => a.sequence - b.sequence);
+  if (!rows.length) return null;
+  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
+    : x.task_now?.result === "cancelled" ? "그만둠" : STEP[x.status][0]);
+  const held = (o) => (o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
+    : o.view === "stalled" ? o.stalled : o.view === "sent" ? "아직 받지 않음" : "맡음");
+  const item = (x) => {
+    const linked = [...new Set([...x.owned_tasks, x.task].filter(Boolean))], others = linked.filter((id) => id !== t.id).map((id) => at.tasks[id]).filter(Boolean);
+    return h("li", {}, h("span", { class: "label" }, `${x.sequence}번째 · ${state(x)}`), h("span", {}, x.text),
+      x.evidence && h("small", {}, `기록: ${x.evidence}`),
+      others.length ? others.map((o) => h("small", {}, link(o.title, taskHash(o.id)), ` · 담당 ${o.worker} · ${held(o)}`))
+        : h("small", {}, linked.length ? "연결된 작업은 이 작업이에요" : "연결된 작업 없음"));
+  };
+  const list = (some) => h("ul", {}, some.map(item));
+  return h("section", { class: "steps-left", "aria-label": "이 대화의 남은 걸음" },
+    h("p", { class: "steps-left-head" }, `${t.state === "open" ? "끝내는 것은 이 작업뿐이에요" : "끝난 것은 이 작업이에요"}. 이 대화에 남은 걸음 ${rows.length}개`),
+    at.purpose?.text && h("p", { class: "dim" }, `지향점: ${at.purpose.text}`),
+    list(rows.slice(0, 3)), rows.length > 3 && fold(`steps-left/${t.id}`, `나머지 걸음 ${rows.length - 3}개`, list(rows.slice(3))),
+    h("p", { class: "dim" }, "걸음은 진행 기록이에요. 이 작업을 끝내도 다음 작업이나 실행 허가가 생기지 않아요."));
+}
+
 function resultActions(t, decisions) {
   if (cardOver(t)) return overBox(t);
   if (reviewRests(t)) return talkingOver(t);
@@ -1514,7 +1539,8 @@ function resultActions(t, decisions) {
     (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
       to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
     !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
-    (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""))];
+    (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""),
+    ...(failed ? extras(t).map(([label, , go]) => button(label, go)) : []))];
 }
 
 /** What was accepted can still be sent back, whenever: the same task goes on. Not what the user stopped. */
@@ -1574,6 +1600,7 @@ const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "
 function resultCard(r, data) {
   const t = data.tasks[r.task];
   if (r.live) return h("div", { class: `decide ${reviewRests(t) ? "rests" : ""}`, id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
+    t.chat === data.chat.id && stepsLeft(t, data),
     resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))));
   const last = data.results.findLast((x) => x.task === r.task) === r;
   const past = pastCard(`past/${r.task}/${r.turn}${r.expired ? `/${r.after}` : ""}`, [h("b", {}, t.title), h("span", { class: r.verdict === "accepted" && !r.again ? "went-well" : "" }, r.again ? "수락한 뒤 다시 고쳐 달라고 했어요" : r.expired ? "답 없이 끝남" : VERDICT[r.verdict] || (r.failed ? "끝내지 못함" : "끝난 작업이에요"))], r.verdict === "withdrawn" ? "gone" : "",
@@ -1581,6 +1608,9 @@ function resultCard(r, data) {
       r.check.length > 0 && [h("h3", {}, "확인할 것"), h("ul", {}, r.check.map((c) => h("li", {}, prose(c, "", "span"))))], r.accept_if && [h("h3", {}, "수락 기준"), prose(r.accept_if, "", "p")],
       r.evidence.length > 0 && [h("h3", {}, "근거"), h("ul", {}, r.evidence.map(evidenceItem))]), last && t.chat === data.chat.id && againBox(t));
   if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t))];
+  // Said once, under the task that ended last here: the list itself stays beside the conversation.
+  const left = last && t.state !== "open" && own(data).done[0]?.id === t.id && stepsLeft(t, data);
+  if (left) return [past, left];
   return consentOn(r, data) ? [past, consentBox(t)] : past;
 }
 /** Is this the card the consent is about: the last result of its task, taken back. */
@@ -3903,7 +3933,7 @@ function taskScreen(t) {
   const top = [
     todo(t) && h("p", { class: `todo ${needsMe(t) || asksMe(t) ? "mine" : ""}` }, (needsMe(t) || asksMe(t)) && h("b", {}, "내가 할 일"), h("span", {}, todo(t))),
     aim(t) && h("p", { class: "aim whole" }, [...aimLine(t).childNodes]),
-    held && card(cardOver(t) || reviewRests(t) ? "rests" : "mine", resultBody(t, open), resultActions(t, open)),
+    held && card(cardOver(t) || reviewRests(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
     !held && open.length > 0 && decisionSet(open),
     unresolvedLine(t),
     questions.map((x) => questionCard(x.question, null, x.chat && `say/${x.chat}`)),
@@ -3923,10 +3953,12 @@ function taskScreen(t) {
     reviewTermsBox(t),
     consentBox(t),
     t.state !== "open" && card("", h("h3", {}, t.standing_id ? `지속 역할로 전환됨 (${t.standing_id})` : t.view === "cancelled" ? "그만둠" : "결과"), prose(t.summary, "said", "p"),
+      t.view === "cancelled" && end?.summary && h("p", { class: "dim" }, `끝낸 까닭: ${end.summary}`),
       scopeNote(end?.contract || t.contract),
       t.result === "completed" && t.requester === "user" && !end?.contract?.attestation && h("p", { class: "dim" }, "비서가 확인하고 보고한 결과예요. 내가 수락한 것은 아니에요."),
       end?.contract?.attestation && h("div", { class: "evidence" }, h("p", { class: "dim" }, attestedReport),
         h("h3", {}, "근거"), h("ul", {}, end.evidence.map(evidenceItem))), againBox(t)),
+    t.state !== "open" && stepsLeft(t, t.branch),
   ];
   const rows = [...t.history].reverse().map((e) => {
     const again = e.action === "다시 맡김" && e.actor === "user" && e.from === e.to;

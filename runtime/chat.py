@@ -3929,9 +3929,25 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             if view["view"] == "review" and t["requester"] == USER and not self._pending(db, t):
                 view["replacements"] = [{"id": f"T-{n['id']}", "title": n["title"], "turn": n["turn"]}
                                         for n in self._in(db, t["chat"]) if self._replacement(t, n)]
+            branch = self._task_branch(db, t, now)
+            if branch:
+                view["branch"] = branch
             return view
         view = self._read(work)
         return record | extra | view
+
+    def _task_branch(self, db, t, now):
+        """For the task's page: the steps of the branch it is in now, so that ending this task does not read as ending those. Only reads."""
+        if not t["chat"]:
+            return None
+        c = self._chat(db, f"H-{t['chat']}")
+        listed = self._steps_view(db, c, now)
+        if not listed:
+            return None
+        ids = {number(ref, "T") for s in listed["steps"] for ref in [*s["owned_tasks"], *([s["task"]] if "task" in s else [])]}
+        purpose = self._purpose(db, c)
+        return {"chat": f"H-{c['id']}", "steps": listed, "tasks": {f"T-{i}": self._task_view(db, self.s._task(db, i), now) for i in ids},
+                "purpose": {"text": purpose["text"] if purpose else ""}}
 
     def seen(self, ref, upto, moved=None):
         """moved: called with `before>after` when this read mark is all that was written, so that the screen that made it need not ask for what it shows."""
