@@ -154,6 +154,84 @@ class Endings(Page):
             page.close()
 
 
+    def test_what_was_stopped_without_a_result_card_is_found_in_its_conversation(self):
+        self.c.state()
+        chat, other = self.grow("기록")["기록"], self.grow("다른")["다른"]
+        stopped, running = self.work(chat, "그만둘 일 " + "아주긴제목" * 10), self.work(chat, "하는 일")
+        accepted, finished = self.work(chat, "수락한 일"), self.work(chat, "직접 끝낸 일")
+        elsewhere = self.work(other, "다른 갈래 일")
+        self.c.act(elsewhere, 1, "stop")
+        self.s.done("elm", accepted, 1, "completed", "요약")
+        self.c.act(accepted, 2, "accept")
+        self.s._run(lambda db, now: db.execute("UPDATE tasks SET next_check=? WHERE id=?", (now - 3600, int(finished[2:]))))
+        self.c.act(finished, 1, "finish")
+        page = self.room(f"#task/{stopped}", 344)
+        page.locator(".head button[aria-label$='작업 더보기']").click()
+        page.locator("dialog .menu button", has_text=STOP).click()
+        page.locator("dialog").get_by_role("button", name=STOP).click()
+        page.locator("#toast", has_text="작업을 그만뒀어요").wait_for()
+        for width in (344, 1280):
+            with self.subTest(width=width):
+                page = self.room(f"#chat/{chat}", width)
+                record = page.locator(".ended-record")
+                record.wait_for()
+                self.assertEqual(record.locator("summary").inner_text(), "끝난 작업 기록 2개 · 그만둔 작업 1개")
+                self.assertEqual(record.locator("li:visible").count(), 0)  # folded until asked for
+                record.locator("summary").click()
+                rows = record.locator("li").all_inner_texts()
+                self.assertEqual(sorted(r.split()[0] for r in rows), ["그만둘", "직접"])  # not the accepted one, which has its card, nor another branch's
+                self.assertIn("끝낸 까닭: 사용자가 그만두기로 함", next(r for r in rows if r.startswith("그만둘")))
+                self.assertNotIn("끝낸 까닭", next(r for r in rows if r.startswith("직접")))
+                self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
+                record.get_by_role("link", name="그만둘 일").click()
+                page.get_by_text("끝낸 까닭: 사용자가 그만두기로 함").wait_for()
+                page.close()
+        self.assertEqual([self.c.task(x)["state"] for x in (stopped, running, finished)], ["closed", "open", "closed"])
+        self.assertEqual(sum(x["status"] in ("todo", "doing") for x in self.c.steps("elm", chat)["steps"]), 1)
+
+    def test_the_record_adds_nothing_to_what_is_counted_as_going_on(self):
+        stopped, _ = self.work("H-1", "그만둘 일"), self.work("H-1", "하는 일")
+        self.c.act(stopped, 1, "stop")
+        page = self.room("#chat/H-1", 390)
+        self.assertEqual(page.locator(".ended-record summary").inner_text(), "끝난 작업 기록 1개 · 그만둔 작업 1개")
+        self.assertEqual(page.locator("#strip b").inner_text(), "작업 1")
+        page.locator(".ended-record summary").click()
+        self.assertEqual(page.locator(".ended-record li").count(), 1)
+
+    def test_a_resting_failed_card_leads_to_the_usual_way_of_stopping(self):
+        task = self.work("H-1", "멈춘 카드")
+        self.s.done("elm", task, 1, "not_completed", "합성 실패")
+        self.c.say("H-1", "이건 왜 이래")
+        page = self.room("#chat/H-1", 390)
+        card = page.locator(f"#ask-R-{task}")
+        card.get_by_role("link", name="작업 화면 열기").wait_for()
+        self.assertEqual(card.get_by_role("button", name=STOP).count(), 0)
+        self.assertEqual(page.locator(".ended-record").count(), 0)
+        card.get_by_role("link", name="작업 화면 열기").click()
+        page.locator(".head button[aria-label$='작업 더보기']").click()
+        page.locator("dialog .menu button", has_text=STOP).wait_for()
+        self.assertEqual(self.c.task(task)["state"], "open")
+
+    def test_a_consent_card_stays_beside_what_is_left(self):
+        self.c.state()
+        chat = self.grow("동의")["동의"]
+        ended = self.work(chat, "끝난 일")
+        self.plan(chat, "다음 걸음")
+        self.s.done("elm", ended, 1, "completed", "요약")
+        self.c.act(ended, 2, "accept")
+        soon = datetime.now(timezone.utc) + timedelta(hours=3)
+        self.c.say(chat, "보고해 줘", cards=[])
+        m = self.c.read(chat)["waiting"][-1]["id"]
+        asked = self.c.reply("elm", chat, [m], "네", "taking", "동의할 일", "원문 완료 기준", soon)["task"]["id"]
+        self.classify(asked, "hold")  # only a result that would be reviewed has anything to agree to
+        self.s.done("elm", asked, 1, "completed", "첫 결과", ["원문 근거"])
+        self.c.withdraw_request("elm", asked, "한 곳을 더 고침", 2, "고침", soon)
+        page = self.room(f"#chat/{chat}", 390)
+        page.locator(".steps-left", has_text="다음 걸음").wait_for()
+        page.get_by_role("button", name="검수 없이 받을 범위 고르기").wait_for()
+        self.assertEqual(page.locator(".steps-left").count(), 1)
+
+
 class EndingsWebKit(Endings):
     engine = "webkit"
 

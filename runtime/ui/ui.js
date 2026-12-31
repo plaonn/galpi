@@ -1599,19 +1599,21 @@ function consentDialog(t, offered) {
 const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "✓ 수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요", moved: "다시 맡겼어요", withdrawn: "비서가 검수 요청을 거둠" }; // `expired` beside it: the card ended without an answer, which a page from before reads as withdrawn
 function resultCard(r, data) {
   const t = data.tasks[r.task];
+  // A resting card has no buttons of its own for stopping: the task's page has the usual way.
+  const toTask = (x) => x.view === "failed" && (cardOver(x) || reviewRests(x)) && link("작업 화면 열기", taskHash(x.id));
   if (r.live) return h("div", { class: `decide ${reviewRests(t) ? "rests" : ""}`, id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
     t.chat === data.chat.id && stepsLeft(t, data),
-    resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))));
+    resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))), toTask(t));
   const last = data.results.findLast((x) => x.task === r.task) === r;
   const past = pastCard(`past/${r.task}/${r.turn}${r.expired ? `/${r.after}` : ""}`, [h("b", {}, t.title), h("span", { class: r.verdict === "accepted" && !r.again ? "went-well" : "" }, r.again ? "수락한 뒤 다시 고쳐 달라고 했어요" : r.expired ? "답 없이 끝남" : VERDICT[r.verdict] || (r.failed ? "끝내지 못함" : "끝난 작업이에요"))], r.verdict === "withdrawn" ? "gone" : "",
     ofTask(t), scopeNote(r.contract), r.replacement && link("대체 작업 보기", taskHash(r.replacement)), r.why && (r.expired ? h("p", { class: "dim" }, r.why) : labelled("비서가 검수 요청을 거두고 이어서 진행하기로 했어요: ", r.why)), h("div", { class: "evidence" }, prose(r.summary, "said", "p"), (r.again || r.said) && [h("h3", {}, "고쳐 달라고 한 것"), prose(r.again || r.said, "said", "p")],
       r.check.length > 0 && [h("h3", {}, "확인할 것"), h("ul", {}, r.check.map((c) => h("li", {}, prose(c, "", "span"))))], r.accept_if && [h("h3", {}, "수락 기준"), prose(r.accept_if, "", "p")],
       r.evidence.length > 0 && [h("h3", {}, "근거"), h("ul", {}, r.evidence.map(evidenceItem))]), last && t.chat === data.chat.id && againBox(t));
-  if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t))];
+  if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t), toTask(t))];
   // Said once, under the task that ended last here: the list itself stays beside the conversation.
   const left = last && t.state !== "open" && own(data).done[0]?.id === t.id && stepsLeft(t, data);
-  if (left) return [past, left];
-  return consentOn(r, data) ? [past, consentBox(t)] : past;
+  const consent = consentOn(r, data) && consentBox(t);
+  return consent || left ? [past, consent, left].filter(Boolean) : past;
 }
 /** Is this the card the consent is about: the last result of its task, taken back. */
 const consentOn = (r, data) => r.verdict === "withdrawn" && !r.expired && data.tasks[r.task].report_consent?.result?.turn === r.turn && data.results.findLast((x) => x.task === r.task) === r;
@@ -3720,6 +3722,26 @@ function endsTag(aimed, data = current) {
       if (here) main.querySelector(".tag.ends button")?.focus({ preventScroll: true });
     } }, kept ? "끝내기" : "그대로 두기"));
 }
+/** Work of this conversation that ended and has no card here saying how, so that what was stopped is still found where it was.
+    Folded, and no part of any count. The reason is shown only as the record has it. */
+function endedRecord(data) {
+  const first = data.messages[0]?.id ?? Infinity, whole = data.messages.length < 300; // the result cards that are drawn, as in bubbles
+  const told = (t) => {
+    const r = data.results.findLast((x) => x.task === t.id);
+    return r && ["accepted", "cancelled"].includes(r.verdict) && (r.after >= first || whole);
+  };
+  const ended = own(data).done.filter((t) => !told(t));
+  if (!ended.length) return null;
+  const stopped = ended.filter((t) => t.view === "cancelled").length;
+  return h("div", { class: "ended-record" }, fold(`ended/${data.chat.id}`, `끝난 작업 기록 ${ended.length}개${stopped ? ` · 그만둔 작업 ${stopped}개` : ""}`,
+    h("ul", {}, ended.map((t) => {
+      const why = t.view === "cancelled" && t.past?.find((e) => e.action === "끝냄" && e.outcome === "cancelled")?.text;
+      return h("li", {}, link(t.title, taskHash(t.id)),
+        h("small", {}, `${t.standing_id ? "지속 역할로 전환" : t.view === "cancelled" ? "그만둠" : "완료"} · ${moment(t.closed_at)}`),
+        why && h("small", {}, `끝낸 까닭: ${why}`));
+    }))));
+}
+
 function chatScreen(data, route, bodies) {
   const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)?.id];
   const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
@@ -3768,7 +3790,7 @@ function chatScreen(data, route, bodies) {
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
-      !none && bubbles(data, route.message, bodies), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+      !none && bubbles(data, route.message, bodies), endedRecord(data), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
         unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
 }
 
