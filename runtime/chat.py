@@ -1330,7 +1330,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             ct.check_ids(*messages)
             if review_turn is not None:
                 ct.check_ids(review_turn)
-            ct.require(result in ("answered", "noted", "taking"))
+            ct.require(result in ("answered", "noted", "taking"), 'contract를 쓰는 답의 result는 "answered", "noted", "taking" 중 하나입니다.')
         if review_action is not None or review_turn is not None:
             if review_action not in ("explain", "verify", "revise", "request") or not task or not review_turn or result != "answered" or nothing_left:
                 raise Refused("검수 중인 결과에 답하려면 answered, task, review_action, review_turn을 함께 적으세요.")
@@ -1379,7 +1379,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     if not next_action or not check:
                         raise Refused("확인이나 보완을 이어 갈 next_action과 next_check가 필요합니다.")
                     if contract:
-                        ct.require(check > now)
+                        ct.require(check > now, ct.FUTURE)
                     why = "사용자와 이야기한 결과를 다시 확인" if review_action == "verify" else "사용자가 요청한 보완을 진행"
                     self._take_back(db, now, t, me, review_turn, why, next_action, check, review_action=review_action, messages=ids)
                 for mid in ids:
@@ -1616,10 +1616,19 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
             def again(t):  # a typed retry returns existing work only for the very same statement
                 if contract:
-                    ct.require(report_only == (contract.review == "report"))
+                    ct.require(report_only == (contract.review == "report"), ct.REPORT_MODE)
                     prior = ct.plan_for(db, t["id"])
+                    why = "업무 계약과 실제 기록이 다릅니다. 다시 확인해 주세요."
+                    if t["worker"] == me:  # only my own work is described back to me
+                        differs = [name for name, same in (
+                            ("contract", not prior or prior["plan"] == contract.model_dump()),
+                            ("user_messages", not prior or prior["sources"] == sorted(messages)),
+                            ("goal", t["goal"] == goal), ("done_when", t["done_when"] == done_when), ("parent", t["parent"] == up)) if not same]
+                        why += (f" 같은 요청의 T-{t['id']}이(가) 이미 열려 있"
+                                + (f"고 다음 항목이 다릅니다: {', '.join(differs)}." if prior else "지만 업무 계약 없이 만든 작업입니다.")
+                                + f" 새로 만들지 말고 get_record(T-{t['id']})로 확인해 그 작업을 이어 가세요.")
                     ct.require(prior and prior["plan"] == contract.model_dump() and prior["sources"] == sorted(messages)
-                               and t["goal"] == goal and t["done_when"] == done_when and t["parent"] == up)
+                               and t["goal"] == goal and t["done_when"] == done_when and t["parent"] == up, why)
             same = db.execute("SELECT * FROM tasks t WHERE state='open' AND requester=? AND worker=? AND title=? AND (goal=? OR EXISTS("
                               f"SELECT 1 FROM messages m LEFT JOIN asked a ON a.message=m.id AND a.task=t.id WHERE m.id IN ({marks}) AND (a.task IS NOT NULL OR m.task=t.id)))",
                               (USER, me, title, goal, *messages)).fetchone()
@@ -1642,7 +1651,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 self._put_there(db, now, me, ident, there, proof)
             rv.attach(db, ident, messages)
             if contract:
-                ct.require(check > now)
+                ct.require(check > now, ct.FUTURE)
                 self._plan(db, now, me, ident, self._asked(db, ident), contract, report_only)
             elif report_only:
                 self._plan_report(db, now, me, ident, self._asked(db, ident))
@@ -1682,12 +1691,15 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if t:
                     ct.require(t["worker"] == me)
                 duty = contract.responsibility
-                ct.require(place["who"] == me and (kind == "notice" or duty == "none"))
-                ct.require((duty == "held") == bool(contract.turn) and (duty == "delivered") == bool(contract.warning))
+                ct.require(place["who"] == me)
+                ct.require(kind == "notice" or duty == "none", '질문(kind="question")에는 contract.responsibility="none"만 씁니다.')
+                ct.require((duty == "held") == bool(contract.turn) and (duty == "delivered") == bool(contract.warning),
+                           'contract.turn은 responsibility="held"일 때만, contract.warning은 "delivered"일 때만 적고 그때는 필수입니다.')
                 if duty == "held":
                     self._held_task(db, now, me, place["id"], ref, contract.turn)
                 elif duty != "none":
-                    ct.require(not ref and (duty != "archive" or not place["base"]))
+                    ct.require(not ref, f'responsibility="{duty}" 알림에는 ref를 적지 않습니다. 맡은 작업의 소식이면 "held"와 contract.turn을 쓰세요.')
+                    ct.require(duty != "archive" or not place["base"], "기본 대화는 보관할 수 없어 archive 약속을 둘 수 없습니다.")
                 loose = duty in ("deliver", "archive")
             else:
                 loose = kind == "notice" and not (t and t["state"] == "open") and promises(text) and not self._watched(db, now, me, ref)
@@ -1814,7 +1826,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         proof = ct.parse(ct.Settlement, contract)
         if proof:
             ct.check_ids(message, *([said] if said is not None else []))
-            ct.require(type(seen) is int and seen >= 0)
+            ct.require(type(seen) is int and seen >= 0, "seen에는 my_warnings가 알려 준 0 이상의 정수를 적어 주세요.")
         if how not in SETTLED:
             raise Refused("how는 tracked, done, not_a_promise 중 하나입니다.")
 
@@ -1841,7 +1853,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if proof:
                     audit = db.execute("SELECT data FROM events WHERE ref=? AND action='경고 근거' ORDER BY id DESC LIMIT 1",
                                        (f"message-{message}",)).fetchone()
-                    ct.require(audit and json.loads(audit[0]) == dict(log=last["id"], proof=proof.model_dump(), seen=seen))
+                    ct.require(audit and json.loads(audit[0]) == dict(log=last["id"], proof=proof.model_dump(), seen=seen),
+                               "이미 정리된 표시이고 contract나 seen이 그때 기록과 다릅니다. my_warnings를 다시 읽어 주세요.")
                 if (last["actor"], last["how"], last["reason"], last["ref"]) == (me, how, reason, ref):
                     return answer(False)  # the same call twice
                 raise Refused("이미 정리된 표시입니다. my_warnings를 다시 읽어 주세요.")
@@ -1958,7 +1971,9 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         title = clean("대화 이름", title, False, 60)
         naming = ct.parse(ct.Naming, contract)
         if naming:
-            ct.require(not task and (naming.source == "assistant") == bool(title))
+            ct.require(not task, "task로 기존 대화를 찾을 때는 contract를 빼세요. contract는 새 갈래의 이름에만 씁니다.")
+            ct.require((naming.source == "assistant") == bool(title),
+                       'title을 직접 지으면 contract.source="assistant", title 없이 시작 메시지에서 이름을 따면 "excerpt"입니다.')
         if task and message is not None:
             raise Refused("작업은 이미 부탁받은 대화에 있습니다. task와 message 중 하나만 적어 주세요.")
         if not (title or task or message is not None):
@@ -2679,15 +2694,17 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def record_review_term(self, me, task, turn, term, source_message, quote, quote_start, quote_end,
                            scope="task", result_event=None, reason="", aside_action="", source_event=None, also_unrelated=None):
         """Record one interpretation. Only an independently verifiable command can lift a restriction."""
-        ct.require(term in REVIEW_TERMS and scope in TERM_SCOPES)
+        ct.require(term in REVIEW_TERMS and scope in TERM_SCOPES,
+                   f"term은 {', '.join(sorted(REVIEW_TERMS))} 중 하나, scope는 {', '.join(sorted(TERM_SCOPES))} 중 하나입니다.")
         ct.require((source_message is None) != (source_event is None), "원문 메시지 또는 이벤트 하나를 지정하세요.")
         ct.check_ids(turn, source_event if source_message is None else source_message)
         if result_event is not None:
             ct.check_ids(result_event)
         reason = clean("이유", reason, term == "no_effect", 1000)
         aside_action = clean("별도 행동", aside_action, term == "aside", 300)
-        ct.require(not aside_action or term == "aside")
-        ct.require(also_unrelated is None or term == "no_effect" and isinstance(also_unrelated, dict))
+        ct.require(not aside_action or term == "aside", 'aside_action은 term="aside"일 때만 적습니다.')
+        ct.require(also_unrelated is None or term == "no_effect" and isinstance(also_unrelated, dict),
+                   'also_unrelated는 term="no_effect"일 때만 {T-번호: turn} 형식으로 적습니다.')
 
         def work(db, now):
             self.s._member(me)
@@ -2706,20 +2723,22 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 ct.require(scope == "task" and quote == text and (term != "aside" or src["route"] == "unassigned"),
                            "검수 조건에 변화가 없으면 원문 전체를 no_effect로 기록하세요.")
                 if term == "no_effect" and src["route"] == "unassigned":
-                    ct.require(ref not in (also_unrelated or {}))
+                    ct.require(ref not in (also_unrelated or {}), "also_unrelated에는 task에 적은 작업을 다시 넣지 않습니다.")
                     targets = {ref: turn, **(also_unrelated or {})}
                     receipt = rv.unrelated(self.s, db, now, me, src, targets, reason)
                     return receipt | dict(task=ref, term=term, scope=scope, targets=targets,
                                           review_terms=self._review_terms_view(db, t, me))
-                ct.require(also_unrelated is None)
+                ct.require(also_unrelated is None,
+                           'also_unrelated는 어느 작업에도 배정되지 않은 원문을 term="no_effect"로 기록할 때만 씁니다.')
             elif source_event:
-                ct.require(term == "hold" and scope == "task" and quote == text)
+                ct.require(term == "hold" and scope == "task" and quote == text,
+                           'source_event 원문은 term="hold", scope="task", quote=원문 전체로만 기록합니다.')
             else:
                 m = db.execute("SELECT * FROM messages WHERE id=?", (source_message,)).fetchone()
                 if term == "release" or not (m["contact"] or m["about"]):
                     self._check_quote_message(db, m, quote, quote_start, quote_end, within_quotes=term == "hold" and scope == "task")
                 else:
-                    ct.require(quote == text and scope == "task")
+                    ct.require(quote == text and scope == "task", '질문·결정에 답한 원문은 quote=원문 전체, scope="task"로 기록합니다.')
                 if term == "release":
                     self._message_bound_to_task(db, t, m)
                     self._current_instruction(db, t, m, binding.get("result_event"))
@@ -3033,7 +3052,10 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         naming, aim = ct.parse(ct.Naming, contract), wanted_purpose(purpose)
         ct.require(not aim or me != USER)
         if naming:
-            ct.require(me != USER and naming.source == "assistant" and title.strip())
+            ct.require(me != USER)
+            ct.require(title.strip(), "contract는 제목을 바꿀 때만 씁니다. purpose만 바꾸거나 보관·다시 열기만 하면 contract를 빼고, "
+                       "제목도 바꾸면 title을 함께 적어 다시 호출하세요.")
+            ct.require(naming.source == "assistant", 'change_chat에서 제목을 바꿀 때는 contract.source="assistant"여야 합니다.')
         title, despite, seen = clean("대화 이름", title, False, 60), {int(i) for i in unanswered}, None if seen is None else int(seen)
 
         def work(db, now):
