@@ -38,14 +38,15 @@ ROAD = """(road) => {
 class Walk(Page):
     PURPOSE = "합성 여행을 무리 없이 다녀오기 " * 8
 
-    def branch(self, many=30, doing=20):
+    def branch(self, many=30, doing=20, purpose=True, name="여행"):
         self.c.state()
-        branch = self.grow("여행")["여행"]
+        branch = self.grow(name)[name]
         out = self.c.steps("elm", branch)
         add = [{"do": "add", "text": f"걸음 {n} " + "긴설명" * 20, **({"status": "done", "evidence": "합성"} if n < doing else {})} for n in range(1, many + 1)]
         self.c.change_steps("elm", branch, out["version"], "계획", add)
         self.status(branch, doing, "doing")
-        self.c.set_purpose(branch, self.PURPOSE.strip(), 0)
+        if purpose:
+            self.c.set_purpose(branch, self.PURPOSE.strip(), 0)
         return branch
 
     def step(self, branch, n):
@@ -435,6 +436,39 @@ class Walk(Page):
             if os.environ.get("GALPI_WALK_SCREENSHOTS") and (panel == 317 or width == 390):
                 page.screenshot(path=f"{os.environ['GALPI_WALK_SCREENSHOTS']}/{'desktop' if width == 1280 else 'mobile'}.png")
             page.context.close()
+
+    def test_unwritten_purpose_opens_the_dialog_by_tap_and_click(self):
+        for n, (width, tap) in enumerate(((1280, False), (390, True), (317, True), (300, True))):
+            branch = self.branch(purpose=False, name=f"빈 갈래 {n}")
+            page = self.open(branch, width)
+            self.assertEqual(page.locator(".walk-purpose").count(), 0)
+            empty = page.locator(".walk-purpose-empty")
+            empty.wait_for()
+            self.assertIn("미작성", empty.inner_text())
+            self.assertGreaterEqual(empty.bounding_box()["height"], 44)
+            self.assertEqual(page.locator(".by-step").evaluate("e => e.scrollWidth - e.clientWidth"), 0)
+            if os.environ.get("GALPI_WALK_SCREENSHOTS") and width in (317, 1280):
+                page.screenshot(path=f"{os.environ['GALPI_WALK_SCREENSHOTS']}/unwritten-{width}.png")
+            if tap:
+                empty.tap()
+            else:
+                empty.click()
+            self.assertEqual(page.locator("#dialog-title").inner_text(), "지향점 (선택)")
+            page.locator("dialog textarea").fill("합성 목표를 직접 적기")
+            page.get_by_role("button", name="저장").click()
+            page.locator(".walk-purpose").wait_for()
+            self.assertIn("합성 목표를 직접 적기", page.locator(".walk-purpose").inner_text())
+            self.assertEqual(page.locator(".walk-purpose-empty").count(), 0)
+            page.context.close()
+
+    def test_archived_branch_without_purpose_shows_no_action(self):
+        branch = self.branch(purpose=False)
+        self.c.change("user", branch, archived=True, anyway=True)
+        page = self.open(branch, 1280)
+        page.locator(".progress-steps").wait_for()
+        self.assertEqual(page.locator(".walk-purpose-empty").count(), 0)
+        self.assertEqual(page.locator(".walk-purpose").count(), 0)
+        page.context.close()
 
     def test_mixed_sequences_sort_only_inside_each_group(self):
         self.c.state()

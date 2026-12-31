@@ -176,7 +176,7 @@ class OffTheLoop(unittest.TestCase):
         waiting.join(PATIENCE)
         self.assertNotEqual(woken[0]["v"], v)
         tools = served.session(lambda session: session.list_tools()).tools
-        self.assertEqual(len(tools), 41)
+        self.assertEqual(len(tools), 45)
 
         self.assertTrue(held.thread.is_alive())  # all of that happened while the tool was still inside
         records.released.set()

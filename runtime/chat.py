@@ -61,7 +61,7 @@ from kept import Told
 from branches import SHOWN_UNCONFIRMED, Branches
 from work_view import WorkView
 from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
-from files import SCHEMA as FILES, Files
+from files import SCHEMA as FILES, Files, prepare_uploads
 from purpose import NOTE as PURPOSE_NOTE, Purposes, told as told_purpose, wanted as wanted_purpose
 from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
 from store import CARD, ENDED, EXPIRED, KST, NOT_DONE, SUCCEEDED, TOOK, REPLY_STALL, RESULT_WINDOW, UNACKED_STALL, USER, Refused, clean, ended_after, message_boundary, number, seconds, stamp, task_ref
@@ -307,6 +307,7 @@ def prepare(db):
     db.executescript(FILES)
     db.execute("BEGIN IMMEDIATE")  # all of it or nothing
     try:
+        prepare_uploads(db)
         for table in ("chats", "tasks"):
             name = "parent" if table == "chats" else "chat"
             if name not in {c["name"] for c in db.execute(f"PRAGMA table_info({table})")}:
@@ -535,6 +536,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         """registered: who -> the authenticated registration that name stands for now, for attached files. Without it none can be put in or read.
         journal, journal_key, checkpoint: the folder of the files' journal, its key, and independent signed checkpoint when kept outside data."""
         self.s, self.registered = store, registered or (lambda who: None)
+        self._pending_chunks = {}
         self.journal_at, self.journal_key, self.checkpoint_at = journal, journal_key, checkpoint
         with closing(store._connect()) as db:
             prepare(db)
@@ -543,11 +545,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         store.on_reassign = self._follow
         store.on_succeed = self._follow_succeed
 
-    def _run(self, work, told=None):
+    def _run(self, work, told=None, *, quiet=False):
         def ready(db, now):
             self._follow(db, now)
             return work(db, now)
-        return self.s._run(ready, told)
+        return self.s._run(ready, told, quiet=True) if quiet else self.s._run(ready, told)
 
     def _read(self, work):
         """For the screens. See Store.read."""
@@ -1331,7 +1333,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         return self.s._look(work)
 
     def reply(self, me, chat, messages, text, result, title="", done_when="", next_check=None, next_action="", task="", nothing_left=False, report_only=False, review_action=None, review_turn=None,
-              *, destination="", contract=None):
+              *, destination="", contract=None, files=None, request_key=None, presented=None):
         contract = ct.parse(ct.Reply, contract)
         if contract:
             ct.check_ids(*messages)
@@ -1351,6 +1353,9 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         next_action, check = clean("다음 행동", next_action, False, 1000), seconds(next_check)
         if taking and not check:
             raise Refused("언제까지 결과나 상황을 알릴지 next_check에 적어 주세요. 그 시각이 지나면 사용자에게 멈춘 일로 보입니다.")
+        request = ["reply", messages, text, result, title, done_when, check, next_action, task, nothing_left,
+                   report_only, review_action, review_turn, destination,
+                   contract.model_dump(mode="json") if contract else None]
 
         def work(db, now):
             c = self._chat(db, chat)
@@ -1446,6 +1451,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             if contract and not said:
                 self.s._log(db, now, me, f"H-{c['id']}", "확인 계약", messages=[m["id"] for m in asked], contract=contract.model_dump())
             received = self._message_contract(db, now, me, c["id"], said, contract)
+            if files:
+                received["message"] = said
             if contract and contract.responsibility == "none" and promises(text):
                 received["hint"] = "나중에 할 일이 있다면 작업과 연결하세요."
             elif contract is None and loose and not nothing_left:  # which work it may have been about: told beside the delivered answer
@@ -1461,7 +1468,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 {"task_chat": f"H-{there['id']}"} if there and made else {}) | (
                 {"still_to_choose": rest | {"next": "사용자가 이 선택지 그대로 다시 고를 수 있습니다. 이야기한 내용과 맞지 않으면 지금 withdraw_decision으로 바꾸세요."}} if rest else {}) | self._resting_reviews(db, c, me) | self._ended_here(db, me, c["id"])
 
-        return self._run(work)
+        return self._send_files(work, me, presented, chat, files, request_key, request)
 
     def _revision_source(self, db, t, m):
         """A correction can be unscoped, but cannot consume another card or task's words."""
@@ -1654,7 +1661,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         return self._run(work)
 
-    def contact(self, me, kind, about, text, ref="", repeat_reason="", chat="", contract=None, asks=None, replaces=""):
+    def contact(self, me, kind, about, text, ref="", repeat_reason="", chat="", contract=None, asks=None, replaces="",
+                *, files=None, request_key=None, presented=None):
         """Ask or tell the user here, unless it was asked or told before. What is about my task goes to the conversation it belongs to.
         asks: answer, or permission for something to be done; left out it is taken for a permission. replaces: my question that never got the user's own answer."""
         self._known(asks, ("answer", "permission"))
@@ -1664,11 +1672,12 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             raise Refused("권한은 그 일을 맡은 작업의 T-번호를 ref에 적고 물으세요.")
         old = f"C-{number(replaces, 'C')}" if replaces else ""
         contract = ct.parse(ct.Notice, contract)
-        went = []
+        request = ["contact", kind, about, text, ref, repeat_reason, asks, replaces, contract.model_dump(mode="json") if contract else None]
 
-        with closing(self.s._connect()) as db:
-            if chat and self._chat(db, chat)["who"] != me:
-                raise Refused("내 대화에만 보낼 수 있습니다.")
+        if files is None and request_key is None:
+            with closing(self.s._connect()) as db:
+                if chat and self._chat(db, chat)["who"] != me:
+                    raise Refused("내 대화에만 보낼 수 있습니다.")
 
         def send(db, now, ident):
             place, task, t = self._chat(db, chat) if chat else None, None, None
@@ -1696,13 +1705,16 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 loose = kind == "notice" and not (t and t["state"] == "open") and promises(text) and not self._watched(db, now, me, ref)
             said = self._post(db, now, place, me, text.strip(), task, ident, loose=int(loose))
             received = self._message_contract(db, now, me, place["id"], said, contract)
+            if files:
+                received["message"] = said
             if kind == "question":
                 self._asks_anew(db, now, me, ident, old, asks, repeat_reason, place["id"])
-            went.append({"chat": f"H-{place['id']}"} | received | ({"flagged": {"message": said, "next": FLAGGED.format(NO_TOOL)}} if loose else {}))
+            return {"chat": f"H-{place['id']}"} | received | ({"flagged": {"message": said, "next": FLAGGED.format(NO_TOOL)}} if loose else {})
 
-        self._run(lambda db, now: None)  # the base conversation exists from here on
-        out = self.s.contact_user(me, kind, about, text, ref, repeat_reason or (f"{old} 질문을 새로 물음" if old else ""), then=send)
-        return out | (went[0] if went else {})
+        def run(work):
+            return self._send_files(work, me, presented, chat, files, request_key, request)
+
+        return self.s.contact_user(me, kind, about, text, ref, repeat_reason or (f"{old} 질문을 새로 물음" if old else ""), then=send, run=run)
 
     def _asks_anew(self, db, now, me, ident, old, asks, why, chat):
         """Ties a new question to the one it comes after: the one that was named, or my last one about the same thing that never got the user's own answer."""
@@ -3853,7 +3865,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 ends += [t["handed_at"] + wait + 1 for wait in (REPLY_STALL, UNACKED_STALL)
                          if t["handed_at"] is not None and now - t["handed_at"] <= wait]
         if staged:
-            ends.append(db.execute("SELECT MIN(expires_at) FROM files WHERE chat=? AND state='staged' AND expires_at>?", (chat, now)).fetchone()[0])
+            ends.append(db.execute("SELECT MIN(expires_at) FROM files WHERE chat=? AND source='user' AND state='staged' AND expires_at>?", (chat, now)).fetchone()[0])
         return min((e for e in ends if e is not None), default=None)
 
     def view_signals(self, chats):

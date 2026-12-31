@@ -162,7 +162,7 @@ class Live(unittest.TestCase):
 
     def test_public_tool_inputs_and_review_v2(self):
         tools = {t.name: t for t in self.call("elm")}
-        self.assertEqual(len(tools), 41)
+        self.assertEqual(len(tools), 45)
         self.assertEqual(sorted(tools["request_report_consent"].inputSchema["properties"]), ["task", "text", "turn"])
         review = tools["record_review_term"].inputSchema
         self.assertIn("source_message", review["required"])
@@ -238,7 +238,7 @@ class Live(unittest.TestCase):
 
     def test_every_tool_is_described(self):
         tools = self.call("lark")
-        self.assertEqual(len(tools), 41)
+        self.assertEqual(len(tools), 45)
         self.assertTrue(all(t.description for t in tools))
 
     def test_endpoint_needs_a_registered_token_and_known_host(self):
@@ -743,7 +743,7 @@ class Live(unittest.TestCase):
 
     def test_hints_reach_the_app(self):
         tools = self.call("elm")
-        self.assertEqual(len(tools), 41)
+        self.assertEqual(len(tools), 45)
         for t in tools:
             sent = t.annotations.model_dump(exclude_none=True)
             self.assertEqual(set(sent), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}, t.name)

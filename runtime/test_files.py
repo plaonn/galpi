@@ -850,11 +850,12 @@ class Served(unittest.TestCase):
         self.assertTrue(self.call("lark", ("read_attachment", {"file": ident}))[0].isError)
         self.assertEqual(self.send(client, "share/" + ident, who="lark", on="yes").status_code, 400)
 
-    def test_the_tools_only_read_and_none_puts_a_file_in(self):
+    def test_readers_and_separate_draft_tools(self):
         tools = {t.name: t for t in self.call("elm")}
         for name in ("list_attachments", "read_attachment"):
             self.assertEqual((tools[name].annotations.readOnlyHint, tools[name].annotations.destructiveHint), (True, False))
-        self.assertEqual(sorted(n for n in tools if "attach" in n or "file" in n or "upload" in n), ["list_attachments", "read_attachment"])
+        self.assertEqual(sorted(n for n in tools if "attach" in n or "file" in n or "upload" in n),
+                         ["abort_upload", "append_upload", "finish_upload", "list_attachments", "prepare_upload", "read_attachment"])
         self.assertIsNone(tools["read_attachment"].outputSchema)
 
     def test_only_the_owners_page_deletes_and_nothing_is_read_after(self):

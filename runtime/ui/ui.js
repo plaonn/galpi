@@ -315,14 +315,39 @@ function carry(id, key) {
   if (key.startsWith("new/")) keepFresh(key.slice(4), both); else drafts.set(key, both);
   keepFresh(id, "");
 }
-/** At once, before the server is asked anything: there is nothing to ask. */
-function startNew(id) {
+/** At once, before the server is asked anything: there is nothing to ask. type: also put the keyboard in its box. */
+function startNew(id, type = true) {
   saveViewPlace();
   if (dialog.open) dialog.close();
   if (location.hash !== newHash(id)) location.hash = newHash(id);
   current = null;
   draw(true);
-  main.querySelector(".composer textarea")?.focus();
+  if (type) main.querySelector(".composer textarea")?.focus();
+}
+
+/* ---------- the writing box of a branch the user goes into ---------- */
+
+// Only where a key press writes and nothing covers the screen for it: a mouse as the main pointer and no touch screen,
+// or, with a touch screen beside it, only when the way in was by keyboard. Never by the width of the window.
+const finePointer = matchMedia("(hover: hover) and (pointer: fine)"), anyTouch = matchMedia("(any-pointer: coarse)");
+let lastInput = null, entering = null; // entering: { key, until } while the box of the branch gone into is not there yet
+const mayType = () => finePointer.matches && lastInput !== "touch" && lastInput !== "pen" && (!anyTouch.matches || lastInput === "keys");
+addEventListener("pointerdown", (e) => { lastInput = e.pointerType || "mouse"; entering = null; }, true); // gone on to something else
+addEventListener("keydown", (e) => { lastInput = "keys"; entering = null; }, true);
+/** The user asked to go into this conversation. A link to one message or card is for reading it. */
+function enter(hash) {
+  const r = routeOfHash(hash);
+  if (r.screen === "chat" && !r.message && r.key !== route().key && mayType()) entering = { key: r.key, until: Date.now() + 10_000 };
+}
+/** Once, when the conversation is on the screen as the server has it. Nothing already under the hands is taken over. */
+function landEntry() {
+  if (!entering || route().key !== entering.key) return;
+  const box = main.querySelector("form.composer:not([data-early]) textarea:not([disabled])");
+  if (!box && Date.now() < entering.until) return;
+  const late = Date.now() >= entering.until;
+  entering = null;
+  if (late || dialog.open || document.querySelector(":popover-open") || mobileListOpen || $("drop") || !getSelection().isCollapsed) return;
+  if (!document.activeElement?.matches("input, textarea, select, [contenteditable]")) box.focus({ preventScroll: true });
 }
 
 /* ---------- helpers ---------- */
@@ -1080,7 +1105,7 @@ function tray(c, staged, coming) {
     h("p", { class: "dim" }, `보내면 ${c.who}만 읽을 수 있어요. 함께 보낼 말을 적어 주세요.`));
 }
 /** A file on a message: a compact thumbnail card when it is a safe still picture, or an icon card with name and size.
- * The original is never fetched by drawing the conversation: only when the user opens or saves it. */
+ * Only bounded thumbnails load automatically. */
 function fileItem(f) {
   if (f.deleted || f.locked) forget(f.id);
   if (f.locked) return h("li", { class: "file-card gone" }, h("span", { class: "warn" }, "서버가 첨부 기록을 확인하지 못해 지금은 열 수 없어요"));
@@ -3035,9 +3060,36 @@ const rule = (line) => { if (!line || !/^[\s|:-]+$/.test(line) || !line.includes
 /** What may be wider than the screen moves sideways by itself, by finger, wheel and keyboard. */
 const sideways = (css, label, kids) => h("div", { class: `md-wide ${css}`, tabIndex: 0, role: "group", "aria-label": label }, kids);
 
+// A bounded local lexer. It creates text nodes only and leaves unknown languages plain.
+function codeColour(kind, code, target) {
+  const lang = kind.toLowerCase().split(/\s/)[0];
+  const words = {
+    javascript: "const let var function return if else for while class new async await throw try catch import export from true false null undefined",
+    python: "def class return if elif else for while in is not and or import from as try except finally raise with async await True False None pass lambda yield",
+    json: "true false null", bash: "if then else fi for do done in function local export return",
+  };
+  const aliases = { js: "javascript", jsx: "javascript", ts: "javascript", typescript: "javascript", py: "python", sh: "bash", shell: "bash" };
+  const name = Object.hasOwn(aliases, lang) ? aliases[lang] : lang;
+  const keywords = Object.hasOwn(words, name) ? words[name] : null;
+  if (!keywords || code.length > 20000) return;
+  const set = new Set(keywords.split(" "));
+  const tokens = /(?:\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
+  let at = 0, match;
+  target.textContent = "";
+  while ((match = tokens.exec(code))) {
+    const value = match[0];
+    target.append(document.createTextNode(code.slice(at, match.index)));
+    const type = /^(?:\/\/|\/\*|#)/.test(value) ? "comment" : /^["'`]/.test(value) ? "string" : /^\d/.test(value) ? "number" : set.has(value) ? "keyword" : "";
+    target.append(type ? h("span", { class: `code-${type}` }, value) : document.createTextNode(value));
+    at = tokens.lastIndex;
+  }
+  target.append(document.createTextNode(code.slice(at)));
+}
+
 /** A block of code under a line of its own with what language it is and a button. The button has no text in the page, so what is selected, copied or looked for is only what was written. */
 function fenced(kind, code) {
   const text = h("code", {}, code);
+  codeColour(kind, code, text);
   return h("div", { class: "md-fence" }, h("div", { class: "md-bar" }, h("span", { class: "md-kind" }, kind), code && h("button", { class: "md-copy", type: "button", "aria-label": "코드 복사", onclick: () => copyCode(code, text) })),
     sideways("md-code", "코드", h("pre", {}, text)));
 }
@@ -3257,19 +3309,20 @@ function bubbles(data, target, bodies) {
     const carded = [...data.decisions, ...data.results].findLast((x) => x.after >= m.id && x.after < (messages[i + 1]?.id ?? Infinity));
     subject = carded ? carded.task : m.how === "taken" && !became ? null : m.task || subject;
     const back = m.asks_about && (data.decisions.find((d) => d.id === m.asks_about)?.title || "질문");
+    const attachments = m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem));
     if (question) {
-      items.push(h("li", { class: `asked ${question.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
+      items.push(h("li", { class: `asked ${question.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, questionCard(question, tasks[m.task], `say/${here}`), attachments, h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))))), ...beside);
       continue;
     }
     const gone = !mine && m.contact && data.withdrawn_questions?.find((q) => q.id === m.contact);
     if (gone) {
-      items.push(h("li", { class: `asked ${gone.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
+      items.push(h("li", { class: `asked ${gone.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id }, goneQuestion(gone, tasks[m.task]), attachments, h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
     const answered = !mine && m.contact && answeredBy.get(m.contact);
     if (answered) {
       items.push(h("li", { class: `asked ${answered.permission ? "permission-card" : ""} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
-        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+        m.previews?.map((p) => replyLink(here, p)), answeredQuestion(answered, tasks[m.task]), attachments,
         h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at)))), branches(m, tasks, here)), ...beside);
       continue;
     }
@@ -3278,7 +3331,7 @@ function bubbles(data, target, bodies) {
     if (open && !m.auto && (mine || m.from === data.chat.who)) swipeReplies.set(body, () => selectReply(here, m));
     items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
       h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), body,
-      m.files && h("ul", { class: "files", "aria-label": "첨부" }, m.files.map(fileItem)),
+      attachments,
       !mine && data.ended_questions.includes(m.contact) && h("p", { class: "fate" }, "끝난 일의 질문이라 답하지 않아도 돼요"),
       h("div", { class: "meta" }, h("time", {}, clock(new Date(m.at))), heard(m),
         adjacent && replyLink(here, m.previews[0], true),
@@ -3377,7 +3430,13 @@ const loadingPanelBody = (c, closer) => [h("div", { class: "panel-head" }, h("di
 /** Read-only task card for cached preview: identical outer geometry, no stale action buttons or links. */
 function earlyTaskItem(t, data) { return unverified(taskItem(t, data)); }
 /** What the branch is after, kept below the steps however far they are scrolled. */
-const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+const purposeFoot = (data, readonly = false) => {
+  if (!walks(data)) return null;
+  if (data.purpose?.text) return h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+  // Unwritten: a plain button that opens the same purposeDialog, never a purpose written for the user.
+  if (readonly || data.chat.archived || current?.chat?.id !== data.chat.id) return null;
+  return h("button", { class: "walk-purpose-empty", type: "button", onclick: () => purposeDialog(data.chat) }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, PURPOSE), " 미작성 ", h("span", { class: "walk-purpose-action" }, "· 적기")));
+};
 function taskList(data, readonly = false) {
   const { busy, done } = own(data), left = loose(data);
   const questionList = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: `link ${q.permission ? "permission-card" : ""}`, type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
@@ -3504,7 +3563,7 @@ function paintRoad(road, it) {
 /** The list of steps with what the branch is after below it, and the road that leads there, in the colour of the assistant. */
 function walkRoad(data, readonly = false) {
   const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data, readonly);
-  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
+  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data, readonly), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
   if (own?.line) road.style.setProperty("--hue", own.line);
   const watch = new ResizeObserver(() => paintSoon(road, true)); // also when it first comes on the screen
   roads.set(road, { watch, frame: 0, spots: null });
@@ -3623,19 +3682,19 @@ function newScreen({ id }) {
       if (err.left?.chat) { // these words are not in it: they stay here, for a branch of their own
         if (sprouts[id]) sprouts[id].once = newOnce();
         try { localStorage.setItem(FRESH, JSON.stringify(sprouts)); } catch { /* until the page is closed */ }
-        err.way = ["열린 갈래 보기", () => { location.hash = chatHash(err.left.chat); }];
+        err.way = ["열린 갈래 보기", () => { enter(chatHash(err.left.chat)); location.hash = chatHash(err.left.chat); }];
       }
       throw err;
     }
   };
   const go = (to, label, target) => h("p", { class: "foot-note" }, h("span", {}, label), button(drafts.get(key)?.trim() ? `쓰던 글을 가지고 ${to}` : to, target, "small"));
-  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); replaceRoute(chatHash(there)); })
+  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); enter(chatHash(there)); replaceRoute(chatHash(there)); })
     : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); replaceRoute(newHash(above.id)); })
       : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
         : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
           : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
             keepFresh(id, "");
-            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { navigateTo(chatHash(out.id), { origin: "new" }); }]);
+            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { enter(chatHash(out.id)); navigateTo(chatHash(out.id), { origin: "new" }); }]);
           } }));
   return [branchHead(newName(o), headTop(above), null, cameFrom, rootAvatarLink(above.who)),
     h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
@@ -4431,7 +4490,7 @@ function adoptDialog(tasks, chosenAlready = false) {
 function branchDialog(who, m) {
   const title = h("input", { maxLength: 60, placeholder: "비우면 자동으로 붙어요", "data-focus": true });
   return openDialog("갈래로 이어가기", "갈래 만들기", [h("blockquote", { class: "from" }, m.text), h("p", { class: "dim" }, "이 말부터 따로 이어 가는 대화예요. 원래 대화는 그대로 있고 언제든 돌아갈 수 있어요."), field("이름", title)],
-    () => api("chats", { naming: 1, who, message: m.id, title: title.value }), (out) => { location.hash = chatHash(out.id); });
+    () => api("chats", { naming: 1, who, message: m.id, title: title.value }), (out) => { enter(chatHash(out.id)); location.hash = chatHash(out.id); });
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
@@ -4511,7 +4570,7 @@ function projectsDialog(who) {
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, `${who}의 프로젝트`),
     h("p", { class: "dim" }, "새 대화를 시작하거나 프로젝트를 선택하세요."),
     button("새 갈래 시작하기", () => startNew(state.chats.find((c) => c.who === who && c.base).id)),
-    own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
+    own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), enter(chatHash(p.open[0])), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
       h("small", {}, p.open.length ? "열린 갈래로 가기" : sprouts[p.id] ? "쓰던 글 이어 쓰기" : "빈 갈래로 시작", p.guide && " · 지침 있음")),
     h("button", { type: "button", class: "edit", "aria-label": `‘${p.name}’ 프로젝트 고치기`, onclick: () => projectDialog(who, p) }, "고치기"), pastOf(p))),
     button("+ 프로젝트 등록", () => projectDialog(who)), button("닫기", () => dialog.close())));
@@ -5199,7 +5258,8 @@ function setMobileListOpen(open, opts = {}) {
   }
 }
 
-// A touch belongs to either a reply bubble or the conversation drawer, never both.
+// A touch belongs to either a reply bubble or the conversation drawer, never both: leftward on a
+// replyable bubble answers it, rightward anywhere in the conversation opens the drawer.
 // Scoped touch-action: pan-y pinch-zoom preserves native vertical scrolling and pinch;
 // pointer capture engages only after horizontal axis lock, with rAF transforms,
 // velocity/distance thresholds, resisted bubble motion, and interruptible settle.
@@ -5209,10 +5269,15 @@ let syncActiveSwipe = () => {};
   const activePointers = new Set();
   const side = $("sidebar"), edge = 24, lock = 8, replyAt = 56, replyMaxExtra = 40;
   const replyFlickMin = 28, replyFlickV = 0.28, drawerFlickMin = 45, drawerFlickV = 0.28;
+  const holdFor = 500; // a finger resting this long is a long press (menu, selection), not the start of a swipe
   const blocked = "a,button,input,textarea,select,summary,[contenteditable],[role=button],.md-wide,.files";
   const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const drawerWidth = () => innerWidth || 390;
   const drawerAt = () => Math.min(80, Math.round(drawerWidth() * 0.25));
+  const zoomed = () => (window.visualViewport?.scale || 1) > 1.01; // zoomed in, a sideways drag is for looking around
+  window.visualViewport?.addEventListener("resize", () => document.body.classList.toggle("zoomed", zoomed()));
+  const needsDrawer = (g) => g.kind === "open" || g.kind === "close"; // "pending": no direction yet
+  const editing = (t) => Boolean(document.activeElement?.matches("textarea, input, [contenteditable]") && document.activeElement.contains(t));
 
   function horizontalContent(el, stop) {
     for (let p = el; p && p !== stop; p = p.parentElement) {
@@ -5235,7 +5300,7 @@ let syncActiveSwipe = () => {};
   function cleanBubble(b) {
     if (!b) return;
     b.style.transform = "";
-    b.classList.remove("swipe-reply", "swipe-left", "swipe-ready", "swipe-settling");
+    b.classList.remove("swipe-reply", "swipe-ready", "swipe-settling");
   }
 
   function abortBubbleSettle() {
@@ -5285,7 +5350,7 @@ let syncActiveSwipe = () => {};
       cleanBubble(g.bubble);
       const live = liveBubble(g);
       if (live && live !== g.bubble) cleanBubble(live);
-    } else {
+    } else if (needsDrawer(g)) {
       side.classList.remove("swipe-settling");
       side.style.transform = "";
       document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
@@ -5323,10 +5388,9 @@ let syncActiveSwipe = () => {};
         ? g.effDx
         : Math.sign(g.effDx) * (replyAt + ((abs - replyAt) * replyMaxExtra) / (abs - replyAt + replyMaxExtra));
       b.classList.add("swipe-reply");
-      b.classList.toggle("swipe-left", g.effDx < 0);
       b.classList.toggle("swipe-ready", abs >= replyAt);
       b.style.transform = `translate3d(${dist.toFixed(1)}px, 0, 0)`;
-    } else {
+    } else if (needsDrawer(g)) {
       const w = drawerWidth();
       g.pos = Math.max(-w, Math.min(0, g.baseTx + g.dx));
       side.style.transform = `translate3d(${g.pos.toFixed(1)}px, 0, 0)`;
@@ -5392,7 +5456,7 @@ let syncActiveSwipe = () => {};
     if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
     const g = gesture;
     if (!g) return;
-    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
+    if ((needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
     if (g.kind === "reply") {
       const prev = g.bubble;
       const live = liveBubble(g);
@@ -5407,7 +5471,7 @@ let syncActiveSwipe = () => {};
     activePointers.add(e.pointerId);
     suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
     if (activePointers.size > 1 || gesture) { cancel(); return; }
-    if (route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    if (!["chat", "new"].includes(route().screen) || dialog.open || !getSelection().isCollapsed) return;
     const target = e.target instanceof Element ? e.target : e.target?.parentElement;
     if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
 
@@ -5430,25 +5494,27 @@ let syncActiveSwipe = () => {};
     }
 
     const inSide = phone.matches && mobileListOpen && side.contains(target);
-    const interactive = target.closest(blocked);
-    // The row link is the body of the close gesture; all other controls keep their own press.
-    if (interactive && !(inSide && interactive.matches("a.chat-row"))) return;
-
-    const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
-    if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
-    if (!phone.matches && !bubble) return;
-    if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
-    if (horizontalContent(target, inSide ? side : main)) return;
+    let bubble = null, canOpen = false;
+    if (inSide) {
+      // The row link is the body of the close gesture; all other controls keep their own press.
+      const interactive = target.closest(blocked);
+      if ((interactive && !interactive.matches("a.chat-row")) || horizontalContent(target, side)) return;
+    } else {
+      // What scrolls sideways itself, and the text being typed, keep the drag in both directions.
+      if (mobileListOpen || !main.contains(target) || editing(target) || horizontalContent(target, main)) return;
+      canOpen = phone.matches && !zoomed();
+      const under = target.closest(".message > .bubble");
+      if (under && swipeReplies.has(under) && !target.closest(blocked)) bubble = under;
+      if (!bubble && !canOpen) return;
+    }
 
     if (bubble) abortBubbleSettle();
-    const kind = inSide ? "close" : bubble ? "reply" : "open";
-    const baseTx = kind === "open" ? -drawerWidth() : 0;
     const msgId = bubble?.closest("li.message[data-message]")?.dataset.message || null;
     const now = e.timeStamp || performance.now();
     gesture = {
-      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
-      dx: 0, effDx: 0, baseTx, pos: baseTx,
-      kind, caught: false, bubble: bubble || null, msgId,
+      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY, at: now,
+      dx: 0, effDx: 0, baseTx: 0, pos: 0,
+      kind: inSide ? "close" : "pending", caught: false, bubble, canOpen, msgId,
       captureEl: inSide ? side : main, captured: false, locked: false,
       rafId: 0, samples: [{ x: e.clientX, t: now }],
     };
@@ -5458,25 +5524,38 @@ let syncActiveSwipe = () => {};
     if (e.pointerType !== "touch") return;
     const g = gesture;
     if (!g || e.pointerId !== g.id) return;
-    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    if ((needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     const now = e.timeStamp || performance.now();
     pushSample(g, e.clientX, now);
     if (!g.locked) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return;
       if (Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
-      if (!g.caught && ((g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0))) { cancel(); return; }
+      if (!g.caught) {
+        // The first direction decides what this touch is, and turning back later does not change it.
+        if (now - g.at > holdFor) { cancel(); return; }
+        if (g.kind === "close") {
+          if (dx > 0) { cancel(); return; }
+        } else if (dx < 0 && swipeReplies.has(liveBubble(g))) {
+          g.kind = "reply";
+        } else if (dx > 0 && g.canOpen && phone.matches && !mobileListOpen) {
+          g.kind = "open";
+          g.baseTx = g.pos = -drawerWidth();
+        } else { cancel(); return; }
+      }
       g.locked = true;
       try { g.captureEl?.setPointerCapture?.(e.pointerId); g.captured = true; } catch {}
       if (g.kind === "open" && !mobileListOpen) document.body.classList.add("mobile-list-preview");
       if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
     }
     g.dx = dx;
-    // The dead zone is taken off on whichever side the finger is now, so flicking back past the start
-    // needs as much travel as the first direction did.
-    g.effDx = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
+    // The dead zone is taken off on whichever side the finger is now. A reply only ever follows leftward.
+    const eff = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
+    g.effDx = g.kind === "reply" ? Math.min(0, eff) : eff;
     scheduleVisual(g);
   }, { passive: true });
+  // A long press that brought up a menu is not a swipe that has yet to begin.
+  document.addEventListener("contextmenu", () => { if (gesture && !gesture.locked && !gesture.caught) cancel(); }, true);
 
   // touch-action keeps the page from moving sideways, but a quick swipe can still become a fling that
   // swallows the next tap (seen on Linux Chromium). Holding the touch once the axis is locked stops that;
@@ -5495,7 +5574,7 @@ let syncActiveSwipe = () => {};
     gesture = null;
     if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
     releaseCapture(g);
-    if (canceled || (g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
+    if (canceled || (needsDrawer(g) && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
       if (g.kind === "reply") clean(g);
       else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
       else clean(g);
@@ -6135,6 +6214,7 @@ function draw(force = false) {
   if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
   syncActiveSwipe();
+  landEntry();
 }
 
 function applyRouteChange(from) {
@@ -6144,7 +6224,7 @@ function applyRouteChange(from) {
   if (sought !== r.message) sought = null;
   picked = null;
   if (state) {
-    if (r.screen === "new" && shown !== r.key) startNew(r.id);
+    if (r.screen === "new" && shown !== r.key) startNew(r.id, mayType()); // also by back, forward and the row of a draft
     else if (isList(r)) {
       if (shown !== r.key) { // render cached list immediately; stale actionable cards stay suppressed/disabled until live state arrives
         current = null;
@@ -6169,6 +6249,7 @@ function onRouteTransition(oldHash = null) {
   clearDrawnChat();
   saveViewPlace();
   const r = route();
+  if (entering && entering.key !== r.key) entering = null;
   if (isOwnNavState(st) && st.routeKey === r.key) {
     navCurrent = st;
     navSeqCounter = Math.max(navSeqCounter, st.seq);
@@ -6252,6 +6333,12 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     setMobileListOpen(false, { skipShield: true });
   }
+});
+// After the handlers above: one they took over (the branch already shown, the way back) does not go into anything.
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target?.closest?.('a[href^="#chat/"]');
+  if (a && !a.target) enter(a.getAttribute("href"));
 });
 phone.addEventListener("change", () => {
   if (!phone.matches && mobileListOpen) setMobileListOpen(false, { skipFocus: true, skipShield: true });
