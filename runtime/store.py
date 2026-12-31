@@ -180,10 +180,11 @@ class Store:
         """Connection context for writes to tables outside conversation views (e.g. webhooks)."""
         return self.watcher.apart() if self.watcher is not None else closing(self._connect())
 
-    def _run(self, work, told=None):
+    def _run(self, work, told=None, *, quiet=False):
         """One write transaction per call; overdue watches are settled first, even if the call is refused.
-        told: called with the versions before and after and the number of rows, if anything was committed."""
-        now, kept = int(self.clock()), 0  # kept: rows changed by what is committed; a call that only reads changes none
+        told: called with the versions before and after and the number of rows, if anything was committed.
+        quiet: when True, only bump the screen wait version if overdue watches settled or a visible view key was marked."""
+        now, kept, notify = int(self.clock()), 0, False  # kept: rows changed by what is committed; a call that only reads changes none
         if self.watcher is not None:
             ctx = self.watcher.write()
         else:
@@ -204,6 +205,8 @@ class Store:
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
                 settled = kept = db.total_changes - base
+                if settled:
+                    notify = True
                 if watcher is not None:
                     if settled:
                         watcher.committed(db)
@@ -217,11 +220,14 @@ class Store:
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
                 kept = db.total_changes - base
+                marked = False
                 if watcher is not None:
                     if kept > settled:
-                        watcher.committed(db)
+                        marked = bool(watcher.committed(db))
                     else:
                         watcher.discard()
+                if kept > settled and (not quiet or marked):
+                    notify = True
                 latency.wal(self.path)
                 return result
             except BaseException:
@@ -231,7 +237,7 @@ class Store:
                     watcher.discard()
                 raise
             finally:
-                if kept:  # only after the commit, so that whoever is woken can read it
+                if notify:  # only after the commit, so that whoever is woken can read it
                     before, after = self.changes.bump()
                     if told:
                         told(before, after, kept)
@@ -926,7 +932,7 @@ class Store:
             {"effect": self._effect(db, c)} | ({"permission": True} if self._permission(db, f"C-{c['id']}") else {}) if c["kind"] == "question" else {}) | (
             {"why": c["gone_why"], "withdrawn_at": stamp(c["gone_at"])} if gone else {})
 
-    def contact_user(self, me, kind, about, text, ref="", repeat_reason="", then=None):
+    def contact_user(self, me, kind, about, text, ref="", repeat_reason="", then=None, run=None):
         """then: called in the same transaction when it may go out, so a question is never recorded without being sent."""
         about, text = clean("주제", about, limit=200), clean("내용", text, limit=4000)
         ref, repeat = clean("관련 기록", ref, False, 50).upper(), clean("다시 알리는 이유", repeat_reason, False, 1000)
@@ -958,13 +964,12 @@ class Store:
             self._log(db, now, me, f"C-{ident}", "질문" if kind == "question" else "알림", about=about, text=text, repeat_reason=repeat)
             if ref:
                 self._log(db, now, me, ref, "사용자에게 " + ("질문" if kind == "question" else "알림"), contact=f"C-{ident}", text=text)
-            if then:
-                then(db, now, ident)
+            sent = then(db, now, ident) if then else None
             related = [self._contact(db, c) for c in recent
                        if c["key"] != key and ((ref and c["ref"] == ref) or len(words & set(c["key"].split())) >= 2)][:5]
-            return {"proceed": True, "contact": f"C-{ident}", "related": related}
+            return {"proceed": True, "contact": f"C-{ident}", "related": related} | (sent or {})
 
-        return self._run(work)
+        return (run or self._run)(work)
 
     def _superseded(self, db, q):
         return db.execute("SELECT 1 FROM events WHERE ref=? AND action IN (?,?)", (f"C-{q['id']}", SUCCEEDED, NOT_DONE)).fetchone()

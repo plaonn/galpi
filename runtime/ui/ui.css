@@ -792,3 +792,10 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
   .branch-row.root { --buttons: 68px; } .branch-row.root.gone { --buttons: 37px; }
   .root > .acts { top: -1px; } .root .sprout.stays { width: 30px; } .root .who-more { margin-right: 7px; }
 }
+
+/* A consistent light code surface keeps token colours legible in every theme. */
+.md-fence .md-code { background: #f5f7fb; color: #172033; }
+.md-fence .code-keyword { color: #6331a6; font-weight: 600; }
+.md-fence .code-string { color: #125b36; }
+.md-fence .code-comment { color: #4b596c; }
+.md-fence .code-number { color: #984008; }

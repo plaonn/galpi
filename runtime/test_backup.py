@@ -148,6 +148,26 @@ class Copy(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "다른 말에 쓴"):
             again.say(self.chat, "다른 말", once=once)
 
+    def test_outbound_restore_never_resurrects_a_grant_draft_or_deleted_file(self):
+        from test_outbound import upload
+        shown = self.now_as["elm"]
+        keep, revoke, delete, draft = [upload(self.c, self.chat, shown) for _ in range(4)]
+        args = dict(files=[keep, revoke, delete], request_key="one", presented=shown, chat=self.chat)
+        sent = self.c.contact("elm", "notice", "photo", "ready", **args)
+        self.copy()
+        self.c.share(revoke, "elm", False)
+        self.c.delete(delete)
+        self.back_up()
+        again = self.opened(self.back)
+        receipt = again.contact("elm", "notice", "photo", "ready", **args)
+        self.assertEqual((receipt["message"], receipt["replayed"]), (sent["message"], True))
+        self.assertEqual(self.reads(again, ident=keep), "abc")
+        self.assertIsNone(self.reads(again, ident=revoke))
+        self.assertIsNone(self.reads(again, ident=delete))
+        self.assertRaises(Refused, again.original, delete)
+        self.assertRaises(Refused, again.finish_upload, "elm", shown, self.chat, draft)
+        self.assertEqual(again.attachments("lark", presented=self.now_as["lark"])["total"], 0)
+
     def test_an_original_is_sent_once_and_a_later_run_adds_only_what_is_new(self):
         first = self.copy()
         objects = self.tree(self.repo / "objects")
