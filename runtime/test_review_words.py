@@ -2,7 +2,7 @@
 import time
 import unittest
 
-from store import USER
+from store import USER, Refused
 from test_cards import GONE, CardCase
 from test_cards_screen import ACCEPT, AGAIN
 from test_ui import Page
@@ -88,6 +88,30 @@ class Words(CardCase):
         m = self.words("T-99처럼 해 줘", task=t)[0]
         self.stands(t, card, [m])
         self.c.act(t, 2, "accept", card=card, despite=[m])
+
+    def test_a_number_written_out_only_says_what_the_assistant_may_take_up(self):
+        """The one reading of the words here (test_body_authority lists it). No card ends, nothing is shown as unanswered and accepting is not held."""
+        a, one = self.review("첫 결과")
+        b, two = self.review("둘째 결과")
+        both = self.words(f"{a}이랑 {b} 둘 다 이상해")[0]
+        plain = self.words("표가 틀렸어")[0]
+        named = self.words(f"{a} 표가 틀렸어")[0]
+        self.stands(a, one), self.stands(b, two)
+        for t, m in ((a, both), (b, both), (a, plain), (b, plain), (b, named)):
+            with self.assertRaises(Refused):
+                self.take_back(t, m)
+        self.stands(a, one), self.stands(b, two)
+        self.take_back(a, named)
+        self.assertEqual(self.s.get(a)["holder"], "elm")
+        self.stands(b, two)
+        self.c.act(b, 2, "accept", card=two, despite=[])
+
+    def test_another_number_alone_keeps_the_words_from_the_only_result_that_waits(self):
+        t, card = self.review()
+        m = self.words("T-99 표가 틀렸어")[0]
+        with self.assertRaises(Refused):
+            self.take_back(t, m)
+        self.stands(t, card)
 
 
 class Screen(Page):

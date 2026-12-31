@@ -525,6 +525,7 @@ authority chat.py:<module>  re.compile*18
 authority chat.py:Chats._check_quote_message  call:_is_quoted_span*1 compare*1
 authority chat.py:Chats._instruction_target  call:_has_task_id*1
 authority chat.py:Chats._message_bound_to_task  call:_mentioned_task_ids*1
+authority chat.py:Chats._over_result.about_it  call:_mentioned_task_ids*1
 authority chat.py:Chats._review_terms_eval  call:_exact_command*1 compare*2
 authority chat.py:Chats._revision_source  call:_mentioned_task_ids*1
 authority chat.py:Chats._move_request  call:_mentioned_task_ids*1

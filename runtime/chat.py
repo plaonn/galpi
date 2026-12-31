@@ -1027,8 +1027,10 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                               (f"T-{t['id']}", t["turn"] - 1)).fetchone()
         again = db.execute("SELECT MAX(json_extract(data,'$.review_after')) FROM events WHERE ref=? AND turn=? AND action=?", (f"T-{t['id']}", t["turn"], AGAIN)).fetchone()[0]
         words = [m for m in db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND about IS NULL AND contact IS NULL AND handled_at IS NULL "
-                                       "AND (at>? OR (at=? AND task=? AND id>?)) AND id>? ORDER BY id",
-                                       (t["chat"], USER, t["handed_at"], t["handed_at"], t["id"], boundary and boundary[0], again or 0)).fetchall() if m["task"] in (None, t["id"]) and not self._written(db, m)]
+                                       "AND (at>? OR (at=? AND (task=? OR task IS NULL) AND id>?)) AND id>? ORDER BY id",
+                                       (t["chat"], USER, t["handed_at"], t["handed_at"], t["id"], boundary and boundary[0], again or 0)).fetchall() if m["task"] in (None, t["id"]) and not self._written(db, m)
+                 # in the very second of the result, only words put on the work by how they were sent: on the box, or a reply to a message of it
+                 and (m["at"] > t["handed_at"] or self._targets(db, m, t["id"]))]
         waited = self._waited(db, t["chat"]) if any(m["task"] is None for m in words) else []
         ended = self._review_over(db, t)
 
