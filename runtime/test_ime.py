@@ -171,7 +171,7 @@ class Composing(Writing):
         compose, commit, _ = self.ime(page)
         page.evaluate(HOLD, card.locator("textarea").get_attribute("data-key"))
         compose("ㄷ")
-        self.c.say("H-1", "잠깐", cards=[old])
+        self.c.say("H-1", "잠깐", task, cards=[old])
         self.c.act(task, 2, "review_again")
         self.assertNotEqual(old, self.c.task(task)["review_card"])
         page.evaluate("() => refresh(true)")

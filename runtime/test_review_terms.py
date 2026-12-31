@@ -339,7 +339,7 @@ class ReviewCases(CardCase):
         d = self.c.propose("elm", t, "외부 게시할까요?", ["예", "아니요"], "", "게시 권한", "permission")["decision"]["id"]
         old_review = self.cards(h)["review"]
         self.now += 60
-        m2, ended = self.words("잠깐 설명 좀", chat=h, cards=[old_review, d])
+        m2, ended = self.words("잠깐 설명 좀", chat=h, task=t, cards=[old_review, d])
         self.assertEqual(set(ended), {old_review, d})
         # Old review card stays expired
         with self.assertRaises(Refused):
@@ -857,7 +857,7 @@ class CurrentAuthority(CardCase):
                     cmd = "지속 역할로 바꿔 줘" if standing else "검수 없이 보고해 줘"
                     cards = {"empty": [], "screen-list": [card]}.get(target)
                     mid, ended = self.words(cmd, chat=h, task=t if target == "selected" else "", cards=cards)
-                    self.assertEqual(ended, [] if target == "empty" else [card])
+                    self.assertEqual(ended, [card] if target == "selected" else [])  # ordinary words leave a review card
                     self.c.withdraw_request("elm", t, "확인", 2, "확인", self.at(200))
                     self.answer(mid, chat=h)
                     if target == "selected":

@@ -3814,13 +3814,16 @@ class Talking(ChatCase):
             t = self.result(f"보고서 {n}", outcome)
             before, record, turns = self.rows(), self.c.task(t), lambda: next(c["turns"] for c in self.c.state()["chats"] if c["id"] == self.chat)
             self.assertEqual((self.rests(t), turns()), (False, 1))
-            m = self.words("이건 왜 이래?", t if task_named else "")
+            if not task_named:  # ordinary words leave the review and its buttons alone
+                plain = self.words("오늘 날씨 어때?")
+                self.assertEqual((self.rests(t), turns()), (False, 1))
+                self.answer(plain)
+                before, record = self.rows(), self.c.task(t)
+            m = self.words("이건 왜 이래?", t)
             self.assertEqual((self.rests(t), self.c.task(t)["review_talk"], turns()), (True, [m], 0))
             differs = [x for x in self.rows() if x not in before and "sqlite_sequence" not in x]
             # The words, the task named with them, which card they ended, and that it is over. Not a letter of the task.
-            targets = 1 if task_named else 2  # the open neighbour is a candidate only for unassigned words
-            self.assertCountEqual([x.split('"')[1] for x in differs], ["events", "events", "messages", "review_rests"]
-                                  + ["review_inputs"] * targets + ["own_tasks"] * task_named)
+            self.assertCountEqual([x.split('"')[1] for x in differs], ["events", "events", "messages", "review_rests", "review_inputs", "own_tasks"])
             more = self.words("그리고 이것도", t)
             self.answer(m, task="")
             self.assertTrue(self.rests(t))  # one of them still waits
@@ -3831,7 +3834,7 @@ class Talking(ChatCase):
             after = self.c.task(t)
             prior = record["review_terms"].pop("pending_inputs")
             added = after["review_terms"].pop("pending_inputs")
-            self.assertEqual(added[:-2], prior)
+            self.assertEqual(added[:len(prior)], prior)
             self.assertEqual([x["source_message"] for x in added[-2:]], [m, more])
             apart = {"now", "review_card", "history", "moved_at"}
             self.assertEqual({k: v for k, v in after.items() if k not in apart}, {k: v for k, v in record.items() if k not in apart})
@@ -3867,7 +3870,9 @@ class Talking(ChatCase):
         self.assertFalse(self.rests(a))
         self.c.answer("C-1", "3시")
         self.now += 60
-        self.words("이건 왜?")
+        self.words("이건 왜?")  # not aimed at it: it stays as it is
+        self.assertFalse(self.rests(a))
+        self.words("이건 왜?", a)
         self.assertTrue(self.rests(a))
 
     def test_only_what_the_user_said_after_the_result(self):
@@ -3901,7 +3906,7 @@ class Talking(ChatCase):
         self.settle()
         t = self.result()
         card = self.c.task(t)["review_card"]
-        m = self.words("이건 왜?")
+        m = self.words("이건 왜?", t)
         before = self.rows()
         for more in ({}, dict(despite=[]), dict(despite=[m]), dict(despite=[m], card=card)):  # a page from before, the same page, another tab
             self.refused("수락은 기록하지", self.c.act, t, 2, "accept", **more)

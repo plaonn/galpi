@@ -3078,7 +3078,6 @@ class Talking(Page):
                 time.sleep(1.1)  # said after the result was seen
                 page = self.room(width)
                 words = f"ㅇㅋ 근데 더 짧게 {n}"
-                page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
                 self.write(page, words)
                 line = page.locator(".fate.review")
                 line.wait_for()
@@ -3105,6 +3104,8 @@ class Talking(Page):
                 go = "다시 맡기기" if failed else "수락하고 끝내기"
                 there.get_by_role("button", name=go).wait_for()
                 other.route("**/api/chats/**", lambda r: r.abort())
+                page.evaluate("(id) => { talkingOf.set(current.chat.id, { id }); draw(true); }", task)  # said about this work
+                page.locator(".tag.ends", has_text="답 없이 끝나요").wait_for()
                 self.write(page, f"이건 왜 이래 {n}")
                 card.get_by_text(OVER).wait_for()
                 self.assertEqual((page.get_by_role("button", name=go).count(), card.get_by_text("검수 대기").count()), (0, 1))
@@ -3261,13 +3262,13 @@ class Talking(Page):
             self.c.done("elm", t, 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(1440)
-        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
+        self.assertEqual(page.locator(".tag.ends").count(), 0)  # ordinary words are about neither
         self.write(page, "이건 왜?")
         page.wait_for_timeout(300)
         self.assertEqual(page.locator(".rests").count(), 0)
         page.locator(f"#own-{b} summary").click()
         page.locator(f"#own-{b}").get_by_role("button", name="이 작업에 대해 말하기").click()
-        page.locator(".tag.ends").get_by_role("button", name="끝내기").click()
+        page.locator(".tag.ends", has_text="답 없이 끝나요").wait_for()
         self.write(page, "둘은 왜?")
         page.locator(f"#ask-R-{b}").get_by_text(OVER).wait_for()
         self.assertEqual(page.locator(".rests").count(), 1)
@@ -3286,7 +3287,6 @@ class Talking(Page):
             self.s.done("elm", self.take(f"일 {n}"), 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(390)
-        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
         self.write(page, "ㅇㅋ")
         page.locator("a.fate", has_text="검수할 결과 2개").click()
         page.locator(".turn-assist:visible .turn-row").first.wait_for()

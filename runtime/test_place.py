@@ -107,7 +107,7 @@ class Where(Placing):
 
         self.ask(self.above, "다른 얘기인데 장보기는?")  # talk above is not talk about the result
         self.assertNotIn("review_talk", self.c.state()["mine"][0]["task"])
-        talk = self.ask(self.there, "합계가 왜 그래?")
+        talk = self.ask(self.there, "합계가 왜 그래?", task=task)
         self.assertEqual(self.c.state()["moving"][0]["review_talk"], [talk])
         self.unchanged("어느 검수에 대한 말인지", self.c.reply, "elm", self.above, [], "설명", "answered", task=task, review_action="request", review_turn=2)
         self.c.reply("elm", self.there, [talk], "이자가 빠졌어요.", "answered", task=task, review_action="explain", review_turn=2)

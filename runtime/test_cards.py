@@ -111,7 +111,7 @@ class Ending(CardCase):
         for kind, (chat, t, card) in found.items():
             with self.subTest(kind):
                 facts, others = self.facts(t), {k: self.cards(c) for k, (c, _, _) in found.items() if k != kind}
-                m, ended = self.words(chat=chat, cards=[card])
+                m, ended = self.words(chat=chat, cards=[card], task=t if kind in ("review", "failure") else "")
                 self.assertEqual((ended, self.cards(chat), self.facts(t)), ([card], {}, facts))
                 before = self.rows()
                 for late in self.press(kind, t, card):
@@ -199,7 +199,7 @@ class Ending(CardCase):
         t = self.handed()
         named = list(self.cards().values())
         self.c.propose("elm", t, "색", ["가", "나"], "", "이유")
-        self.assertEqual(self.words(cards=named)[1], named)
+        self.assertEqual(self.words(cards=named, task=t)[1], named)
         self.assertEqual(self.cards(), {"decision": "D-1"})
         self.c.decide("D-1", "가")
 
@@ -289,7 +289,7 @@ class AtOnce(CardCase):
         self.assertEqual(sorted(map(bool, self.race(lambda: self.c.act(t, 2, "accept", card=old, despite=[]), lambda: self.c.act(t, 2, "return", "고쳐", card=old)))), [False, True])
         t = self.handed("둘째")
         old = self.cards()["review"]
-        self.words(cards=[old])
+        self.words(cards=[old], task=t)
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(lambda _: self.c.act(t, 2, "review_again"), range(2)))
         self.assertEqual(self.events(t, "검수 다시 요청"), ["검수 다시 요청"])  # asked for on two screens: one card
@@ -354,7 +354,7 @@ class Anew(CardCase):
     def test_a_review(self):
         t = self.handed()
         old = self.cards()["review"]
-        m = self.words()[0]
+        m = self.words(task=t)[0]
         self.answer(m, task="")
         self.c.reply("elm", self.h, [], "이제 봐 주세요.", "answered", task=t, review_action="request", review_turn=2)
         new = self.cards()["review"]
@@ -647,6 +647,100 @@ class SameWork(CardCase):
         self.revise(t, self.words("고쳐")[0])
         self.refused(GONE + "|끝난", self.c.decide, "D-1", "가")
         self.assertEqual(self.cards(), {})
+
+
+class ReviewAim(CardCase):
+    """A review card ends only by words aimed at its work; synthetic cases of ordinary talk and other work's approvals that used to take the button away."""
+
+    def whole(self, t, card):
+        """The same card stands, nothing rests and the task is in the user's turn."""
+        v = self.c.task(t)
+        self.assertEqual((v["review_card"], "review_talk" in v, v["holder"], v["turn"]), (card, False, USER, 2))
+        self.assertIn(t, [x["task"]["id"] for x in self.c.state()["mine"] if x["kind"] == "result"])
+
+    def review(self, title="소개 이미지"):
+        t = self.handed(title)
+        return t, self.c.task(t)["review_card"]
+
+    def test_ordinary_talk_and_its_answer_leave_the_review(self):
+        t, card = self.review()
+        for screen in ({"cards": []}, {"cards": [card]}, {}):  # this page, one loaded before the change, one that names none
+            m, ended = self.words("오늘 일정 알려 줘", **screen)
+            self.assertEqual(ended, [])
+            self.whole(t, card)
+            self.answer(m)
+            self.whole(t, card)
+        m = self.words("이건 왜?", cards=[])[0]
+        self.answer(m, task=t, review_action="explain", review_turn=2)  # explaining unaimed words changes nothing on screen
+        self.whole(t, card)
+        m = self.words("숙소도 알아봐 줘", cards=[])[0]
+        self.c.read(self.h, me="elm")
+        self.c.reply("elm", self.h, [m], "네.", "taking", "숙소", "끝", self.at(200))
+        self.whole(t, card)
+        self.words("그런데 말이야", cards=[])  # unanswered words are no obstacle either
+        self.c.act(t, 2, "accept", card=card, despite=[])
+        self.assertEqual(self.s.get(t)["result"], "accepted")
+
+    def test_another_works_approval_question_and_cards_leave_the_review(self):
+        t, card = self.review()
+        other = self.work("다른 작업")
+        d = self.c.propose("elm", other, "게시할까요?", ["예", "아니요"], "", "이유", "permission", effects=["grant", "deny"])["decision"]["id"]
+        self.now += 60
+        self.whole(t, card)
+        self.c.contact("elm", "question", "시각", "몇 시?", other)
+        self.now += 60
+        self.whole(t, card)
+        self.c.answer("C-1", "세 시")
+        self.now += 60
+        self.c.decide(d, "예")
+        self.now += 60
+        self.whole(t, card)
+        for text, more in ((f"{other} 게시 승인해", {}), (f"{other} 게시 승인해", {"task": other}), (f"{other} 승인해", {"task": t, "cards": [card]})):
+            self.assertNotIn(card, self.words(text, **more)[1])
+            self.whole(t, card)
+        self.c.act(t, 2, "accept", card=card, despite=[])
+
+    def test_several_reviews_are_never_guessed(self):
+        a, one = self.review("첫 결과")
+        b, two = self.review("둘째 결과")
+        for text in ("좋아", "고쳐 줘", f"{a} 하고 {b} 둘 다 봐"):
+            self.assertEqual(self.words(text, cards=[one, two])[1], [])
+            self.whole(a, one), self.whole(b, two)
+
+    def test_only_an_aimed_word_ends_it(self):
+        t, card = self.review()
+        other, kept = self.review("다른 결과")
+        self.assertEqual(self.words("색을 바꿔 줘", task=t)[1], [card])
+        self.whole(other, kept)
+        self.refused(GONE, self.c.act, t, 2, "accept", card=card, despite=[])
+        said = next(m["id"] for m in self.c.show(self.h)["messages"] if m.get("task") == other and m["from"] != USER)
+        self.assertEqual(self.words("여기는 다시", reply_to=said, cards=[kept])[1], [kept])
+
+    def test_kept_on_purpose_stays_kept(self):
+        t, card = self.review()
+        m = self.words("잠깐만", task=t, cards=[])[0]
+        self.whole(t, card)
+        self.c.read(self.h, me="elm")
+        self.refused("분명", self.c.reply, "elm", self.h, [m], "네", "answered", task=t, review_action="revise", review_turn=2, next_action="고침", next_check=self.at(200))
+        self.whole(t, card)
+
+    def test_the_assistant_may_still_act_on_a_plain_objection(self):
+        """What the program does not guess, its assistant can still say: one result waiting, or one named by its number."""
+        for named in (False, True):
+            with self.subTest(named=named):
+                t, card = self.review(f"표 {named}")
+                if named:
+                    second = self.review("또 다른 표")[0]
+                m = self.words(f"{t} 숫자가 틀렸어" if named else "숫자가 틀렸어", cards=[])[0]
+                self.whole(t, card)
+                self.c.read(self.h, me="elm")
+                self.c.reply("elm", self.h, [m], "고칠게요.", "answered", task=t, review_action="revise", review_turn=2, next_action="고침", next_check=self.at(200))
+                self.assertEqual((self.facts(t)["holder"], self.facts(t)["turn"]), ("elm", 3))
+                self.c.done("elm", t, 3, "completed", "결과", ["새 근거"])
+                self.c.act(t, 4, "accept")
+                self.now += 60
+                if named:
+                    self.assertEqual(self.facts(second)["holder"], USER)
 
 
 class StepsWithIt(CardCase):

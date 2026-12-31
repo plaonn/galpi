@@ -37,6 +37,54 @@ class Ended(Page):
         page.locator(".composer [type=submit]").click()
         page.locator(".bubble", has_text=text).last.wait_for()
 
+    def reply_about(self, page, title):
+        """The assistant's own words about the work, and the button that replies to them."""
+        page.locator(".message.theirs", has_text=f"{title} 맡음").get_by_role("button", name="답장 ·").press("Enter")  # shown on hover or focus
+        page.locator(".tag.replying").wait_for()
+
+    def test_ordinary_talk_and_other_approvals_keep_the_accept_button(self):
+        for name, room in self.pages():
+            task = self.result(f"소개 이미지 {name}", "요약")
+            self.c.say("H-1", "상태", task, cards=[])
+            self.c.reply("elm", "H-1", [self.c.read("H-1", me="elm")["waiting"][-1]["id"]], f"소개 이미지 {name} 맡음", "answered", task=None)
+            other = self.take(f"게시 {name}")
+            d = self.c.propose("elm", other, "게시할까요?", ["예", "아니요"], "", "이유", "permission", effects=["grant", "deny"])["decision"]["id"]
+            self.age()
+            page = room()
+            card = page.locator(f"#ask-R-{task}")
+            page.locator(".tag.ends", has_text="‘게시할까요?’ 선택").wait_for()
+            self.assertNotIn("검수", page.locator(".tag.ends").inner_text())
+            page.locator(f"#ask-{d}").get_by_role("button", name=re.compile("^예")).click()
+            self.until("made", lambda: self.c.task(other)["decisions"][0]["status"])
+            for text in (f"오늘 일정 알려 줘 {name}", f"{other} 게시 승인해 {name}"):
+                self.write(page, text)
+                self.c.reply("elm", "H-1", [self.c.read("H-1", me="elm")["waiting"][-1]["id"]], f"답 {text}", "answered")
+                page.evaluate("refresh(true)")
+                page.locator(".bubble", has_text=f"답 {text}").wait_for()
+                self.assertEqual((page.locator(".tag.ends").count(), card.get_by_role("button", name=ACCEPT).count(), "review_talk" in self.c.task(task)), (0, 1, False))
+            card.get_by_role("button", name=ACCEPT).click()
+            self.until("closed", lambda: self.c.task(task)["state"])
+            self.assertEqual(self.c.task(task)["view"], "done")
+            self.c.act(other, 1, "stop")
+            page.close()
+
+    def test_a_reply_about_the_work_says_it_ends_the_review_and_does(self):
+        for name, room in self.pages():
+            task = self.result(f"도면 {name}", "요약")
+            self.c.say("H-1", "상태", task, cards=[])
+            self.c.reply("elm", "H-1", [self.c.read("H-1", me="elm")["waiting"][-1]["id"]], f"도면 {name} 맡음", "answered")
+            self.age()
+            page = room()
+            card = page.locator(f"#ask-R-{task}")
+            self.assertEqual(page.locator(".tag.ends").count(), 0)
+            self.reply_about(page, f"도면 {name}")
+            page.locator(".tag.ends", has_text=f"보내면 ‘도면 {name}’ 검수 요청은 답 없이 끝나요").wait_for()
+            self.write(page, f"선이 틀렸어 {name}")
+            card.get_by_role("button", name=AGAIN).wait_for()
+            self.assertEqual(card.get_by_role("button", name=ACCEPT).count(), 0)
+            self.c.act(task, 2, "stop")
+            page.close()
+
     def talk(self, name, n):
         for i in range(n):
             self.c.say("H-1", f"{name} {i} " + "내용 " * 20, cards=[])
@@ -50,7 +98,7 @@ class Ended(Page):
             card = page.locator(f"#ask-R-{task}")
             card.get_by_role("button", name=FIX).click()
             card.locator("textarea").fill("쓰던 글")
-            self.write(page, f"이건 왜 이래 {name}")
+            self.c.say("H-1", f"이건 왜 이래 {name}", task)
             page.locator(".unsent", has_text="쓰던 글").wait_for()
             card.get_by_role("button", name=AGAIN).click()
             card.get_by_role("button", name=ACCEPT).wait_for()
@@ -117,7 +165,8 @@ class Ended(Page):
 
     def test_keeping_a_card_does_not_take_the_keyboard_away(self):
         for name, room in self.pages():
-            task = self.result(f"보고서 {name}", "요약")
+            task = self.take(f"보고서 {name}")
+            self.c.propose("elm", task, "어느 것?", ["가", "나"], "", "이유")
             self.age()
             page = room()
             page.locator(".composer textarea").focus()
@@ -131,7 +180,7 @@ class Ended(Page):
             page.keyboard.press("Enter")
             page.locator(".tag.ends:not(.kept)").wait_for()
             self.assertTrue(page.evaluate("document.activeElement.matches('.tag.ends button')"))
-            self.c.act(task, 2, "stop")
+            self.c.act(task, 1, "stop")
             page.close()
 
     def test_what_is_read_stays_where_it_is_when_a_card_above_ends(self):

@@ -323,7 +323,7 @@ class ReviewConversation(ChatCase):
 
     def test_talk_rests_until_the_assistant_asks_again(self):
         t = self.ready()
-        m = self.words()
+        m = self.words(t)
         history = self.s.get(t)["history"]
         self.assertEqual(self.reply(t, m)["resting_review"]["tasks"], [{"task": t, "turn": 2}])
         self.assertEqual((self.c.task(t)["review_talk"], self.c.task(t)["view"], self.resting(t)), ([], "review", True))
@@ -388,8 +388,10 @@ class ReviewConversation(ChatCase):
 
     def test_other_work_said_meanwhile(self):
         t = self.ready()
-        m = self.words(text="숙소도 알아봐 줘")  # a page that names no cards: the only one is over, and is asked for again
+        m = self.words(text="숙소도 알아봐 줘")  # a page that names no cards: other work all the same
         self.c.reply("elm", "H-1", [m], "네", "taking", "숙소", "끝", self.at(4))
+        self.assertFalse(self.resting(t))
+        self.reply(t, self.words(t))
         self.assertTrue(self.resting(t))
         self.ask(t)
         self.assertFalse(self.resting(t))

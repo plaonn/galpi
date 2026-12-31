@@ -19,7 +19,8 @@ who said them and what answers them stay where they are.
 The user or its assistant can let a task belong to another conversation of the same assistant (`task_moves`). Nothing about the task changes with it: what was
 said, asked, decided and handed in before stays where that was (`_there`), and what comes later is seen where the task belongs by then.
 What the user asks back about a question or a decision (`about`) is never its answer: a decision rests until the assistant has replied.
-While the user goes on talking instead, the cards these words are about end without an answer and never open again (cards.py). The work and its result stay, and
+While the user goes on talking instead, the cards these words are about end without an answer and never open again (cards.py). The card of a result is the
+exception: only words aimed at its work end it, rest it or hold back an acceptance. The work and its result stay, and
 who still needs an answer asks with a new card. Where it is not plain which cards are meant none ends, and choosing asks first (`_talk`).
 A result nobody has to judge can be told instead of reviewed (`_report`), also after it was shown for review and taken back. Where the user wants to judge it
 (`_wants_review`), only the user can waive that, by direct command or button. Separate scoped consent by button covers one result in one turn
@@ -59,7 +60,7 @@ import view_marks
 from kept import Told
 from branches import SHOWN_UNCONFIRMED, Branches
 from work_view import WorkView
-from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards
+from cards import AGAIN, EFFECTS, KINDS, NO_EFFECTS, NO_KIND, OVER as ENDED_CARD, TOO_LATE, WAITS, Cards, _mentioned_task_ids
 from files import SCHEMA as FILES, Files
 from purpose import NOTE as PURPOSE_NOTE, Purposes, told as told_purpose, wanted as wanted_purpose
 from steps import SCHEMA as STEPS, Steps, prepare_homes, place_task
@@ -108,10 +109,6 @@ def _exact_command(pattern, text, quote):
 def _has_task_id(text, tid):
     """Match T-<tid> allowing Korean postpositions (T-1은/을/이) while rejecting substring IDs (T-10, T-1a, XT-1)."""
     return bool(re.search(rf"(?i)(?<![A-Za-z0-9_])T-{tid}(?![0-9A-Za-z_])", str(text)))
-
-
-def _mentioned_task_ids(text):
-    return {int(m.group(1)) if len(m.group(1)) <= 19 else -1 for m in re.finditer(r"(?i)(?<![A-Za-z0-9_])T-([1-9][0-9]*)(?![0-9A-Za-z_])", str(text))}
 
 
 def _text_hash(text):
@@ -1015,9 +1012,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         return out
 
     def _over_result(self, db, t):
-        """What the user said about a result that waits for review and nobody answered yet. Nothing about the task changes with it.
-        Words whose cards are known count only if the result was one of them. Others that name no task count only if nothing else waited for the user when they
-        were said; otherwise nothing is guessed. What was said before the review was asked for again is behind it."""
+        """What the user said that may be about a result that waits for review and nobody answered yet, for its assistant to judge. Nothing about the task
+        changes with it, and on its own none of it takes the buttons away: see `_about_result`.
+        Words that ended its card count, and so do words that write down its number alone. Words that name no task count only if nothing else waited for the
+        user when they were said; otherwise nothing is guessed. Words aimed at the work whose card the user kept, and words that write down only other numbers,
+        do not count. What was said before the review was asked for again is behind it."""
         if not t["chat"] or t["state"] != "open" or t["holder"] != USER or t["worker"] not in self.s.members():
             return []  # and nobody is left to wait for once the assistant is gone
         boundary = db.execute("SELECT json_extract(data,'$.review_after') FROM events WHERE ref=? AND turn=? AND action='끝냄'",
@@ -1031,10 +1030,25 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         def about_it(m):
             aimed = self._aimed(db, m["id"])
-            if aimed is not None and (not ended or any(c.startswith(f"R-{t['id']}.") for c in aimed)):
-                return any(c.startswith(f"R-{t['id']}.") for c in aimed)
-            return m["task"] or {task for task, since, until in waited if since < m["at"] and (until is None or until > m["at"])} == {t["id"]}
+            if any(c.startswith(f"R-{t['id']}.") for c in aimed or ()):
+                return True
+            if aimed is not None and not ended and self._targets(db, m, t["id"]):
+                return False  # aimed at this work and its card was left there on purpose
+            named = _mentioned_task_ids(m["text"])
+            if named and t["id"] not in named:
+                return False
+            return m["task"] or named == {t["id"]} or {task for task, since, until in waited if since < m["at"] and (until is None or until > m["at"])} == {t["id"]}
         return [m["id"] for m in words if about_it(m)]
+
+    def _about_result(self, db, t):
+        """Of `_over_result` only what the user aimed at the work as they sent it. Only these rest the review, show it as talked about and hold back an
+        acceptance: ordinary words, or ones about other work, never do."""
+        out = []
+        for ident in self._over_result(db, t):
+            m = db.execute("SELECT * FROM messages WHERE id=?", (ident,)).fetchone()
+            if any(c.startswith(f"R-{t['id']}.") for c in self._aimed(db, ident) or ()) or self._targets(db, m, t["id"]):
+                out.append(ident)
+        return out
 
     def _rests(self, db, t):
         """This review was talked about, and the assistant has not asked for it again. Only for the turn it was talked about in."""
@@ -1051,7 +1065,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                                             and not db.execute("SELECT 1 FROM asked WHERE message=? AND task<>?", (m["id"], t["id"])).fetchone())
         out = []
         for t in self._in(db, chat["id"]):
-            over = set(self._over_result(db, t))
+            over = set(self._about_result(db, t))
             if any(m["id"] in over and about_it(m, t) for m in asked):
                 out.append(t)
         return out
@@ -1382,13 +1396,16 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                         ct.require(check > now)
                     why = "사용자와 이야기한 결과를 다시 확인" if review_action == "verify" else "사용자가 요청한 보완을 진행"
                     self._take_back(db, now, t, me, review_turn, why, next_action, check, review_action=review_action, messages=ids)
+                # explaining words that were not aimed at the result changes nothing on the user's screen; read before they count as handled
+                rest_it = review_action == "explain" and (self._review_over(db, t) or bool(set(ids) & set(self._about_result(db, t))))
                 for mid in ids:
                     db.execute("UPDATE messages SET handled_at=?,how='answered' WHERE id=?", (now, mid))
                 said = self._post(db, now, c, me, text, t["id"])
                 self._replies(db, c, said, asked)
                 self._message_contract(db, now, me, c["id"], said, contract)
                 if review_action == "explain":
-                    self._rest(db, t)
+                    if rest_it:
+                        self._rest(db, t)
                 elif review_action == "request":
                     self._review_again(db, now, me, self.s._task(db, t["id"]), text)
                 return {"chat": f"H-{c['id']}", "message": said, "review_action": review_action, "task": self.s._brief(self.s._task(db, t["id"]), now)} | self._resting_reviews(db, c, me) | self._ended_here(db, me, c["id"])
@@ -3641,7 +3658,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     "result_at": stamp(done["at"]) if done else None}
             if data.get("contract"):
                 out["contract"] = data["contract"]
-            card, over = self._review_card(db, t), self._over_result(db, t)
+            card, over = self._review_card(db, t), self._about_result(db, t)
             out["review_card"] = card  # None: it is over. The buttons name it, and a new one is asked for before anything can be pressed
             if over or not card or self._rests(db, t):  # empty when everything said was answered and the review still rests
                 out["review_talk"] = over
@@ -4504,7 +4521,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                     ct.require(prior and prior["outcome"] == "completed", "끝내지 못한 결과는 수락할 수 없습니다.")
                 if action == "accept" and t["state"] == "open" and any(d["status"] in WAITS for d in self._decisions(db, t["id"])):
                     raise Refused("아직 정하지 않은 것이 있습니다. 먼저 정해 주세요.")
-                if action == "accept" and set(self._over_result(db, t)) - despite:
+                if action == "accept" and set(self._about_result(db, t)) - despite:
                     raise Refused("그 사이 이 결과에 대해 한 말이 있어 아직 수락하지 않았습니다. 확인하고 다시 눌러 주세요." + ("" if given else " 화면이 오래됐으면 새로고침해 주세요."))
                 if t["state"] == "open":  # else it was accepted already, and once is enough
                     self.s._done(db, now, USER, ref, int(turn), "accepted" if action == "accept" else "returned", t["summary"] if action == "accept" else text)

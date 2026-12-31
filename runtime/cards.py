@@ -3,6 +3,8 @@
 A card is one asking and is used once. New words of the user in the very conversation of a card end the cards they are about (`_aim`): the asking is over without
 an answer. That chooses, permits, accepts, returns and cancels nothing, and the task, its result, turn, holder and steps stay as they are. A card that ended is
 never opened again. Whoever still needs the answer asks anew, and the new card names the one it came after.
+The card of a result ends only by words that were aimed at its work as they were sent (`_targets`): that work named beside the box or on its page, or a reply to
+a message of it. Ordinary words leave it, as do words that write down only other work's numbers; what they mean is for the assistant to say (`review_action`).
 What was asked and got no answer of the user stays unresolved until a new card is answered, or the assistant takes it back. Where it was a permission, or nobody
 said that it was none, taking it back is not enough: the assistant also has to state that the thing was not done (`no_action`). Nothing here gives a permission.
 All of it is written down in the events of the card itself (`D-`, `C-`), of the task for a result, and of the message. A version from before reads a card that
@@ -10,6 +12,7 @@ ended as one that was taken back, so it cannot be pressed there either.
 """
 
 import json
+import re
 
 from store import CARD, EXPIRED, NOT_DONE, SUCCEEDED, USER, Refused, ended_after, message_boundary, number, stamp
 
@@ -32,6 +35,10 @@ NOT_PRESSED = ("사용자가 아직 누르지 않은 권한 카드가 남아 있
                "필요 없어졌으면 withdraw_decision이나 withdraw_request로 거두고, 그 일을 실행하지 않았을 때만 no_action=true를 적으세요.")
 SETTLE = "이 요청들은 사용자가 답하지 않고 이야기를 이어 가서 끝났습니다. 답, 선택, 승인으로 여기지 마세요. 먼저 그 말에 답하고, 아직 필요하면 새 카드로 다시 묻고 필요 없으면 거두세요."
 UNREAD = "그 사이 사용자가 한 말이 있어 다시 묻지 않았습니다. read_chat으로 읽고 다시 정해 주세요."
+
+
+def _mentioned_task_ids(text):
+    return {int(m.group(1)) if len(m.group(1)) <= 19 else -1 for m in re.finditer(r"(?i)(?<![A-Za-z0-9_])T-([1-9][0-9]*)(?![0-9A-Za-z_])", str(text))}
 
 
 class Cards:
@@ -99,12 +106,24 @@ class Cards:
                 ends = [c for c in live if c["task"] == parent["task"]]
             else:
                 ends = live if len({c["task"] or c["id"] for c in live} | self._talked_of(db, message["chat"])) == 1 else []
+        ends = [c for c in ends if c["kind"] != "review" or self._targets(db, message, c["task"])]
         mixed = not ends and not message["task"] and len({c["task"] or c["id"] for c in live}) > 1  # which of several was meant stays unsure, and a choice asks about it first
         if ends or cards is not None and not mixed:
             self.s._log(db, now, USER if cards is not None else SYSTEM, f"message-{message['id']}", AIMED, cards=[c["id"] for c in ends])
         for c in ends:
             self._end_card(db, now, c, message)
         return [c["id"] for c in ends]
+
+    def _targets(self, db, message, task):
+        """These words were aimed at this work by how they were sent, never by what they seem to mean: the work named beside the box or on its page, or a reply
+        to a message of it that is no question. Words that write down numbers of other work only are not taken to be about it."""
+        named = _mentioned_task_ids(message["text"])
+        if named and task not in named:
+            return False
+        if message["task"]:
+            return message["task"] == task
+        parent = db.execute("SELECT p.contact,p.task FROM reply_edges r JOIN messages p ON p.id=r.parent WHERE r.message=?", (message["id"],)).fetchone()
+        return bool(parent) and not parent["contact"] and parent["task"] == task
 
     def _talked_of(self, db, chat):
         """The tasks with a card that ended there and with nothing asked since: what is said next may well be about them."""
