@@ -1,6 +1,7 @@
 """Ending a task from its cards, and what stays on the branch's list after it. Synthetic records; Chrome and WebKit."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import unittest
 
 from test_ui import Page, sync_playwright
@@ -230,6 +231,99 @@ class Endings(Page):
         page.locator(".steps-left", has_text="다음 걸음").wait_for()
         page.get_by_role("button", name="검수 없이 받을 범위 고르기").wait_for()
         self.assertEqual(page.locator(".steps-left").count(), 1)
+
+
+    def accept_on_screen(self, chat, task):
+        page = self.room(f"#chat/{chat}", 390)
+        page.locator(f"#ask-R-{task}").get_by_role("button", name=ACCEPT).click()
+        page.locator("#toast", has_text="수락했어요").wait_for()
+        page.close()
+
+    def test_a_step_recorded_as_doing_is_not_told_as_active_once_its_work_ended(self):
+        self.c.state()
+        chat = self.grow("기록상")["기록상"]
+        done, held, other = self.work(chat, "끝낼 일"), self.work(chat, "멈출 일"), self.work(chat, "열린 일")
+        out = self.c.steps("elm", chat)
+        self.c.change_steps("elm", chat, out["version"], "합성", [
+            {"do": "add", "text": "수락할 일에 건 걸음", "task": done, "status": "doing", "evidence": "합성 착수", "sequence": 1},
+            {"do": "add", "text": "그만둘 일에 건 걸음", "task": held, "status": "doing", "evidence": "합성 착수", "sequence": 1},
+            {"do": "add", "text": "여러 작업 걸음", "task": done, "status": "doing", "evidence": "합성 착수", "sequence": 1},
+            {"do": "add", "text": "연결 없는 걸음", "status": "doing", "evidence": "합성 착수", "sequence": 1}])
+        steps = {x["text"]: x["step"] for x in self.c.steps("elm", chat)["steps"]}
+        self.c.change_steps("elm", chat, self.c.steps("elm", chat)["version"], "합성", [{"do": "own", "step": steps["여러 작업 걸음"], "task": other}])
+        self.c.act(held, 1, "stop")
+        self.s._run(lambda db, now: db.execute("UPDATE tasks SET closed_at=closed_at-60 WHERE id=?", (int(held[2:]),)))
+        self.s.done("elm", done, 1, "completed", "요약")
+        self.accept_on_screen(chat, done)
+        recorded = lambda: {x["text"]: (x["status"], x.get("evidence"), x["owned_tasks"]) for x in self.c.steps("elm", chat)["steps"]}
+        before = recorded()
+        for width, where in ((390, f"#chat/{chat}"), (1280, f"#task/{done}"), (344, f"#task/{held}")):
+            with self.subTest(where=where):
+                page = self.room(where, width)
+                box = page.locator(".steps-left")
+                box.wait_for()
+                if box.locator("summary").count():
+                    box.locator("summary").click()
+                texts = ("수락할 일에 건 걸음", "그만둘 일에 건 걸음", "여러 작업 걸음", "연결 없는 걸음")
+                rows = {t: box.locator("li", has_text=t).inner_text() for t in texts}
+                for text in ("수락할 일에 건 걸음", "그만둘 일에 건 걸음"):
+                    self.assertIn("진행 중으로 기록됨 · 연결된 작업은 끝남", rows[text])
+                for text in ("여러 작업 걸음", "연결 없는 걸음"):  # one of its tasks is open, or it has none: the record is all there is
+                    self.assertRegex(rows[text], r"번째 · 진행 중(\n|$)")
+                page.close()
+        self.assertEqual(recorded(), before)  # only the telling differs
+
+    def test_work_accepted_then_reopened_then_stopped_is_still_found(self):
+        task = self.work("H-1", "다시 열 일")
+        self.s.done("elm", task, 1, "completed", "요약")
+        self.accept_on_screen("H-1", task)
+        page = self.room(f"#task/{task}", 390)
+        self.assertEqual(self.room("#chat/H-1", 390).locator(".ended-record").count(), 0)  # its card says it
+        page.get_by_role("button", name="다시 고쳐 달라고 하기").click()
+        page.locator("main textarea").first.fill("한 곳 더")
+        page.get_by_role("button", name="고쳐 달라고 하기", exact=True).click()
+        page.locator("#toast", has_text="고쳐 달라고 했어요").wait_for()
+        page.locator(".head button[aria-label$='작업 더보기']").click()
+        page.locator("dialog .menu button", has_text=STOP).click()
+        page.locator("dialog").get_by_role("button", name=STOP).click()
+        page.locator("#toast", has_text="작업을 그만뒀어요").wait_for()
+        chat = self.room("#chat/H-1", 390)
+        chat.locator(".ended-record summary").click()
+        self.assertEqual(chat.locator(".ended-record summary").inner_text(), "끝난 작업 기록 1개 · 그만둔 작업 1개")
+        self.assertIn("끝낸 까닭: 사용자가 그만두기로 함", chat.locator(".ended-record li").inner_text())
+        self.assertEqual(chat.locator(".decide.made", has_text="수락한 뒤 다시 고쳐 달라고 했어요").count(), 1)  # the history stays
+
+    def test_a_replaced_or_standing_task_is_not_told_as_stopped(self):
+        old, new = self.work("H-1", "대체될 일"), self.work("H-1", "이어 갈 일")
+        standing = self.work("H-1", "역할이 될 일")
+        self.c.act(standing, 1, "to_standing", title="합성 역할", text="계속 보기")
+        self.s.done("elm", old, 1, "completed", "요약")
+        page = self.room(f"#task/{old}", 390)
+        page.get_by_role("button", name="다른 작업으로 대체하기").click()
+        page.locator("dialog label", has_text="이어 갈 일").click()
+        page.locator("dialog").get_by_role("button", name="선택한 작업으로 대체").click()
+        page.locator("#toast", has_text="대체했어요").wait_for()
+        chat = self.room("#chat/H-1", 390)
+        chat.locator(".ended-record summary").click()
+        self.assertEqual(chat.locator(".ended-record summary").inner_text(), "끝난 작업 기록 1개")
+        self.assertIn("지속 역할로 전환", chat.locator(".ended-record li").inner_text())
+        self.assertEqual(chat.locator(".decide.made", has_text="다른 작업으로 대체했어요").count(), 1)
+
+    def test_the_task_page_is_sent_only_what_is_left_and_little_of_it(self):
+        self.c.state()
+        chat = self.grow("크기")["크기"]
+        tasks = [self.work(chat, f"합성 작업 {n}") for n in range(61)]
+        out = self.c.steps("elm", chat)
+        for at in range(0, 30, 10):
+            out = self.c.change_steps("elm", chat, out["version"], "합성", [{"do": "add", "text": f"합성 걸음 {at + n}"} for n in range(10)])
+        for task in tasks[1:]:
+            self.c.act(task, 1, "stop")
+        view = self.c.task(tasks[0])
+        branch = view["branch"]
+        self.assertEqual(len(branch["steps"]["steps"]), 31)  # 30 planned and its own: what ended is not sent
+        self.assertEqual(set(branch["tasks"]), {tasks[0]})
+        size = len(json.dumps(branch, ensure_ascii=False).encode())
+        self.assertLess(size, 8000)
 
 
 class EndingsWebKit(Endings):

@@ -104,6 +104,14 @@ class Messages(ChatCase):
         self.assertNotIn("다른 목적", text)
         self.assertFalse(self.call("create_task", **self.register(m, contract=PLAN))["created"])
 
+    def test_the_same_title_for_other_words_is_not_told_to_be_dropped(self):
+        task, m = self.planned()
+        _, other = self.say("같은 이름으로 따로 하나 더 부탁해")
+        text = self.says("create_task", **self.register(other, contract=PLAN))  # refused as before
+        self.has([task, "user_messages", "같은 일이면", "새 일이면 버리지 말고", "title과 goal"], text)
+        self.assertNotIn("새로 만들지 말고", text)
+        self.assertTrue(self.call("create_task", **self.register(other, title="합성 둘째 일", goal="g2", contract=PLAN))["created"])
+
     def test_a_result_that_does_not_fit_the_plan(self):
         task, m = self.planned()
         self.call("reply", chat="H-1", messages=[m], result="answered", text="맡아 둠", task=task, contract=dict(v=1, responsibility="held", turn=1))
@@ -125,6 +133,33 @@ class Messages(ChatCase):
         args = dict(chat=chat, messages=[m], result="answered", text="확인 중", task=task, contract=dict(v=1, responsibility="held", turn=1))
         self.now += 7200
         self.has([task, "next_check", "add_note"], self.says("reply", **args))
+
+    def held(self, task, chat, message, turn=1, me="elm"):
+        return dict(me=me, chat=chat, messages=[message], result="answered", text="확인 중", task=task, contract=dict(v=1, responsibility="held", turn=turn))
+
+    def test_holding_the_turn_of_anothers_work_is_not_holding_that_work(self):
+        task = self.s.create_task("lark", "검토 받을 일", "g", "d", "elm", review=True)["task"]["id"]
+        self.s.done("elm", task, 1, "completed", "요약")  # now lark's turn, to review elm's work
+        self.s.ack("lark", task, 2, datetime.fromtimestamp(self.now + 3600, timezone.utc), "검수")
+        # Over the tools the work stays in elm's conversation, which refuses it too. So the gate is asked with that very conversation:
+        # only whose work it is stands in the way.
+        def work(db, now):
+            self.c._place(db, self.s._row(db, "tasks", task, "T"))
+            return self.c._held_task(db, now, "lark", self.s._row(db, "tasks", task, "T")["chat"], task, 2)
+
+        with self.assertRaisesRegex(Refused, "지금 이 대화에서 맡고 있는 작업"):
+            self.s._run(work)
+
+    def test_work_not_yet_received_is_not_held(self):
+        task = self.s.create_task("lark", "아직 안 받은 일", "g", "d", "elm")["task"]["id"]
+        chat, m = self.say("상황 알려 줘")
+        self.has([task, "ack"], self.says("reply", **self.held(task, chat, m)))
+
+    def test_work_of_another_conversation_is_not_held_from_this_one(self):
+        task, _ = self.planned()
+        branch = self.branch()
+        _, m = self.say("여기서도 알려 줘", chat=branch)
+        self.has([task, "H-1", "get_record"], self.says("reply", **self.held(task, branch, m)))
 
     def test_review_terms_and_notices(self):
         task, m = self.planned()

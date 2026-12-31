@@ -1512,8 +1512,10 @@ function stepsLeft(t, at) {
   const rows = (at?.steps?.steps || []).filter((x) => !["done", "dropped"].includes(x.status)
     && !(x.automatic && x.owned_tasks[0] === t.id) && !(x.derived && x.task === t.id)).sort((a, b) => a.sequence - b.sequence);
   if (!rows.length) return null;
-  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
-    : x.task_now?.result === "cancelled" ? "그만둠" : STEP[x.status][0]);
+  // A step the assistant recorded keeps its record. Once every task on it has ended, "doing" is told as that record and not as work going on.
+  const over = (x) => { const on = [...x.owned_tasks, x.task].filter(Boolean); return on.length > 0 && on.every((id) => at.tasks[id] && at.tasks[id].state !== "open"); };
+  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (over(x) ? "진행 중으로 기록됨 · 연결된 작업은 끝남" : x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
+    : at.tasks[x.task]?.standing_id ? "지속 역할로 전환" : x.task_now?.result === "cancelled" ? "그만둠" : STEP[x.status][0]);
   const held = (o) => (o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
     : o.view === "stalled" ? o.stalled : o.view === "sent" ? "아직 받지 않음" : "맡음");
   const item = (x) => {
@@ -3726,18 +3728,21 @@ function endsTag(aimed, data = current) {
     Folded, and no part of any count. The reason is shown only as the record has it. */
 function endedRecord(data) {
   const first = data.messages[0]?.id ?? Infinity, whole = data.messages.length < 300; // the result cards that are drawn, as in bubbles
-  const told = (t) => {
-    const r = data.results.findLast((x) => x.task === t.id);
-    return r && ["accepted", "cancelled"].includes(r.verdict) && (r.after >= first || whole);
+  const last = (t) => data.results.findLast((x) => x.task === t.id);
+  const told = (t) => { // `again`: accepted and then opened anew, so that card does not say how it ended afterwards
+    const r = last(t);
+    return r && !r.again && ["accepted", "cancelled", "superseded"].includes(r.verdict) && (r.after >= first || whole);
   };
   const ended = own(data).done.filter((t) => !told(t));
   if (!ended.length) return null;
-  const stopped = ended.filter((t) => t.view === "cancelled").length;
+  // Replacing a task and turning it into a standing role close it the same way, and neither is stopping it.
+  const how = (t) => (t.standing_id ? "지속 역할로 전환" : last(t)?.verdict === "superseded" ? "다른 작업으로 대체" : t.view === "cancelled" ? "그만둠" : "완료");
+  const stopped = ended.filter((t) => how(t) === "그만둠").length;
   return h("div", { class: "ended-record" }, fold(`ended/${data.chat.id}`, `끝난 작업 기록 ${ended.length}개${stopped ? ` · 그만둔 작업 ${stopped}개` : ""}`,
     h("ul", {}, ended.map((t) => {
-      const why = t.view === "cancelled" && t.past?.find((e) => e.action === "끝냄" && e.outcome === "cancelled")?.text;
+      const why = how(t) === "그만둠" && t.past?.find((e) => e.action === "끝냄" && e.outcome === "cancelled")?.text;
       return h("li", {}, link(t.title, taskHash(t.id)),
-        h("small", {}, `${t.standing_id ? "지속 역할로 전환" : t.view === "cancelled" ? "그만둠" : "완료"} · ${moment(t.closed_at)}`),
+        h("small", {}, `${how(t)} · ${moment(t.closed_at)}`),
         why && h("small", {}, `끝낸 까닭: ${why}`));
     }))));
 }

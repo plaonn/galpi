@@ -528,6 +528,9 @@ def within(above, extra=None):
         kept += 1
     return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
 
+# What a task's page needs of the tasks on the steps left in its branch.
+STEP_TASK = ("id", "title", "worker", "state", "view", "stalled", "tracking", "to_decide", "to_answer", "review_talk", "talking", "asked_back", "standing_id")
+
 
 class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def __init__(self, store, registered=None, journal=None, journal_key=None, checkpoint=None):
@@ -1624,9 +1627,13 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                             ("contract", not prior or prior["plan"] == contract.model_dump()),
                             ("user_messages", not prior or prior["sources"] == sorted(messages)),
                             ("goal", t["goal"] == goal), ("done_when", t["done_when"] == done_when), ("parent", t["parent"] == up)) if not same]
-                        why += (f" 같은 요청의 T-{t['id']}이(가) 이미 열려 있"
+                        # Words that task was not made from may be a request of their own: a retry and new work are told apart by the caller, not here.
+                        fresh = not set(messages) <= {m["id"] for m in self._asked(db, t["id"])}
+                        why += (f" {'제목이 같은' if fresh else '같은 요청의'} T-{t['id']}이(가) 이미 열려 있"
                                 + (f"고 다음 항목이 다릅니다: {', '.join(differs)}." if prior else "지만 업무 계약 없이 만든 작업입니다.")
-                                + f" 새로 만들지 말고 get_record(T-{t['id']})로 확인해 그 작업을 이어 가세요.")
+                                + (f" get_record(T-{t['id']})로 확인해 같은 일이면 그 작업을 이어 가세요. 사용자가 따로 부탁한 새 일이면 버리지 말고, "
+                                   "앞의 작업과 구별되는 title과 goal로 등록하세요." if fresh else
+                                   f" 새로 만들지 말고 get_record(T-{t['id']})로 확인해 그 작업을 이어 가세요."))
                     ct.require(prior and prior["plan"] == contract.model_dump() and prior["sources"] == sorted(messages)
                                and t["goal"] == goal and t["done_when"] == done_when and t["parent"] == up, why)
             same = db.execute("SELECT * FROM tasks t WHERE state='open' AND requester=? AND worker=? AND title=? AND (goal=? OR EXISTS("
@@ -3964,11 +3971,14 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             return None
         c = self._chat(db, f"H-{t['chat']}")
         listed = self._steps_view(db, c, now)
-        if not listed:
+        # Only what the page draws: the steps still left, and of their tasks what says whose they are and how they stand.
+        left = [s for s in listed["steps"] if s["status"] not in ("done", "dropped")] if listed else []
+        if not left:
             return None
-        ids = {number(ref, "T") for s in listed["steps"] for ref in [*s["owned_tasks"], *([s["task"]] if "task" in s else [])]}
+        ids = {number(ref, "T") for s in left for ref in [*s["owned_tasks"], *([s["task"]] if "task" in s else [])]}
+        views = (self._task_view(db, self.s._task(db, i), now) for i in sorted(ids))
         purpose = self._purpose(db, c)
-        return {"chat": f"H-{c['id']}", "steps": listed, "tasks": {f"T-{i}": self._task_view(db, self.s._task(db, i), now) for i in ids},
+        return {"chat": f"H-{c['id']}", "steps": {"steps": left}, "tasks": {v["id"]: {k: v[k] for k in STEP_TASK if k in v} for v in views},
                 "purpose": {"text": purpose["text"] if purpose else ""}}
 
     def seen(self, ref, upto, moved=None):
