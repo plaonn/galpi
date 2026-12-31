@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import zlib
 
 from starlette.testclient import TestClient
@@ -368,6 +369,7 @@ class Served(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # the signals' thread of a started app outlives its test
         self.addCleanup(folder.cleanup)
         self.data = Path(folder.name)
+        self.public_files = {path: body for path, (body, _, _) in web.KEPT.items()}
         tokens = Tokens(self.data / "tokens")
         self.keys = {name: tokens.issue(name) for name in ("alpha", "beta")}
         write_private(self.data / "web-password", hash_password(PASSWORD))
@@ -441,13 +443,41 @@ class Served(unittest.TestCase):
         self.assertEqual(self.owner.get(third, headers={"If-None-Match": f'"{third[6:]}"'}).status_code, 401)
 
     def test_it_is_in_no_file_anyone_may_fetch(self):
-        address = self.put("alpha", color="#123456", picture=sent(png()))["picture"]
-        self.assertNotIn(address, web.KEPT)
         nobody = self.client()
-        for path in web.KEPT:
-            body = nobody.get(path, follow_redirects=False).content
-            for secret in (b"#123456", address.encode(), b"alpha"):
-                self.assertNotIn(secret, body, path)
+
+        def public(path):
+            got = nobody.get(path, follow_redirects=False)
+            self.assertEqual(got.status_code, 200, path)
+            return got.content
+
+        before = {path: public(path) for path in web.KEPT}
+        self.assertTrue(before == self.public_files)
+        hidden = "synthetic-hidden-73915"
+        Tokens(self.data / "tokens").issue(hidden)
+        address = self.put("alpha", color="#123456", picture=sent(png()))["picture"]
+        other = self.put(hidden, color="#345671", picture=sent(png(rgb=(30, 90, 200))))["picture"]
+        seen = self.owner.get("/api/state").json()["assistant_order"]["seen"]
+        hide = self.owner.post("/api/manage_assistant/" + hidden, headers={"Origin": "https://testserver"}, json={"seen": seen, "action": "hide"})
+        self.assertEqual(hide.status_code, 200)
+        self.assertIn(hidden, self.owner.get("/api/state").json()["hidden"])
+        self.assertNotIn(address, web.KEPT)
+        self.assertEqual(set(before), set(web.KEPT))
+
+        def unchanged(path):
+            body = public(path)
+            # Compare all bytes, including files containing the ordinary library word "alpha".
+            self.assertTrue(body == before[path], path)
+            for secret in (b"#123456", address.encode(), hidden.encode(), b"#345671", other.encode()):
+                self.assertFalse(secret in body, path)
+
+        for path in before:
+            unchanged(path)
+        # Prove that even an identity alone added to a vendor file trips the same check.
+        for path in ("/diagram", "/temml.min.js", "/temml.css"):
+            body, kind, query = web.KEPT[path]
+            for identity in (b"alpha", hidden.encode()):
+                with patch.dict(web.KEPT, {path: (body + identity, kind, query)}), self.assertRaisesRegex(AssertionError, path):
+                    unchanged(path)
         for path in ("/look/", "/look/../data/looks.sqlite3", "/looks.sqlite3", "/api/looks"):
             got = nobody.get(path)
             self.assertEqual((got.headers["content-type"].startswith("image/"), b"SQLite" in got.content), (False, False), path)

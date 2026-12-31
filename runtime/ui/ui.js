@@ -11,6 +11,25 @@ const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits fo
 const $ = (id) => document.getElementById(id);
 const main = $("main"), dialog = $("dialog");
 const phone = matchMedia("(max-width: 760px)"), touch = matchMedia("(pointer: coarse)"), wide = matchMedia("(min-width: 1180px)");
+const ENTER_MODE = "enter-send-mode";
+let enterMode = "default";
+try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {}
+const enterSends = () => enterMode === "send" || (enterMode !== "newline" && !touch.matches);
+addEventListener("storage", (e) => { if (e.key === ENTER_MODE || e.key === null) { try { enterMode = localStorage.getItem(ENTER_MODE) || "default"; } catch {} } });
+// Adapt only after a focused editor actually loses substantial visible space.
+let writingWindowHeight = 0;
+function syncWritingSpace() {
+  const v = window.visualViewport, active = document.activeElement;
+  const writing = active?.matches("textarea, input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), [contenteditable=true]");
+  if (!writing) writingWindowHeight = 0;
+  else writingWindowHeight = Math.max(writingWindowHeight, innerHeight);
+  const lost = v ? Math.max(innerHeight - v.height, writingWindowHeight - innerHeight) : 0;
+  document.body.classList.toggle("writing-space-small", Boolean(writing && v && v.scale === 1 && v.height < 520 && lost > 150));
+}
+window.visualViewport?.addEventListener("resize", syncWritingSpace);
+addEventListener("resize", syncWritingSpace);
+document.addEventListener("focusin", syncWritingSpace);
+document.addEventListener("focusout", () => setTimeout(syncWritingSpace, 0));
 const drafts = new Map(), opened = new Set(), refusals = new Map(); // refusals: text box -> why what was in it was not taken
 const replyingTo = new Map(); // keyed by conversation, independently of any task or question card
 const swipeReplies = new WeakMap(); // only live, replyable message bubbles have an action
@@ -884,7 +903,7 @@ function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css
       (out) => { clearSent(key, box, raw).then(() => sending.delete(key)); if (after) after(out); }, quick);
   };
   box.addEventListener("keydown", (e) => { // Enter that only confirms a Korean syllable must not send. WebKit can give it after the syllable is done, with only the code 229 to tell
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     form.requestSubmit();
   });
@@ -2245,11 +2264,19 @@ function clearProjectionBelow(c, ix, expanded) {
   expanded.delete(c.id);
   for (const child of ix.below(c)) clearProjectionBelow(child, ix, expanded);
 }
+/** Lucide's pin. */
 function pinMark() {
   const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
-  const svg = make("svg", { viewBox: "0 0 16 16", width: 12, height: 12, "aria-hidden": "true" });
-  svg.append(make("path", { d: "M5 2h6l-1 5 2.5 2.5h-9L6 7z" }), make("path", { d: "M8 9.5V14" }));
-  return h("span", { class: "pin-mark", role: "img", "aria-label": "Pin한 갈래", title: "Pin한 갈래" }, svg);
+  const svg = make("svg", { viewBox: "0 0 24 24", width: 16, height: 16, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" });
+  svg.append(make("path", { d: "M12 17v5" }), make("path", { d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" }));
+  return h("span", { class: "pin-mark", "aria-hidden": "true" }, svg);
+}
+/** ⋯ drawn, so its middle does not depend on a font. */
+function moreIcon() {
+  const make = (tag, props) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const svg = make("svg", { viewBox: "0 0 16 16", width: 16, height: 16, fill: "currentColor", "aria-hidden": "true" });
+  svg.append(...[2.5, 8, 13.5].map((cx) => make("circle", { cx, cy: 8, r: 1.4 })));
+  return svg;
 }
 /** What a folded branch does not show: [the counts for its places on the right, the number of branches for under its node]. */
 function inside(kids, ix, shown) {
@@ -2285,23 +2312,96 @@ function branchRow(c, current, ix, depth = 0, passed = false, projection = null)
   const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, ix, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = ix.byId.get(id); node; node = ix.byId.get(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
+  const pinnable = !c.base && (!c.archived || c.pinned);
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, lastAt(c), c.pinned && pinMark(), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
   const places = marks({ turns: c.turns, unread: c.unread }, hidden, c);
   return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
+    pinnable && pinButton(c),
     arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
     count,
-    c.base && h("span", { class: "acts" }, here && [h("button", { class: "link", type: "button", "aria-haspopup": "dialog", "aria-label": `${c.who}의 프로젝트`, onclick: () => projectsDialog(c.who) }, "프로젝트"), sproutButton(c, "sprout stays")],
-      h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, "⋯")),
+    c.base && h("span", { class: "acts" }, here && h("button", { class: "sprout stays", type: "button", "aria-haspopup": "dialog", "aria-label": `‘${name}’ 아래 새 갈래 시작`, onclick: () => projectsDialog(c.who) }, sprout()),
+      h("button", { class: "who-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "dialog", "aria-label": `${c.who} 더보기`, onclick: () => whoMenu(c.who) }, moreIcon())),
     !c.base && rowActs(c, name)),
   all.length > 0 && h("ul", { class: `branches ${depth > 11 ? "deepest" : depth > 3 ? "deep" : ""}`, role: "list" }, all.map(({ x }, i) => (x.at ? draftRow(x, current, i < next) : branchRow(x, current, ix, depth + 1, i < next, visible ? { expanded, visible } : null)))));
+}
+
+function pinButton(c) {
+  return h("button", { class: `pin-button ${c.pinned ? "pinned" : ""}`, type: "button", "data-pin": c.id,
+    "aria-label": `‘${nameOf(c)}’ ${c.pinned ? "Pin 해제" : "Pin 하기"}`, "aria-pressed": String(Boolean(c.pinned)),
+    onclick: (e) => togglePin(e.currentTarget, c) }, pinMark());
+}
+
+// CSS :hover can remain stuck after a tap. Track the actual mouse instead, and let a
+// finger use the same menu position without activating the mouse-only shortcuts.
+(() => {
+  let over = null, pending = null, suppress = null;
+  const setOver = (row) => {
+    if (over === row) return;
+    over?.classList.remove("mouse-over");
+    over = row;
+    over?.classList.add("mouse-over");
+  };
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType !== "mouse") return;
+    document.body.classList.remove("touch-input");
+    setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse") {
+      document.body.classList.remove("touch-input");
+      setOver(e.target instanceof Element ? e.target.closest(".branch-row") : null);
+    } else if (pending && e.pointerId === pending.id && Math.hypot(e.clientX - pending.x, e.clientY - pending.y) > 8) pending = null;
+  }, true);
+  document.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "mouse" && over && !(e.relatedTarget instanceof Node && over.contains(e.relatedTarget))) setOver(null);
+  }, true);
+  document.addEventListener("pointerdown", (e) => {
+    suppress = null;
+    if (e.pointerType !== "touch") return;
+    document.body.classList.add("touch-input");
+    setOver(null);
+    if (!e.isPrimary) { pending = null; return; }
+    pending = null; // a new primary touch also clears a detached previous target
+    if (!getSelection().isCollapsed) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const row = target?.closest(".branch-row:not(.root)");
+    const more = row?.querySelector(":scope > .row-acts > .row-more");
+    if (!more || !target.closest(".chat-row, .row-acts > button")) return;
+    const b = more.getBoundingClientRect();
+    const onMore = e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+    const shortcut = target.closest(".row-acts > button:not(.row-more)");
+    // A hidden menu may not have been the hit-test target when the first touch began.
+    if ((onMore && !target.closest(".row-more")) || shortcut) pending = { id: e.pointerId, x: e.clientX, y: e.clientY, row, action: onMore ? more : row.querySelector(":scope > .chat-row") };
+  }, true);
+  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") pending = null; }, true);
+  document.addEventListener("pointerup", (e) => {
+    if (e.pointerType !== "touch") return;
+    if (!pending || pending.id !== e.pointerId) return;
+    const p = pending; pending = null;
+    if (!p.row.isConnected || !p.action?.isConnected || !getSelection().isCollapsed || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) return;
+    suppress = { row: p.row, action: p.action, until: Date.now() + 500 };
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (e.detail && suppress && Date.now() < suppress.until && suppress.row.contains(e.target)) {
+      const p = suppress; suppress = null;
+      e.preventDefault(); e.stopImmediatePropagation();
+      // The original click must finish before opening a popover; otherwise its
+      // own light-dismiss processing immediately closes the newly opened menu.
+      setTimeout(() => { if (p.row.isConnected && p.action.isConnected) p.action.click(); }, 0);
+    }
+  }, true);
+  addEventListener("blur", () => { pending = null; setOver(null); });
+})();
+function togglePin(trigger, c) {
+  send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."));
 }
 
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
@@ -2309,7 +2409,7 @@ function rowActs(c, name) {
   const acts = [movable(c) && sproutButton(c, "sprout"),
     !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
     (!c.archived || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
-      onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, "⋯")].filter(Boolean);
+      onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, moreIcon())].filter(Boolean);
   return acts.length > 0 && h("span", { class: "row-acts" }, acts);
 }
 
@@ -2325,7 +2425,7 @@ function rowItems(c) {
   const now = c.points?.now;
   return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
     !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
-    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => send(trigger, () => api(`pin/${c.id}`, { pinned: !c.pinned }), () => toast(c.pinned ? "Pin을 해제했어요." : "Pin했어요."))],
+    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => togglePin(trigger, c)],
     now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
 }
 const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));
@@ -2392,7 +2492,7 @@ addEventListener("hashchange", () => shutRowMenu());
 
 const TAKE_BACK = 7000, AGAIN = 5000; // how long it can be taken back at once, and again after the pointer or the focus has left the notice
 const byKeys = () => Boolean(document.activeElement?.matches(":focus-visible"));
-const inList = (name, id) => (phone.matches ? main : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
+const inList = (name, id) => (phone.matches ? (mobileListOpen ? $("sidebar") : main) : $("chats")).querySelector(`[data-${name}="${CSS.escape(id)}"]`);
 /** A selector for the same control in a list after it is drawn again, or on return to it. */
 function spotSelector(el) {
   if (!el || el === document.body) return null;
@@ -2802,10 +2902,11 @@ function branches(m, tasks, here) {
 
 /* ---------- the words of a message, drawn as the Markdown they are written in ---------- */
 
-// Only drawing: what is kept, sent, searched and quoted is the text as it was written. Everything becomes elements and text nodes, never HTML, and nothing is
-// fetched: a picture is a link to it. What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
+// Only drawing: what is kept, sent, searched and quoted is the text as it was written. An image at an address stays a link.
+// rich.js handles local formulas and SVG and requests the local Mermaid frame on a button press.
+// What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
 const DEEP = 8, COLUMNS = 40, OPEN = 32; // lists in lists, columns of a table, and emphasis not closed yet: more than this is plain text
-const MARKED = /[*_`\[|#]|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
+const MARKED = /[*_`\[|#$]|\\\(|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
 const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
 
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
@@ -2840,6 +2941,11 @@ function inline(text, linked = false) {
   const skip = (to) => { i = plain = to; };
   while (i < text.length) {
     const c = text[i];
+    if (c === "$" || (c === "\\" && text[i + 1] === "(")) {
+      const { tex, to } = richTexAt(text, i), drawn = tex !== undefined && richMath(tex, false);
+      if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
+      continue;
+    }
     if (c === "\\" && /[*_`\[\]#|]/.test(text[i + 1] || " ")) { flush(); put(text[i + 1]); skip(i + 2); continue; }
     if (c === "`") {
       let n = 1;
@@ -3012,8 +3118,12 @@ function blocks(lines, depth = 0) {
     if ((m = FENCE.exec(line))) {
       const pad = indent(line), end = new RegExp(`^ {0,3}${m[1][0]}{${m[1].length},}\\s*$`), code = [];
       for (i += 1; i < lines.length && !end.test(lines[i]); i += 1) code.push(lines[i].slice(Math.min(pad, indent(lines[i]))));
+      const closed = i < lines.length, kind = m[2].trim(), text = code.join("\n");
       i += 1;
-      add(fenced(m[2].trim(), code.join("\n")));
+      add((closed && richFigure(kind, text)) || fenced(kind, text));
+    } else if ((m = richMathBlock(lines, i))) {
+      add(m[0]);
+      i = m[1];
     } else if ((m = HEADING.exec(line))) {
       const size = m[1].length; // the name of the conversation is the first heading of the page
       add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]))));
@@ -3036,15 +3146,16 @@ function blocks(lines, depth = 0) {
 }
 
 /** An element that holds the words, drawn; where there is nothing to draw, or drawing fails, as they are. blocky: the element when there is more in it than running words. */
-function written(text, css, tag, blocky, props = {}) {
+function written(text, css, tag, blocky, props = {}, owner) {
   if (MARKED.test(text)) try {
+    richMessage(owner);
     const { nodes, some } = blocks(text.split(/\r?\n/)), el = h(some ? blocky : tag, { class: `${css} ${some ? "md" : ""}`, ...props }, nodes);
     if (el.textContent !== text) sources.set(el, text);
     return el;
   } catch { /* whatever happens, the words are there */ }
   return h(tag, { class: css, ...props }, text);
 }
-const bubble = (text, onclick) => written(text, "bubble", "div", "div", { onclick: (e) => e.target.closest("a, button") || onclick(e) });
+const bubble = (text, onclick, owner) => written(text, "bubble", "div", "div", { onclick: (e) => e.target.closest("a, button") || onclick(e) }, owner);
 /** The body of a card the user answers, drawn like a message. Titles, options, buttons and what the program says about the card stay as they are. */
 const prose = (text, css = "", tag = "div") => written(text, `prose ${css}`.trim(), tag, "div");
 /** The same after a few words of the program, on their line while it is only running words. */
@@ -3065,6 +3176,17 @@ document.addEventListener("copy", (e) => {
   e.clipboardData.setData("text/plain", sources.get(over[0]));
   e.preventDefault();
 });
+// WebKit does not focus inline scroll containers automatically. Measure after
+// layout, so short formulas do not add a tab stop apiece.
+const inlineMath = ".tex:not(.display)";
+const mathWatch = new ResizeObserver((entries) => {
+  const widths = entries.map(({ target }) => target.scrollWidth > target.clientWidth);
+  entries.forEach(({ target }, i) => {
+    if (widths[i]) target.tabIndex = 0;
+    else target.removeAttribute("tabindex");
+  });
+});
+
 /** The wide tables, the code, its buttons and the links in what is drawn by name, to put back how far they were moved and where the keyboard was when the
  * screen is drawn again. A message goes by its number, the body of a card by its words. */
 function wides() {
@@ -3072,7 +3194,9 @@ function wides() {
   return [...main.querySelectorAll(".message .bubble, .prose")].flatMap((b) => {
     const name = b.classList.contains("bubble") ? b.parentElement.dataset.message : b.textContent, n = seen.get(name) || 0;
     seen.set(name, n + 1);
-    return [...b.querySelectorAll(".md-wide, .md-copy, a")].map((el, i) => [JSON.stringify([name, n, i]), el]);
+    const controls = [...b.querySelectorAll(".md-wide, .md-copy, .md-view, a")].map((el, i) => [JSON.stringify([name, n, i]), el]);
+    const formulas = [...b.querySelectorAll(inlineMath)].map((el, i) => [JSON.stringify([name, n, "tex", i]), el]);
+    return controls.concat(formulas);
   });
 }
 
@@ -3089,7 +3213,28 @@ function replyLink(here, m, compact = false) {
     compact ? "↩ 원문" : "↩ " + excerpt(m));
 }
 
-function bubbles(data, target) {
+// Spend the shared screen budget before cards and panel copies. Keep the timeline,
+// unread boundary and task context in their original forward pass.
+function messageBodies(data) {
+  const bodies = new Map();
+  const cards = new Set([...data.questions, ...(data.withdrawn_questions ?? []), ...(data.completed_questions ?? [])].map((q) => q.id));
+  for (let i = data.messages.length - 1; i >= 0; --i) {
+    const m = data.messages[i];
+    if (m.from === "system" || (m.from !== "user" && m.contact && cards.has(m.contact))) continue;
+    const pick = (e) => { // a tap shows what can be done with these words, another one hides it again
+      if (String(getSelection())) return;
+      const li = e.currentTarget.parentElement, on = picked !== m.id;
+      for (const x of main.querySelectorAll(".picked")) x.classList.remove("picked");
+      li.classList.toggle("picked", on);
+      picked = on ? m.id : null;
+      if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
+    };
+    bodies.set(m, bubble(m.text, pick, m.id));
+  }
+  return bodies;
+}
+
+function bubbles(data, target, bodies) {
   const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
   const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
@@ -3139,15 +3284,7 @@ function bubbles(data, target) {
       continue;
     }
     const adjacent = !mine && m.previews?.length === 1 && m.previews[0].id === messages[i - 1]?.id;
-    const pick = (e) => { // a tap shows what can be done with these words, another one hides it again
-      if (String(getSelection())) return;
-      const li = e.currentTarget.parentElement, on = picked !== m.id;
-      for (const x of main.querySelectorAll(".picked")) x.classList.remove("picked");
-      li.classList.toggle("picked", on);
-      picked = on ? m.id : null;
-      if (on) li.querySelector(".meta").scrollIntoView({ block: "nearest" });
-    };
-    const body = bubble(m.text, pick);
+    const body = bodies.get(m);
     if (open && !m.auto && (mine || m.from === data.chat.who)) swipeReplies.set(body, () => selectReply(here, m));
     items.push(h("li", { class: `message ${mine ? "from-me" : "theirs"} ${String(m.id) === target ? "target" : ""} ${picked === m.id ? "picked" : ""}`, "data-message": m.id },
       h("span", { class: "sr-only" }, mine ? "나" : m.from), !adjacent && m.previews?.map((p) => replyLink(here, p)), back && h("p", { class: "about" }, `‘${back}’에 대해 물어봄`), !back && named && h("p", { class: "about" }, h("button", { class: "link quiet", type: "button", onclick: () => (named.chat === here ? openTask(named.id) : location.assign(taskHash(named.id))) }, `‘${named.title}’ 작업`)), body,
@@ -3554,7 +3691,7 @@ function endsTag(aimed, data = current) {
       if (here) main.querySelector(".tag.ends button")?.focus({ preventScroll: true });
     } }, kept ? "끝내기" : "그대로 두기"));
 }
-function chatScreen(data, route) {
+function chatScreen(data, route, bodies) {
   const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)?.id];
   const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
   const selected = replyingTo.get(c.id), staged = data.staged || [], coming = uploads.get(c.id) || [];
@@ -3602,7 +3739,7 @@ function chatScreen(data, route) {
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
-      !none && bubbles(data, route.message), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+      !none && bubbles(data, route.message, bodies), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
         unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
 }
 
@@ -3916,6 +4053,13 @@ function settingsDialog(trigger = null) {
     h("h2", { id: "dialog-title" }, "설정"),
     h("button", { class: "looks-open", type: "button", "aria-haspopup": "dialog", onclick: () => looksDialog() },
       h("b", {}, looksLabel()), h("small", {}, "비서 순서, 숨기기, 그림·테마색과 모양 제안을 관리해요.")),
+    h("label", { class: "field" }, h("span", {}, "Enter 키"),
+      h("select", { "aria-label": "Enter 키", value: enterMode, onchange: (e) => {
+        enterMode = e.currentTarget.value;
+        try { localStorage.setItem(ENTER_MODE, enterMode); } catch {}
+      } }, h("option", { value: "default", selected: enterMode === "default" }, "기존 기본 동작"),
+      h("option", { value: "send", selected: enterMode === "send" }, "Enter로 보내기"),
+      h("option", { value: "newline", selected: enterMode === "newline" }, "Enter로 줄 바꾸기"))),
     h("button", { class: "version-open", type: "button", "aria-haspopup": "dialog", onclick: () => versionDialog() },
       h("b", {}, "실행 버전 ›"), h("small", {}, "현재 실행 빌드, 배포 이력과 시각별 버전 조회를 확인해요.")),
     button("닫기", () => dialog.close())));
@@ -4371,7 +4515,8 @@ function projectsDialog(who) {
   const own = state.projects.filter((p) => p.who === who);
   dialog.className = "";
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, `${who}의 프로젝트`),
-    h("p", { class: "dim" }, own.length ? "누르면 열린 갈래로 가거나, 빈 갈래로 시작해요." : "이름만 미리 등록해 두세요. 필요할 때 누르면 그 이름의 빈 갈래로 시작해요."),
+    h("p", { class: "dim" }, "새 대화를 시작하거나 프로젝트를 선택하세요."),
+    button("새 갈래 시작하기", () => startNew(state.chats.find((c) => c.who === who && c.base).id)),
     own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
       h("small", {}, p.open.length ? "열린 갈래로 가기" : sprouts[p.id] ? "쓰던 글 이어 쓰기" : "빈 갈래로 시작", p.guide && " · 지침 있음")),
     h("button", { type: "button", class: "edit", "aria-label": `‘${p.name}’ 프로젝트 고치기`, onclick: () => projectDialog(who, p) }, "고치기"), pastOf(p))),
@@ -4882,7 +5027,7 @@ function earlyComposerForm(c, key) {
   } }, attach, box, h("div", { class: "buttons" }, go));
   form.write = () => {};
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || touch.matches) return;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || !enterSends()) return;
     e.preventDefault();
     if (!form.dataset.early) form.requestSubmit();
   });
@@ -4910,11 +5055,11 @@ function unverified(node) {
   return copy;
 }
 /** Same message rendering as chatScreen while the server confirms current state. */
-function earlyScreen(r, data) {
+function earlyScreen(r, data, bodies) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message));
+  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message, bodies));
   const none = !data.messages.length && !data.decisions.length && !data.results.length;
   const startStub = word && unverified(startCard(c, word, !none));
   const knownCards = firstShown.has(c.id), aimed = aimedCards(data, about, selected).filter((x) =>
@@ -5060,12 +5205,21 @@ function setMobileListOpen(open, opts = {}) {
   }
 }
 
-// A touch belongs to either a reply bubble or the blank conversation surface, never both.
-// Wait for direction before preventing native scrolling; reserve the system edge on both sides.
+// A touch belongs to either a reply bubble or the conversation drawer, never both.
+// Scoped touch-action: pan-y pinch-zoom preserves native vertical scrolling and pinch;
+// pointer capture engages only after horizontal axis lock, with rAF transforms,
+// velocity/distance thresholds, resisted bubble motion, and interruptible settle.
+let syncActiveSwipe = () => {};
 (() => {
-  let gesture = null, suppressClickUntil = 0;
-  const side = $("sidebar"), edge = 24, lock = 10, replyAt = 64, drawerAt = 80;
+  let gesture = null, suppressClickUntil = 0, drawerSettle = null, bubbleSettle = null;
+  const activePointers = new Set();
+  const side = $("sidebar"), edge = 24, lock = 8, replyAt = 56, replyMaxExtra = 40;
+  const replyFlickMin = 28, replyFlickV = 0.28, drawerFlickMin = 45, drawerFlickV = 0.28;
   const blocked = "a,button,input,textarea,select,summary,[contenteditable],[role=button],.md-wide,.files";
+  const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const drawerWidth = () => innerWidth || 390;
+  const drawerAt = () => Math.min(80, Math.round(drawerWidth() * 0.25));
+
   function horizontalContent(el, stop) {
     for (let p = el; p && p !== stop; p = p.parentElement) {
       const x = getComputedStyle(p).overflowX;
@@ -5073,85 +5227,318 @@ function setMobileListOpen(open, opts = {}) {
     }
     return false;
   }
+
+  function currentTranslateX(el) {
+    const t = getComputedStyle(el).transform;
+    if (!t || t === "none") return 0;
+    const m = t.match(/matrix\(([^)]+)\)/);
+    if (m) return Number(m[1].split(",")[4]) || 0;
+    const m3 = t.match(/matrix3d\(([^)]+)\)/);
+    if (m3) return Number(m3[1].split(",")[12]) || 0;
+    return 0;
+  }
+
+  function cleanBubble(b) {
+    if (!b) return;
+    b.style.transform = "";
+    b.classList.remove("swipe-reply", "swipe-left", "swipe-ready", "swipe-settling");
+  }
+
+  function abortBubbleSettle() {
+    if (!bubbleSettle) return;
+    const s = bubbleSettle;
+    bubbleSettle = null;
+    clearTimeout(s.timer);
+    if (s.bubble) {
+      s.bubble.removeEventListener("transitionend", s.onEnd);
+      cleanBubble(s.bubble);
+    }
+  }
+
+  function abortDrawerSettle() {
+    if (!drawerSettle) return null;
+    const s = drawerSettle;
+    drawerSettle = null;
+    clearTimeout(s.timer);
+    side.removeEventListener("transitionend", s.onEnd);
+    const tx = Math.max(-drawerWidth(), Math.min(0, currentTranslateX(side)));
+    side.classList.remove("swipe-settling");
+    return tx;
+  }
+
+  function liveBubble(g) {
+    if (!g) return null;
+    if (g.bubble?.isConnected) return g.bubble;
+    if (!g.msgId) return null;
+    const next = main.querySelector(`.message[data-message="${CSS.escape(g.msgId)}"] > .bubble`);
+    if (next) g.bubble = next;
+    return next;
+  }
+
+  function releaseCapture(g) {
+    if (!g?.captured) return;
+    g.captured = false;
+    try {
+      if (g.captureEl?.hasPointerCapture?.(g.id)) g.captureEl.releasePointerCapture(g.id);
+    } catch {}
+  }
+
   function clean(g) {
-    if (g.bubble) { g.bubble.style.transform = ""; g.bubble.classList.remove("swipe-reply", "swipe-left", "swipe-ready"); }
-    side.style.transform = "";
-    document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
-  }
-  let settling = false;
-  function settle(g, change) {
-    settling = true;
-    if (g.kind === "open" && change) setMobileListOpen(true, { skipFocus: true });
-    document.body.classList.remove("mobile-list-dragging");
-    side.classList.add("swipe-settling");
-    // Force the dragged position to be painted before moving to the resting position.
-    side.getBoundingClientRect();
-    side.style.transform = `translateX(${(g.kind === "open" ? change : !change) ? 0 : -innerWidth}px)`;
-    const delay = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
-    setTimeout(() => {
-      if (g.kind === "close" && change && route().key === g.route && phone.matches) setMobileListOpen(false);
+    if (!g) return;
+    if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
+    releaseCapture(g);
+    if (g.kind === "reply") {
+      cleanBubble(g.bubble);
+      const live = liveBubble(g);
+      if (live && live !== g.bubble) cleanBubble(live);
+    } else {
       side.classList.remove("swipe-settling");
-      clean(g);
-      settling = false;
-    }, delay);
+      side.style.transform = "";
+      document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
+    }
   }
-  function cancel() { if (gesture) clean(gesture); gesture = null; }
-  document.addEventListener("touchstart", (e) => {
-    suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
-    if (settling) return;
-    if (gesture || e.touches.length !== 1) { cancel(); return; }
-    if (!phone.matches || route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
-    const t = e.touches[0], target = e.target instanceof Element ? e.target : e.target.parentElement;
-    if (!target || t.clientX < edge || t.clientX > innerWidth - edge || target.closest(blocked)) return;
-    const inSide = mobileListOpen && side.contains(target);
-    const bubble = !mobileListOpen && target.closest(".message > .bubble");
-    if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
-    if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
-    if (horizontalContent(target, inSide ? side : main)) return;
-    gesture = { id: t.identifier, route: route().key, x: t.clientX, y: t.clientY, dx: 0, kind: inSide ? "close" : bubble ? "reply" : "open", bubble, locked: false };
-  }, { passive: true });
-  document.addEventListener("touchmove", (e) => {
+
+  function cancel() {
+    if (gesture) clean(gesture);
+    gesture = null;
+  }
+
+  function pushSample(g, x, t) {
+    g.samples.push({ x, t });
+    const cutoff = t - 100;
+    while (g.samples.length > 2 && g.samples[0].t < cutoff) g.samples.shift();
+  }
+
+  function velocity(g, now) {
+    if (g.samples.length < 2) return 0;
+    const last = g.samples[g.samples.length - 1];
+    if (now - last.t > 120) return 0;
+    const first = g.samples[0];
+    const dt = last.t - first.t;
+    if (dt < 4) return 0;
+    return (last.x - first.x) / dt;
+  }
+
+  function applyVisual(g) {
+    if (!g || !g.locked) return;
+    if (g.kind === "reply") {
+      const b = liveBubble(g);
+      if (!b || !swipeReplies.has(b)) { cancel(); return; }
+      const abs = Math.abs(g.effDx);
+      const dist = abs <= replyAt
+        ? g.effDx
+        : Math.sign(g.effDx) * (replyAt + ((abs - replyAt) * replyMaxExtra) / (abs - replyAt + replyMaxExtra));
+      b.classList.add("swipe-reply");
+      b.classList.toggle("swipe-left", g.effDx < 0);
+      b.classList.toggle("swipe-ready", abs >= replyAt);
+      b.style.transform = `translate3d(${dist.toFixed(1)}px, 0, 0)`;
+    } else {
+      const w = drawerWidth();
+      g.pos = Math.max(-w, Math.min(0, g.baseTx + g.dx));
+      side.style.transform = `translate3d(${g.pos.toFixed(1)}px, 0, 0)`;
+    }
+  }
+
+  function scheduleVisual(g) {
+    if (g.rafId) return;
+    g.rafId = requestAnimationFrame(() => {
+      g.rafId = 0;
+      if (gesture === g) applyVisual(g);
+    });
+  }
+
+  function settleBubble(g, b) {
+    abortBubbleSettle();
+    if (!b?.isConnected || reducedMotion()) { cleanBubble(b); return; }
+    b.classList.add("swipe-settling");
+    void b.offsetWidth;
+    b.style.transform = "translate3d(0px, 0, 0)";
+    const finish = () => {
+      if (bubbleSettle?.bubble !== b) return;
+      abortBubbleSettle();
+    };
+    const onEnd = (ev) => { if (ev.propertyName === "transform") finish(); };
+    b.addEventListener("transitionend", onEnd);
+    const timer = setTimeout(finish, 220);
+    bubbleSettle = { bubble: b, msgId: g.msgId, onEnd, timer };
+  }
+
+  function settleDrawer(g, targetOpen) {
+    abortDrawerSettle();
+    const w = drawerWidth();
+    const targetTx = targetOpen ? 0 : -w;
+    if (targetOpen && !mobileListOpen) setMobileListOpen(true, { skipFocus: true });
+    document.body.classList.remove("mobile-list-dragging");
+    const finish = () => {
+      if (!drawerSettle) return;
+      const s = drawerSettle;
+      drawerSettle = null;
+      clearTimeout(s.timer);
+      side.removeEventListener("transitionend", s.onEnd);
+      if (!targetOpen && mobileListOpen && route().key === g.route && phone.matches) setMobileListOpen(false, { skipShield: true });
+      side.classList.remove("swipe-settling");
+      side.style.transform = "";
+      document.body.classList.remove("mobile-list-preview", "mobile-list-dragging");
+    };
+    if (reducedMotion() || Math.abs(g.pos - targetTx) < 1) {
+      drawerSettle = { onEnd: () => {}, timer: 0 };
+      finish();
+      return;
+    }
+    side.classList.add("swipe-settling");
+    void side.offsetWidth;
+    side.style.transform = `translate3d(${targetTx}px, 0, 0)`;
+    const onEnd = (ev) => { if (ev.target === side && ev.propertyName === "transform") finish(); };
+    side.addEventListener("transitionend", onEnd);
+    const timer = setTimeout(finish, 240);
+    drawerSettle = { onEnd, timer, targetOpen, route: g.route };
+  }
+
+  syncActiveSwipe = () => {
+    if (bubbleSettle && !bubbleSettle.bubble?.isConnected) abortBubbleSettle();
     const g = gesture;
     if (!g) return;
-    if (!phone.matches || route().key !== g.route || dialog.open || e.touches.length !== 1 || !getSelection().isCollapsed) { cancel(); return; }
-    const t = Array.from(e.touches).find((x) => x.identifier === g.id);
-    if (!t) { cancel(); return; }
-    const dx = t.clientX - g.x, dy = t.clientY - g.y;
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open) { cancel(); return; }
+    if (g.kind === "reply") {
+      const prev = g.bubble;
+      const live = liveBubble(g);
+      if (!live || !swipeReplies.has(live)) { cancel(); return; }
+      if (prev && prev !== live && prev.isConnected) cleanBubble(prev);
+      if (g.locked) applyVisual(g);
+    }
+  };
+
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch") return;
+    activePointers.add(e.pointerId);
+    suppressClickUntil = 0; // a new touch is a new action, not the previous gesture's click
+    if (activePointers.size > 1 || gesture) { cancel(); return; }
+    if (route().screen !== "chat" || dialog.open || !getSelection().isCollapsed) return;
+    const target = e.target instanceof Element ? e.target : e.target?.parentElement;
+    if (!target || e.clientX < edge || e.clientX > drawerWidth() - edge) return;
+
+    // If the drawer is mid-settle, let the user grab and reverse it from its actual current position.
+    if (phone.matches && drawerSettle && (side.contains(target) || main.contains(target))) {
+      const tx = abortDrawerSettle();
+      if (tx !== null) {
+        if (!mobileListOpen) document.body.classList.add("mobile-list-preview");
+        side.style.transform = `translate3d(${tx.toFixed(1)}px, 0, 0)`;
+        const now = e.timeStamp || performance.now();
+        gesture = {
+          id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
+          dx: 0, effDx: 0, baseTx: tx, pos: tx,
+          kind: tx > -drawerWidth() / 2 ? "close" : "open",
+          caught: true, bubble: null, msgId: null, captureEl: side,
+          captured: false, locked: false, rafId: 0, samples: [{ x: e.clientX, t: now }],
+        };
+        return;
+      }
+    }
+
+    const inSide = phone.matches && mobileListOpen && side.contains(target);
+    const interactive = target.closest(blocked);
+    // The row link is the body of the close gesture; all other controls keep their own press.
+    if (interactive && !(inSide && interactive.matches("a.chat-row"))) return;
+
+    const bubble = !mobileListOpen ? target.closest(".message > .bubble") : null;
+    if (bubble && (!swipeReplies.has(bubble) || horizontalContent(target, bubble.parentElement))) return;
+    if (!phone.matches && !bubble) return;
+    if (!inSide && !bubble && (!main.contains(target) || !target.closest(".head, .scroll") || target.closest(".message, .asked, .composer, .foot, .early"))) return;
+    if (horizontalContent(target, inSide ? side : main)) return;
+
+    if (bubble) abortBubbleSettle();
+    const kind = inSide ? "close" : bubble ? "reply" : "open";
+    const baseTx = kind === "open" ? -drawerWidth() : 0;
+    const msgId = bubble?.closest("li.message[data-message]")?.dataset.message || null;
+    const now = e.timeStamp || performance.now();
+    gesture = {
+      id: e.pointerId, route: route().key, x: e.clientX, y: e.clientY,
+      dx: 0, effDx: 0, baseTx, pos: baseTx,
+      kind, caught: false, bubble: bubble || null, msgId,
+      captureEl: inSide ? side : main, captured: false, locked: false,
+      rafId: 0, samples: [{ x: e.clientX, t: now }],
+    };
+  }, { passive: true });
+
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") return;
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    if ((g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || activePointers.size > 1 || !getSelection().isCollapsed) { cancel(); return; }
+    const dx = e.clientX - g.x, dy = e.clientY - g.y;
+    const now = e.timeStamp || performance.now();
+    pushSample(g, e.clientX, now);
     if (!g.locked) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < lock) return;
-      if (Math.abs(dy) >= Math.abs(dx) || (g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0)) { cancel(); return; }
+      if (Math.abs(dy) >= Math.abs(dx)) { cancel(); return; }
+      if (!g.caught && ((g.kind === "open" && dx < 0) || (g.kind === "close" && dx > 0))) { cancel(); return; }
       g.locked = true;
-      if (g.kind === "open") document.body.classList.add("mobile-list-preview");
+      try { g.captureEl?.setPointerCapture?.(e.pointerId); g.captured = true; } catch {}
+      if (g.kind === "open" && !mobileListOpen) document.body.classList.add("mobile-list-preview");
       if (g.kind !== "reply") document.body.classList.add("mobile-list-dragging");
     }
-    if (e.cancelable) e.preventDefault();
     g.dx = dx;
-    if (g.kind === "reply") {
-      const distance = Math.sign(dx) * Math.min(Math.abs(dx), 96);
-      g.bubble.classList.add("swipe-reply");
-      g.bubble.classList.toggle("swipe-left", dx < 0);
-      g.bubble.classList.toggle("swipe-ready", Math.abs(dx) >= replyAt);
-      g.bubble.style.transform = `translateX(${distance}px)`;
-    } else {
-      const distance = g.kind === "open" ? Math.min(0, -innerWidth + Math.max(0, dx)) : Math.min(0, dx);
-      side.style.transform = `translateX(${distance}px)`;
-    }
-  }, { passive: false });
-  document.addEventListener("touchend", (e) => {
-    const g = gesture;
-    if (!g || !Array.from(e.changedTouches).some((t) => t.identifier === g.id)) return;
-    gesture = null;
-    if (!phone.matches || route().key !== g.route || dialog.open) { clean(g); return; }
-    if (!g.locked) { clean(g); return; }
-    suppressClickUntil = Date.now() + 500;
-    const action = g.kind === "reply" && Math.abs(g.dx) >= replyAt ? swipeReplies.get(g.bubble) : null;
-    const change = g.kind === "open" ? g.dx >= drawerAt : g.kind === "close" ? g.dx <= -drawerAt : false;
-    if (g.kind === "reply") clean(g);
-    else settle(g, change);
-    if (action && g.bubble.isConnected) action();
+    // The dead zone is taken off on whichever side the finger is now, so flicking back past the start
+    // needs as much travel as the first direction did.
+    g.effDx = Math.sign(dx) * Math.max(0, Math.abs(dx) - lock);
+    scheduleVisual(g);
   }, { passive: true });
-  document.addEventListener("touchcancel", cancel, { passive: true });
-  document.addEventListener("pointercancel", (e) => { if (e.pointerType === "touch") cancel(); }, { passive: true });
+
+  // touch-action keeps the page from moving sideways, but a quick swipe can still become a fling that
+  // swallows the next tap (seen on Linux Chromium). Holding the touch once the axis is locked stops that;
+  // vertical scrolls and pinches never lock, so they stay native.
+  const holdTouch = (e) => { if (gesture?.locked && e.cancelable) e.preventDefault(); };
+  document.addEventListener("touchmove", holdTouch, { passive: false });
+  // A redraw mid-swipe can remove the node under the finger. Its touch events still go to that node but no
+  // longer reach document, so listen there as well.
+  document.addEventListener("touchstart", (e) => e.target.addEventListener("touchmove", holdTouch, { passive: false }), { passive: true });
+
+  function finishPointer(e, canceled) {
+    if (e.pointerType !== "touch") return;
+    activePointers.delete(e.pointerId);
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    gesture = null;
+    if (g.rafId) { cancelAnimationFrame(g.rafId); g.rafId = 0; }
+    releaseCapture(g);
+    if (canceled || (g.kind !== "reply" && !phone.matches) || route().key !== g.route || dialog.open || !g.locked) {
+      if (g.kind === "reply") clean(g);
+      else if (g.locked || g.caught) settleDrawer(g, mobileListOpen);
+      else clean(g);
+      return;
+    }
+    applyVisual(g);
+    suppressClickUntil = Date.now() + 500;
+    const now = e.timeStamp || performance.now();
+    const vx = velocity(g, now);
+
+    if (g.kind === "reply") {
+      const abs = Math.abs(g.effDx);
+      const sameDir = vx === 0 || Math.sign(vx) === Math.sign(g.effDx);
+      const commit = abs >= replyAt || (abs >= replyFlickMin && Math.abs(vx) >= replyFlickV && sameDir);
+      const b = liveBubble(g);
+      const action = commit && b ? swipeReplies.get(b) : null;
+      settleBubble(g, b);
+      if (action && b?.isConnected) action();
+    } else {
+      const w = drawerWidth(), threshold = drawerAt();
+      let targetOpen;
+      if (vx >= drawerFlickV && g.dx >= drawerFlickMin) targetOpen = true;
+      else if (vx <= -drawerFlickV && g.dx <= -drawerFlickMin) targetOpen = false;
+      else if (g.caught) targetOpen = Math.abs(g.dx) >= threshold ? g.dx > 0 : g.pos >= -w / 2;
+      else targetOpen = g.kind === "open" ? g.pos >= -w + threshold : g.pos > -threshold;
+      settleDrawer(g, targetOpen);
+    }
+  }
+
+  document.addEventListener("pointerup", (e) => finishPointer(e, false), { passive: true });
+  document.addEventListener("pointercancel", (e) => finishPointer(e, true), { passive: true });
+  for (const host of [main, side]) {
+    host?.addEventListener("lostpointercapture", (e) => {
+      if (e.target === host && gesture && gesture.captured && gesture.id === e.pointerId) finishPointer(e, true);
+    });
+  }
+  window.addEventListener("blur", () => { activePointers.clear(); cancel(); });
   document.addEventListener("click", (e) => {
     if (Date.now() < suppressClickUntil && e.detail !== 0) { e.preventDefault(); e.stopImmediatePropagation(); suppressClickUntil = 0; }
   }, true);
@@ -5524,6 +5911,7 @@ function drawSidebar() {
 
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
+  richScreen();
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
@@ -5573,7 +5961,9 @@ function draw(force = false) {
       return;
     }
     stopChatScrollWatch();
+    mathWatch.disconnect();
     const before = r.screen === "chat" ? remembered(r) : null;
+    const bodies = before && messageBodies(before);
     const meta = r.screen === "chat" ? chat(r.id) : null;
     const beside = before ? panelShown(before) : r.screen === "chat" && panelShownMeta(meta);
     document.body.classList.toggle("beside", beside);
@@ -5586,7 +5976,7 @@ function draw(force = false) {
       $("panel-body").replaceChildren();
     }
     if (before) {
-      main.replaceChildren(...earlyScreen(r, before).flat().filter(Boolean));
+      main.replaceChildren(...earlyScreen(r, before, bodies).flat().filter(Boolean));
       fitBoxes(main);
       const sc = main.querySelector(".scroll.early");
       const entrySnap = (navMode === "pop" || navMode === "reload") && navCurrent && navRestoredEntryId !== navCurrent.entryId ? entryPlaces.get(navCurrent.entryId) : null;
@@ -5653,11 +6043,12 @@ function draw(force = false) {
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
   applySidebarWidths();
+  const bodies = r.screen === "chat" && messageBodies(current);
   if (!same && !wasEarly) $("panel-body").replaceChildren();
   if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
   else $("panel-body").replaceChildren();
 
-  const view = r.screen === "chat" ? chatScreen(current, r) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
+  const view = r.screen === "chat" ? chatScreen(current, r, bodies) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
@@ -5665,6 +6056,8 @@ function draw(force = false) {
     if (!(wasEarly && scroll && keepScroll(scroll, parts))) main.replaceChildren(...parts);
   }
   earlyData = null;
+  mathWatch.disconnect();
+  for (const el of main.querySelectorAll(inlineMath)) if (!el.closest("a, button")) mathWatch.observe(el);
   fitBoxes(main);
   hangPictures();
   stillCards();
@@ -5675,6 +6068,7 @@ function draw(force = false) {
     for (const [key, left, on] of moved) {
       const el = there.get(key);
       if (el) el.scrollLeft = left;
+      if (on && el?.matches(inlineMath)) el.tabIndex = -1; // restore before the observer runs
       if (on) el?.focus({ preventScroll: true });
     }
   }
@@ -5746,6 +6140,7 @@ function draw(force = false) {
   }
   if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
+  syncActiveSwipe();
 }
 
 function applyRouteChange(from) {
@@ -5910,6 +6305,16 @@ function setResponsiveWidth(el, width) {
   if (el.classList.contains("chats")) el.classList.toggle("list-narrow", width <= 260);
   else for (const limit of rowWidths) el.classList.toggle(`row-w${limit}`, width <= limit);
 }
+// A button cannot stand inside the link of a row, so the pin lies over the place the line of the time holds for it.
+function placePins(rows) {
+  const at = rows.map((el) => {
+    const slot = el.querySelector(":scope > .chat-row .pin-slot"), row = el.getBoundingClientRect();
+    if (!slot || !row.width) return null;
+    const box = slot.getBoundingClientRect();
+    return [box.left - row.left, box.top - row.top];
+  });
+  rows.forEach((el, i) => { if (at[i]) { el.style.setProperty("--pin-x", `${at[i][0]}px`); el.style.setProperty("--pin-y", `${at[i][1]}px`); } });
+}
 const pendingResponsive = new Set();
 let responsiveFrame = 0;
 const responsiveWatch = new ResizeObserver((entries) => {
@@ -5928,6 +6333,7 @@ const responsiveWatch = new ResizeObserver((entries) => {
     // A list tier changes indentation, so measure rows after applying it.
     const widths = rows.map(responsiveWidth);
     rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+    placePins(rows);
   });
 });
 function responsiveWidth(el) {
@@ -5950,6 +6356,7 @@ function watchResponsive(nodes) {
   lists.forEach((el, i) => setResponsiveWidth(el, listWidths[i]));
   const widths = rows.map(responsiveWidth);
   rows.forEach((el, i) => setResponsiveWidth(el, widths[i]));
+  placePins(rows);
   fresh.forEach((el) => { responsiveRows.add(el); responsiveWatch.observe(el); });
 }
 // The mobile home list is a direct child of .home-wrap inside the main scroll.

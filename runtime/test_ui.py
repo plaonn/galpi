@@ -553,11 +553,19 @@ class Rows(Page):
 
     def test_one_that_is_gone_can_still_be_read(self):
         self.grow("여행")
+        self.c.project("lark", "합성 프로젝트")
         self.names.discard("elm")
         self.addCleanup(self.names.add, "elm")
         page, names, row = self.list_at(390)
         self.assertIn("연결 끊김", row("elm").inner_text())
-        self.assertEqual(tuple(row(n).get_by_role("button", name=re.compile("새 갈래 시작|프로젝트")).count() for n in ("elm", "lark")), (0, 2))
+        self.assertEqual(tuple(row(n).get_by_role("button", name=re.compile("새 갈래 시작|프로젝트")).count() for n in ("elm", "lark")), (0, 1))
+        row("lark").get_by_role("button", name="‘lark’ 아래 새 갈래 시작").tap()
+        dialog = page.locator("dialog[open]")
+        self.assertTrue(dialog.get_by_role("button", name="새 갈래 시작하기").is_visible())
+        dialog.locator(".project > button", has_text="합성 프로젝트").tap()
+        page.locator(".head h1", has_text="합성 프로젝트").wait_for()
+        page.goto(self.url + "#chats")
+        row("elm").wait_for()
         row("elm").locator(".chat-row").tap()
         page.get_by_text("지난 대화만 볼 수 있어요").wait_for()
 
@@ -905,7 +913,8 @@ class Beginning(Page):
 
     def new(self, page, row, name):
         if name in self.names:
-            return row(name).get_by_role("button", name="새 갈래 시작").click()
+            row(name).get_by_role("button", name="새 갈래 시작").click()
+            return page.locator("dialog").get_by_role("button", name="새 갈래 시작하기").click()
         if page.viewport_size["width"] < 500:
             row(name).locator(".row-more").tap()
             return page.get_by_role("menuitem", name="새 갈래 시작하기").tap()
@@ -1048,7 +1057,7 @@ class Beginning(Page):
                 name, dialog = f"갈피{width}", None
                 page, row = self.page(width)
                 box, dialog = page.locator(".composer textarea"), page.locator("dialog")
-                menu = lambda: self.goto(page, "#chats").get_by_role("button", name="elm의 프로젝트").click()
+                menu = lambda: self.goto(page, "#chats").get_by_role("button", name="‘elm’ 아래 새 갈래 시작").click()
                 menu()
                 dialog.get_by_role("button", name="+ 프로젝트 등록").click()
                 self.assertEqual((dialog.locator("input").count(), dialog.locator("input:focus").count(), dialog.locator("textarea[required]").count()), (1, 1, 0))  # a name is all it needs
@@ -1095,7 +1104,7 @@ class Beginning(Page):
             with self.subTest(width=width):
                 name, words = f"이사{width}", "비용은 표로.\n<img src=x onerror=alert(1)>"
                 page, row = self.page(width)
-                dialog, menu = page.locator("dialog"), lambda: self.goto(page, "#chats").get_by_role("button", name="elm의 프로젝트").click()
+                dialog, menu = page.locator("dialog"), lambda: self.goto(page, "#chats").get_by_role("button", name="‘elm’ 아래 새 갈래 시작").click()
                 item = lambda: dialog.locator(".project", has_text=name)
                 menu()
                 dialog.get_by_role("button", name="+ 프로젝트 등록").click()
@@ -1626,7 +1635,7 @@ class Points(Page):
                     self.assertEqual(row(name).evaluate("""(e) => { const box = (x) => x.getBoundingClientRect(), at = (x) => { const b = box(x); return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); };
                         const link = e.querySelector('.chat-row'), buttons = [...e.querySelectorAll('.row-acts > button')].filter((b) => b.checkVisibility({opacityProperty: true}));
                         return { middle: !!at(link)?.closest('.chat-row'), buttons: buttons.length > 0 && buttons.every((b) => b.contains(at(b))),
-                            covered: (matchMedia('(pointer: fine)').matches ? ['time', '.marks'] : ['strong', 'time', '.marks']).filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom); }) }; }"""),
+                            covered: (matchMedia('(pointer: fine)').matches ? ['strong'] : ['strong', 'time', '.marks']).filter((s) => { const a = box(e.querySelector(s)); return buttons.map(box).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom - (s === 'strong' && matchMedia('(pointer: fine)').matches ? 4.5 : 0)); }) }; }"""),
                         {"middle": True, "buttons": True, "covered": []}, name)
                 row(names[-1]).locator(".chat-row").click()
                 page.locator(".head h1", has_text=names[-1]).wait_for()
@@ -1662,14 +1671,20 @@ class PutAway(Page):
                 order = page.locator(".chat-row:visible strong")
                 was = order.all_inner_texts()
                 icon, more = row("맛집").locator(".put"), row("맛집").locator(".row-more")
-                self.assertEqual((icon.is_visible(), more.is_visible()), (False, True))
+                self.assertEqual((icon.is_visible(), more.is_visible()), (width > 500, True))
                 if width > 500:  # with a mouse, only on the row it points at
                     opacity = "(e) => getComputedStyle(e).opacity"
                     page.mouse.move(width - 5, 5)
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity)), ("0", "0"))
                     row("맛집").hover()
-                    self.assertEqual((more.evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "0"))
+                    self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "1", "0"))
                     self.assertEqual(round(more.bounding_box()["width"]), 24)
+                    icon.click()  # the box itself, without the menu
+                    page.locator(".went").wait_for()
+                    self.assertTrue(self.away(ids["맛집"]))
+                    page.locator(".went").get_by_role("button", name="실행 취소").click()
+                    self.until(was, order.all_inner_texts)
+                    self.assertEqual((self.away(ids["맛집"]), page.locator(".went").count()), (False, 0))
                 else:
                     # 44 wide and as high as the line under the name. 44 high would lie over the name or the next row.
                     box = more.bounding_box()
@@ -2052,6 +2067,9 @@ class PutAway(Page):
         ids = self.grow("가", "나")
         page, names, row = self.list_at(1440)
         row("나").locator("a").focus()
+        for label in ("‘나’ 아래 새 갈래 시작", "‘나’ 보관"):
+            page.keyboard.press("Tab")
+            self.assertEqual(page.evaluate("[document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [label, "1"])
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate("[document.activeElement.dataset.more, document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [ids["나"], "‘나’ 더보기", "1"])
         page.keyboard.press("Enter")

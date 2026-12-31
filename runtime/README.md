@@ -228,6 +228,16 @@ A permission comes only from a button the user presses. A decision asked with `p
 
 After upgrading, refresh the connector's tool list and reload open screens.
 
+## Formulas, diagrams and pictures in messages
+
+Messages and card bodies are drawn from the text as it was written; what is stored, sent to assistants and copied whole stays that text. Message bodies draw against the shared formula and automatic SVG budgets from newest to oldest, before cards. The timeline stays chronological.
+
+- Mathematics uses local Temml and native MathML for `$…$`, `\(…\)`, `$$…$$` and `\[…\]`. Rules, explicit negative spacing, deeply nested and oversized formulas stay as text. The formula box clips paint and long blocks scroll horizontally. A synchronous redraw has a shared allowance of 320 attempts, 12,000 input characters and 4,000 output elements, with at most 40 attempts per message.
+- A closed `mermaid` block starts as source. **그림** requests that occurrence. The latest 64 requests are cached in the page by route, message where available, source and occurrence. Only a request loads the local renderer. Samples in `test_rich_ui.py` cover flowchart, sequence, class, state, ER, pie, Gantt, mindmap, timeline, git graph, quadrant and XY chart. Support is partial. Limits include 1,500 characters, 40 lines, 256 characters and 64 words per line, 200 words total and Mermaid's 40-edge setting. Custom styling, directives, markup other than simple line breaks, formulas, fan-out syntax, Gantt exclusions and long flowchart links can prevent drawing. Gantt charts omit the clock-dependent today line.
+- A closed `svg` block is drawn immediately only for a small static subset. Examples include basic shapes, absolute M/L/H/V/Q/C paths, simple dashed lines, leaf reuse, small arrowheads, gradients and clips. There are limits on size, coordinates, paint area, parts and cumulative geometry including references. A dashed picture with any round or square line cap stays as source, even across different shapes or styles. Simple font names, root image or presentation roles, root aspect alignment (meet or none) and a single bounded translation on a top-level group, shape or text are supported. Unsupported features include general CSS, other transforms, relative paths, mid markers, masks, filters, animations and group reuse. Up to six figures per message are considered. Automatic SVG processing shares a redraw budget of 32 candidates, six million intrinsic pixels and a weighted geometry limit.
+
+Refusals and failures leave the source available. These are work limits, not a browser scheduling guarantee. The diagram frame can share the UI thread and its eight-second response timer cannot interrupt synchronous layout. A proxy that forbids framing `/diagram` prevents drawing. See [the vendored libraries](ui/vendor/README.md) for licensing, the advisory inventory, WebKit preconnect behavior and limits of the loopback tests.
+
 ## Verification
 
 Use a fresh environment with `runtime/requirements-test.txt`, OpenSSL and age/age-keygen 1.4.0 for the focused checks. Run commands from the repository root.

@@ -114,37 +114,91 @@ class SidebarStatus(SidebarBase):
     def test_the_walk_is_a_soft_light_behind_the_node_and_its_lines(self):
         ids = self.grow('할 것', ('할 것 아래', '할 것'), '하는 것', ('하는 것 아래', '하는 것'), '끝난 것', ('끝난 것 아래', '끝난 것'), '없는 것')
         page, errors, row = self.open_at(1280, device_scale_factor=2)
-        page.evaluate("""() => { for (const [title, walk] of [['할 것', 'todo'], ['하는 것', 'doing'], ['끝난 것', 'done']]) state.chats.find(c => c.title === title).walk = walk;
-          listed = ''; draw(true); }""")
+        before_boxes = page.evaluate("""() => [...document.querySelectorAll('.chats .branch-row')].map(r => {
+          const b = e => { const x = e.getBoundingClientRect(); return [x.x, x.y, x.width, x.height]; };
+          return [r.querySelector('strong').textContent, b(r.querySelector(':scope > :is(.node, .arrow)')), b(r.querySelector('strong'))];
+        })""")
+        for name, status in (('할 것', 'todo'), ('하는 것', 'doing'), ('끝난 것', 'done')):
+            x = self.c.change_steps('elm', ids[name], 0, '걸음', [{'do': 'add', 'text': '합성 걸음'}])
+            if status != 'todo':
+                self.c.change_steps('elm', ids[name], x['version'], '걸음', [{'do': 'status', 'step': x['steps'][0]['step'], 'status': status, 'evidence': '합성'}])
+        page.reload()
+        row('할 것').locator('.walk-ring').wait_for(state='attached')
+        after_boxes = page.evaluate("""() => [...document.querySelectorAll('.chats .branch-row')].map(r => {
+          const b = e => { const x = e.getBoundingClientRect(); return [x.x, x.y, x.width, x.height]; };
+          return [r.querySelector('strong').textContent, b(r.querySelector(':scope > :is(.node, .arrow)')), b(r.querySelector('strong'))];
+        })""")
+        self.assertEqual(before_boxes, after_boxes)  # applying step rings causes zero layout movement
         colours = []
         for name, walk in (('할 것', 'todo'), ('하는 것', 'doing'), ('끝난 것', 'done')):
-            glow = row(name).locator('.walk-ring')
-            got = glow.evaluate("""e => { const s = getComputedStyle(e);
-              return [s.borderTopWidth, s.outlineStyle, s.backgroundImage.startsWith('radial-gradient'), s.animationName, s.color, s.zIndex,
-                getComputedStyle(e.parentElement).zIndex, getComputedStyle(e.closest('.chats')).isolation]; }""")
-            self.assertEqual(got[:4], ['0px', 'none', True, 'walk-glow' if walk == 'doing' else 'none'])
-            self.assertEqual(got[5:], ['-1', 'auto', 'isolate'])
-            colours.append(got[4])
-            arrow, light = row(name).locator('.arrow').bounding_box(), glow.bounding_box()
-            for at, size in (('x', 'width'), ('y', 'height')):  # wider than its column, and it moves nothing in it
-                self.assertAlmostEqual(light[at] + light[size] / 2, arrow[at] + arrow[size] / 2, delta=.5)
+            got = row(name).evaluate("""r => {
+              const a = r.querySelector(':scope > .arrow'), ring = a.querySelector('.walk-ring');
+              const s = getComputedStyle(a, '::before'), stem = getComputedStyle(r, '::after');
+              const ab = a.getBoundingClientRect(), rb = r.getBoundingClientRect();
+              return {
+                markerDisplay: getComputedStyle(ring).display,
+                width: s.width, height: s.height, border: s.borderTopWidth, radius: s.borderTopLeftRadius,
+                bg: s.backgroundColor, color: s.borderTopColor, anim: s.animationName,
+                stemTop: parseFloat(stem.top), stemLeft: parseFloat(stem.left),
+                midY: ab.top - rb.top + ab.height / 2, midX: ab.left - rb.left + ab.width / 2,
+              };
+            }""")
+            self.assertEqual(got['markerDisplay'], 'none', got)
+            self.assertEqual((got['width'], got['height'], got['border']), ('15px', '15px', '2px'), got)
+            self.assertEqual(got['bg'], 'rgb(237, 234, 226)', got)  # neutral light fill when unselected
+            self.assertEqual(got['anim'], 'ring-breathe' if walk == 'doing' else 'none', got)
+            # Branch stem starts on the node axis so it meets the circular ring cleanly.
+            self.assertAlmostEqual(got['stemTop'], got['midY'], delta=0.5, msg=got)
+            self.assertAlmostEqual(got['stemLeft'] + 0.75, got['midX'], delta=0.5, msg=got)
+            colours.append(got['color'])
         self.assertEqual(len(set(colours)), 3)
         self.assertEqual(row('없는 것').locator('.walk-ring').count(), 0)
+        neutral = row('없는 것').locator(':scope > .node').evaluate("""n => {
+          const s = getComputedStyle(n, '::before');
+          return [s.width, s.height, s.borderTopColor, s.backgroundColor];
+        }""")
+        self.assertEqual(neutral, ['11px', '11px', 'rgb(203, 196, 182)', 'rgb(203, 196, 182)'])
         circles = page.evaluate("""() => [...document.querySelectorAll('.chats .arrow:not(.root-fold)')].map(a => getComputedStyle(a).gridTemplateColumns)""")
-        self.assertEqual(set(circles), {'30px'}, circles)  # the node stays on its line, with a light or without
-        # Painted: the light is seen beside the line below the node, and the line lies over it.
-        node = row('할 것').locator('.arrow').bounding_box()
-        x, y = node['x'] + node['width'] / 2, node['y'] + node['height'] / 2 + 11
+        self.assertEqual(set(circles), {'30px'}, circles)  # the node stays on its line, with a ring or without
+        # Painted at 2x: the 2px ring edge is coloured while the descending stem just below the ring stays untouched.
+        node = row('할 것').locator(':scope > .arrow').bounding_box()
+        cx, cy = node['x'] + node['width'] / 2, node['y'] + node['height'] / 2
 
-        def dots():
+        def sample():
             picture = Image.open(io.BytesIO(page.screenshot(animations='disabled'))).convert('RGB')
-            return [picture.getpixel((round(at * 2) - (1 if at == x else 0), round(y * 2))) for at in (x, x + 5)]
+            return (
+                picture.getpixel((round((cx + 6.5) * 2), round(cy * 2))),   # on the 2px ring edge (radius 7.5)
+                picture.getpixel((round(cx * 2) - 1, round((cy + 10) * 2))),  # on the stem below the ring
+            )
 
-        lit = dots()
-        page.evaluate("() => { for (const e of document.querySelectorAll('.walk-ring')) e.style.visibility = 'hidden'; }")
-        dark = dots()
-        self.assertEqual(lit[0], dark[0])  # on the line
-        self.assertNotEqual(lit[1], dark[1])  # beside it
+        lit_ring, lit_stem = sample()
+        page.evaluate("() => { for (const e of document.querySelectorAll('.walk-ring')) e.remove(); }")
+        off_ring, off_stem = sample()
+        self.assertNotEqual(lit_ring, off_ring)  # ring colour is painted on the node edge
+        self.assertEqual(lit_stem, off_stem)     # stem below the ring is unaffected
+        # Verify selected lineage state, contrast, and reduced motion after navigating to a child.
+        page.evaluate("(id) => { location.hash = chatHash(id); }", ids['하는 것 아래'])
+        page.locator('.chat-row[aria-current]').wait_for()
+        row('하는 것').locator('.walk-ring').wait_for(state='attached')
+        sel = row('하는 것').evaluate("""r => {
+          const a = r.querySelector(':scope > .arrow');
+          const before = getComputedStyle(a, '::before'), after = getComputedStyle(a, '::after');
+          return { on: r.parentElement.classList.contains('on'), border: before.borderTopWidth, bg: before.backgroundColor,
+            chevron: after.color, anim: before.animationName };
+        }""")
+        self.assertTrue(sel['on'], sel)
+        self.assertEqual(sel['border'], '2px', sel)
+        self.assertNotEqual(sel['bg'], 'rgb(237, 234, 226)', sel)  # selected lineage fills with --hue
+        self.assertEqual(sel['chevron'], 'rgb(255, 255, 255)', sel)
+        self.assertEqual(sel['anim'], 'ring-breathe', sel)
+        lum = lambda c: sum(w * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                            for w, v in zip((.2126, .7152, .0722), map(float, re.findall(r'[\d.]+', c)[:3])))
+        ratio = lambda a, b: (max(lum(a), lum(b)) + .05) / (min(lum(a), lum(b)) + .05)
+        self.assertGreaterEqual(ratio(sel['chevron'], sel['bg']), 4.5, sel)
+        self.assertEqual(row('할 것').locator(':scope > .arrow').evaluate("a => getComputedStyle(a, '::before').backgroundColor"), 'rgb(237, 234, 226)')
+        page.emulate_media(reduced_motion='reduce')
+        self.assertEqual(row('하는 것').locator(':scope > .arrow').evaluate("a => getComputedStyle(a, '::before').animationName"), 'none')
+        self.assertEqual(page.evaluate("document.getAnimations().filter(a => a.animationName === 'ring-breathe').length"), 0)
         self.assertEqual(errors, [])
         page.context.close()
 

@@ -41,10 +41,11 @@ ROW_AUDIT = """() => [...document.querySelectorAll(".chats .branch-row")].filter
   for (const b of acts) {
     if (!b.checkVisibility({ opacityProperty: true })) continue;
     const bb = box(b);
-    if (meet(bb, mk)) issues.push("act-overlaps-marks");
-    if (meet(bb, t)) issues.push("act-overlaps-time");
+    const mouse = matchMedia("(hover: hover) and (pointer: fine)").matches; // under a mouse they lie over the second line
+    if (!mouse && meet(bb, mk)) issues.push("act-overlaps-marks");
+    if (!mouse && meet(bb, t)) issues.push("act-overlaps-time");
     if (meet(bb, pin)) issues.push("act-overlaps-pin");
-    if (meet(bb, st) && !matchMedia("(hover: hover) and (pointer: fine)").matches) issues.push("act-overlaps-title"); // under a mouse it lies over the name
+    if (meet(bb, st) && !(mouse && bb.top >= st.bottom - 4.5)) issues.push("act-overlaps-title"); // under a mouse: the space under the letters only
     if (bb.right > cr.right + 0.5 || bb.bottom > cr.bottom + 1.5) issues.push("act-outside");
   }
   for (const b of rootActs) {
@@ -87,6 +88,47 @@ EVERY_BOX = """() => [...document.querySelectorAll('#chats .branch-row, #chats .
 @unittest.skipUnless(sync_playwright, "playwright is not installed")
 class NarrowSidebarRows(SidebarBase):
     names = {"elm", "lark"}
+
+    def test_root_count_clears_selected_face_and_name(self):
+        created = 0
+        for count in (1, 2, 100):
+            while created < count:
+                self.below("H-1", "합성 갈래")
+                created += 1
+            for mobile in (False, True):
+                for width in (235, 280, 390):
+                    with self.subTest(count=count, mobile=mobile, width=width):
+                        ctx = self.browser.new_context(viewport={"width": width if mobile else 1200, "height": 850}, has_touch=mobile, is_mobile=mobile and self.engine != "webkit")
+                        page = ctx.new_page()
+                        page.goto(self.url + "#chat/H-1")
+                        page.locator(".head h1").wait_for()
+                        if mobile:
+                            page.locator(".head .list-toggle").tap()
+                        else:
+                            page.evaluate("w => document.documentElement.style.setProperty('--sidebar-w', `${w}px`, 'important')", width)
+                        root = page.locator("#sidebar .branch-row.root", has=page.locator("strong", has_text=re.compile("^elm$")))
+                        root.locator(".num.kids").wait_for()
+                        for folded in (False, True):
+                            button = root.locator(".root-fold")
+                            if (button.get_attribute("aria-expanded") == "true") == folded:
+                                if mobile:
+                                    button.tap()
+                                else:
+                                    button.focus(); page.keyboard.press("Enter")
+                            audit = root.evaluate("""r => {
+                              const box = e => e.getBoundingClientRect(), kEl = r.querySelector('.num.kids'), k = box(kEl), a = r.querySelector('.avatar'), f = box(a), range = document.createRange();
+                              range.selectNodeContents(r.querySelector('strong'));
+                              const clear = (x, y) => x.right + 1 <= y.left || y.right + 1 <= x.left || x.bottom + 1 <= y.top || y.bottom + 1 <= x.top;
+                              const cx = (f.left + f.right) / 2, cy = (f.top + f.bottom) / 2;
+                              const ringDist = Math.hypot(Math.max(k.left, Math.min(cx, k.right)) - cx, Math.max(k.top, Math.min(cy, k.bottom)) - cy);
+                              const chats = document.querySelector('#chats').getBoundingClientRect();
+                              return {count:kEl.textContent, selected:r.parentElement.classList.contains('on'), shadow:getComputedStyle(a).boxShadow,
+                                outline:ringDist > f.width / 2 + 3.5, text:[...range.getClientRects()].every(t => clear(k, t)),
+                                notClipped:k.top >= chats.top, notTruncated:kEl.scrollWidth <= kEl.clientWidth + 0.5};
+                            }""")
+                            self.assertEqual(audit["count"], str(count) if count < 100 else "99+")
+                            self.assertTrue(audit["selected"] and audit["shadow"] != "none" and audit["outline"] and audit["text"] and audit["notClipped"] and audit["notTruncated"], audit)
+                        ctx.close()
 
     def open_entry(self, width, height=850, *, mobile=False):
         ctx = self.browser.new_context(
@@ -230,32 +272,32 @@ class NarrowSidebarRows(SidebarBase):
                     # Wide default layout preserved precisely for depths 1 and 2.
                     self.assertEqual(rows[short_d1]["height"], 45)
                     self.assertEqual(rows[short_d2]["height"], 45)
-                    self.assertEqual(rows[short_d1]["acts"], ["row-more"])
-                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d1]["acts"], ["sprout", "put", "row-more"])
+                    self.assertEqual(rows[short_d2]["acts"], ["sprout", "put", "row-more"])
                     self.assertEqual(rows[short_d2]["marksPos"], "absolute")
                     # Deep nested rows at 320px still adapt smoothly by actual row width.
-                    self.assertEqual(rows[deep_names[4]]["acts"], ["row-more"])
+                    self.assertEqual(rows[deep_names[4]]["acts"], ["sprout", "put", "row-more"])
                     self.assertTrue(rows[deep_names[13]]["stackedMarks"])
                 elif sw == 400:
                     for name in (short_d1, short_d2, deep_names[0], deep_names[1], deep_names[3]):
-                        self.assertEqual(rows[name]["acts"], ["row-more"])
+                        self.assertEqual(rows[name]["acts"], ["sprout", "put", "row-more"])
                         self.assertEqual(rows[name]["marksPos"], "absolute")
                 elif sw == 280:
                     # Depth 2 and 4 keep their states beside the time: no room is held for the hidden menu.
-                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d2]["acts"], ["sprout", "put", "row-more"])
                     self.assertEqual(rows[short_d2]["height"], 45)
                     self.assertEqual(rows[short_d2]["marksPos"], "absolute")
-                    self.assertEqual(rows[deep_names[3]]["acts"], ["row-more"])
+                    self.assertEqual(rows[deep_names[3]]["acts"], ["sprout", "put", "row-more"])
                     self.assertFalse(rows[deep_names[3]]["stackedMarks"])
                     self.assertEqual(rows[deep_names[3]]["height"], 65)  # the name's two lines and the time
                 elif sw == 240:
                     # Depth 1 and 2 stay as they are; depth 14 is so narrow that its states go below the time.
-                    self.assertEqual(rows[short_d1]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d1]["acts"], ["sprout", "put", "row-more"])
                     self.assertEqual(rows[short_d1]["height"], 45)
-                    self.assertEqual(rows[short_d2]["acts"], ["row-more"])
+                    self.assertEqual(rows[short_d2]["acts"], ["sprout", "put", "row-more"])
                     self.assertFalse(rows[short_d2]["stackedMarks"])
                     self.assertEqual(rows[short_d2]["height"], 45)
-                    self.assertEqual(rows[deep_names[13]]["acts"], ["row-more"])
+                    self.assertEqual(rows[deep_names[13]]["acts"], ["sprout", "put", "row-more"])
                     self.assertTrue(rows[deep_names[13]]["stackedMarks"])
                     self.assertEqual(rows[deep_names[13]]["subMarginRight"], 0)
 
@@ -402,8 +444,8 @@ class NarrowSidebarRows(SidebarBase):
             with self.subTest(row=target_name):
                 r = row(target_name)
                 more = r.locator(".row-more")
-                self.assertEqual(r.locator(".sprout").is_visible(), False)
-                self.assertEqual(r.locator(".put").is_visible(), False)
+                self.assertEqual(r.locator(".sprout").count(), 1)
+                self.assertEqual(r.locator(".put").count(), 1)
 
                 # Focus causes zero layout shift and reveals ⋯.
                 before = page.evaluate(BOXES)
@@ -437,7 +479,7 @@ class NarrowSidebarRows(SidebarBase):
                         .filter((b) => b.checkVisibility({ opacityProperty: true }))
                         .map((b) => b.className)"""
                     )
-                    self.assertEqual(shown, ["row-more"])
+                    self.assertEqual(shown, ["sprout", "put", "row-more"])
                     more.click()
                     page.locator('.row-menu:popover-open').wait_for()
                     self.assertEqual(page.evaluate(STABILITY), stable)
@@ -469,7 +511,7 @@ class NarrowSidebarRows(SidebarBase):
         page.keyboard.press("ArrowDown")  # Pin 해제
         with page.expect_response(lambda res: res.url.endswith(f"/api/pin/{mid_id}")):
             page.keyboard.press("Enter")
-        row("중간갈래").locator(".pin-mark").wait_for(state="detached")
+        row("중간갈래").locator(".pin-button:not(.pinned)").wait_for(state="attached")
         unpinned = next(c for c in self.c.state()["chats"] if c["id"] == mid_id)
         self.assertEqual((unpinned["parent"], unpinned["unread"], bool(unpinned.get("pinned"))), (before_mid["parent"], before_mid["unread"], False))
 
@@ -480,7 +522,7 @@ class NarrowSidebarRows(SidebarBase):
         page.keyboard.press("ArrowDown")
         with page.expect_response(lambda res: res.url.endswith(f"/api/pin/{mid_id}")):
             page.keyboard.press("Enter")
-        row("중간갈래").locator(".pin-mark").wait_for()
+        row("중간갈래").locator(".pin-button.pinned").wait_for()
         repinned = next(c for c in self.c.state()["chats"] if c["id"] == mid_id)
         self.assertEqual((repinned["parent"], repinned["unread"], bool(repinned.get("pinned"))), (before_mid["parent"], before_mid["unread"], True))
         self.assertEqual(seen_calls, [])
@@ -600,11 +642,11 @@ class NarrowSidebarRows(SidebarBase):
             reveal()
             self.assertEqual(page.evaluate(EVERY_BOX), before)
             self.assertEqual((more.evaluate("e => getComputedStyle(e).opacity"), page.evaluate(on_top, [x, y])), ("1", "menu"))
-            got = row.evaluate("""r => { const b = e => e.getBoundingClientRect(), m = r.querySelector('.row-more'), a = b(m), t = b(r.querySelector('.row-top')), k = b(r.querySelector('.marks'));
-                return {top: a.top - t.top, right: b(r).right - a.right, onStates: a.left < k.right && k.left < a.right && a.top < k.bottom - .5 && k.top < a.bottom - .5, fill: getComputedStyle(m).backgroundColor}; }""")
-            self.assertAlmostEqual(got["top"], 0, delta=0.5)
-            self.assertAlmostEqual(got["right"], 2, delta=0.5)
-            self.assertFalse(got["onStates"], got)
+            got = row.evaluate("""r => { const b = e => e.getBoundingClientRect(), m = r.querySelector('.row-more'), a = b(m), t = b(r.querySelector('strong')), i = b(m.querySelector('svg'));
+                return {name: t.bottom - a.top, up: b(r).bottom - (i.top + i.height / 2), in: b(r).right - (i.left + i.width / 2), fill: getComputedStyle(m.parentElement).backgroundColor}; }""")
+            self.assertAlmostEqual(got["up"], 16, delta=0.5)  # where a finger finds it
+            self.assertAlmostEqual(got["in"], 24, delta=0.5)
+            self.assertLess(got["name"], 4.5, got)  # no higher than the space under the letters
             self.assertRegex(got["fill"], r"^rgb\(")  # opaque
         if hover:
             row.hover()
@@ -616,7 +658,7 @@ class NarrowSidebarRows(SidebarBase):
         page.mouse.move(1200, 10)
         self.assertEqual((page.evaluate(EVERY_BOX), more.evaluate("e => getComputedStyle(e).opacity"), page.evaluate(on_top, [x, y])), (before, "0", "row"))
 
-    def test_hidden_menu_takes_no_room_and_lies_over_the_name(self):
+    def test_hidden_menu_takes_no_room_and_lies_under_the_name(self):
         self.overlay_scene()
         page, row = self.open_entry(1280)
         if self.engine == "webkit":  # open_entry gives WebKit a touch screen
@@ -676,16 +718,25 @@ class NarrowSidebarRows(SidebarBase):
                                 arrow.focus()
                                 page.keyboard.press("Enter")
                         got = page.evaluate("""() => [...document.querySelectorAll('.chats .branch-row')].filter(r => r.checkVisibility() && r.querySelector(':scope > .num.kids')).map(r => {
-                            const b = e => e.getBoundingClientRect(), k = r.querySelector(':scope > .num.kids'), n = b(r.querySelector(':scope > :is(.node, .arrow)'));
-                            return {name: r.querySelector('strong').textContent, count: k.textContent, label: k.getAttribute('aria-label'),
-                              at: [b(k).left - n.left - n.width / 2, b(k).bottom - n.top - n.height / 2], clear: b(r.querySelector('.row-top')).left - b(k).right}; })""")
+                            const b = e => e.getBoundingClientRect(), k = r.querySelector(':scope > .num.kids'), kb = b(k), n = b(r.querySelector(':scope > :is(.node, .arrow)'));
+                            const face = r.querySelector(':scope > :is(.node, .arrow) > .avatar');
+                            const text = document.createRange(); text.selectNodeContents(r.querySelector('strong'));
+                            const clear = (a, z, gap) => a.right + gap <= z.left || z.right + gap <= a.left || a.bottom + gap <= z.top || z.bottom + gap <= a.top;
+                            const f = face && b(face);
+                            const ringDist = f && Math.hypot(Math.max(kb.left, Math.min((f.left + f.right) / 2, kb.right)) - (f.left + f.right) / 2, Math.max(kb.top, Math.min((f.top + f.bottom) / 2, kb.bottom)) - (f.top + f.bottom) / 2);
+                            return {name: r.querySelector('strong').textContent, root: r.classList.contains('root'), outlineClear: !f || ringDist > f.width / 2 + 3.5, textClear: [...text.getClientRects()].every(t => clear(kb, t, 1)), count: k.textContent, label: k.getAttribute('aria-label'),
+                              at: [kb.left - n.left - n.width / 2, kb.bottom - n.top - n.height / 2], clear: b(r.querySelector('.row-top')).left - kb.right}; })""")
                         # folded, those below a folded one are not seen
                         self.assertTrue(({"2", "99+"} if folded else {"1", "2", "99+"}) <= {g["count"] for g in got}, got)
                         self.assertIn(("99+", "하위 갈래 100개"), {(g["count"], g["label"]) for g in got})
                         for g in got:
-                            self.assertAlmostEqual(g["at"][0], 5, delta=0.5, msg=g)
-                            self.assertAlmostEqual(g["at"][1], -4, delta=0.5, msg=g)
-                            self.assertGreaterEqual(g["clear"], -1, g)
+                            self.assertAlmostEqual(g["at"][0], 11 if g["root"] else 5, delta=0.5, msg=g)
+                            if g["root"]:
+                                self.assertAlmostEqual(g["at"][1], -10, delta=0.5, msg=g)
+                                self.assertTrue(g["outlineClear"] and g["textClear"], g)
+                            else:
+                                self.assertAlmostEqual(g["at"][1], -4, delta=0.5, msg=g)
+                                self.assertGreaterEqual(g["clear"], -1, g)
             page.context.close()
 
 
