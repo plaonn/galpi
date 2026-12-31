@@ -465,6 +465,9 @@ class CacheContract(test_ui.Page):
         page.evaluate("() => { refresh(); }")
         page.wait_for_function("old => state.assistant_order.seen !== old", arg=before)
         self.assertEqual(page.evaluate("id => [answers.has(`chats/${id}`), asking > 0]", branch), [False, True])
+        # A second state response must not bypass the still-pending identity confirmation.
+        page.evaluate("() => { refresh(); }")
+        page.wait_for_timeout(300)
         self.assertEqual((background, posts), ([], []))
         release()
         page.wait_for_function("id => answers.has(`chats/${id}`)", arg=branch, timeout=15000)
@@ -824,7 +827,7 @@ class CacheContract(test_ui.Page):
         self.assertEqual(sorted(out["afterWaiting"]), sorted([seen, "H-1", waiting]))
         self.assertEqual(sorted(out["last"]), sorted(["H-1", waiting]))  # the opened one yields to the open and the waiting
 
-    def test_warming_stops_when_there_is_no_more_room(self):
+    def test_warming_covers_large_branches_with_bounded_previews(self):
         self.c.state()
         branches = [self.below("H-1", f"합성 큰 {n}") for n in range(10)]
         for branch in branches:
@@ -839,8 +842,9 @@ class CacheContract(test_ui.Page):
         page.wait_for_function("() => prefetchSignals.size && !asking && !prefetching && !prefetchQueue.size", timeout=30000)
         held = page.evaluate("() => [...answers.keys()].filter(p => p.startsWith('chats/')).length")
         warmed = [path for path, background in reads if background]
-        self.assertLess(len(warmed), len(branches), (held, warmed))
-        self.assertLessEqual(len(warmed), held + 1, (held, warmed))
+        self.assertEqual(len(warmed), len(branches), (held, warmed))
+        self.assertEqual(held, len(branches) + 1)
+        self.assertTrue(page.evaluate("ids => ids.every(id => answers.get(`chats/${id}`)?.compact)", branches))
         self.assertLessEqual(page.evaluate("() => [...answers.values()].reduce((n, a) => n + 2 * a.text.length, 0)"), 4_000_000)
 
     def test_a_list_newer_than_the_open_conversation_is_read_again_after_leaving(self):
