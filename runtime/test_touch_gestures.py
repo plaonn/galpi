@@ -656,24 +656,34 @@ class TouchGestures(MobileNav):
                 self.assertEqual(self.replying(page), 1)
                 self.clear_reply(page)
 
-    def test_a_zoomed_page_is_not_taken_by_the_drawer(self):
-        if self.engine != 'chromium':
-            self.skipTest('only real touch input can zoom')
-        self.seed_parts()
-        page = self.conversation(390)
-        action = lambda: page.locator('#main').evaluate('e => getComputedStyle(e).touchAction')
-        self.assertEqual(action(), 'pan-y pinch-zoom')
+    def pinch_out(self, page):
+        """Real two-finger input in Chromium. WebKit has none here, so only the reported scale is changed there."""
+        if self.engine == 'webkit':
+            page.evaluate("""() => { Object.defineProperty(visualViewport, 'scale', { configurable: true, get: () => 2 });
+              visualViewport.dispatchEvent(new Event('resize')); }""")
+            return
         cdp = self.finger(page).cdp
         for n in range(10):
             kind = 'touchStart' if n == 0 else 'touchEnd' if n == 9 else 'touchMove'
             points = [] if n == 9 else [{'x': 195 - 25 - 12 * n, 'y': 400, 'id': 1}, {'x': 195 + 25 + 12 * n, 'y': 400, 'id': 2}]
             cdp.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': points})
             page.wait_for_timeout(20)
-        page.wait_for_timeout(400)
-        self.assertGreater(page.evaluate('visualViewport.scale'), 1)
+
+    def test_a_zoomed_page_is_not_taken_by_the_drawer(self):
+        self.seed_parts()
+        page = self.conversation(390)
+        action = lambda: page.locator('#main').evaluate('e => getComputedStyle(e).touchAction')
+        def drag():
+            at = page.evaluate('() => ({ x: visualViewport.offsetLeft, y: visualViewport.offsetTop, w: visualViewport.width, h: visualViewport.height })')
+            self.swipe(page, at['x'] + at['w'] / 3, at['y'] + at['h'] / 2, at['w'] / 3)
+        self.assertEqual(action(), 'pan-y pinch-zoom')
+        drag()
+        self.assertTrue(self.drawer_open(page), 'the same drag opens it before zooming')
+        self.close_drawer(page)
+        self.pinch_out(page)
+        page.wait_for_function("() => visualViewport.scale > 1 && document.body.classList.contains('zoomed')")
         self.assertEqual(action(), 'auto', 'zoomed: what is under the writing box can be looked around as before')
-        at = page.evaluate('() => ({ x: visualViewport.offsetLeft, y: visualViewport.offsetTop, w: visualViewport.width, h: visualViewport.height })')
-        self.swipe(page, at['x'] + at['w'] / 3, at['y'] + at['h'] / 2, at['w'] / 3)
+        drag()
         self.assertFalse(self.drawer_open(page))
 
 class TouchGesturesWebKit(TouchGestures):
