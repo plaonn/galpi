@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS files(
  CHECK(state<>'deleted' OR name='' AND mime='' AND sha256='' AND size=0 AND registration=''));
 CREATE INDEX IF NOT EXISTS files_message ON files(message);
 CREATE INDEX IF NOT EXISTS files_chat ON files(chat);
+CREATE TABLE IF NOT EXISTS review_file_drafts(
+ file INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+ task INTEGER NOT NULL REFERENCES tasks(id), turn INTEGER NOT NULL, action TEXT NOT NULL, card TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_grants(
  file INTEGER NOT NULL REFERENCES files(id), who TEXT NOT NULL, registration TEXT NOT NULL, granted_at INTEGER NOT NULL, revoked_at INTEGER,
  PRIMARY KEY(file, who, registration));
@@ -385,7 +388,7 @@ class Files:
 
     # the user's side
 
-    def reserve(self, ref, name, size):
+    def reserve(self, ref, name, size, review=None):
         """Room for one upload beside a conversation, taken before a byte of it is read, so that several at once cannot pass a limit together."""
         if type(size) is not int or size <= 0:
             raise Refused("빈 파일은 올릴 수 없습니다.")
@@ -399,13 +402,19 @@ class Files:
         def work(db, now):
             self._expired(db, now)
             c = self._chat(db, ref)
+            if review is not None:
+                self._review_file_scope(db, c, review)
             self.s._member(c["who"])
             mine = self._current(c["who"])
             if not mine:
                 raise Refused(UNSURE)
             if c["archived_at"]:
                 raise Refused("보관한 대화입니다. 먼저 다시 열어 주세요.")
-            if db.execute("SELECT COUNT(*) FROM files WHERE chat=? AND state IN ('uploading','staged')", (c["id"],)).fetchone()[0] >= PER_MESSAGE:
+            if review is None:
+                count = db.execute("SELECT COUNT(*) FROM files f WHERE f.chat=? AND f.state IN ('uploading','staged') AND NOT EXISTS (SELECT 1 FROM review_file_drafts d WHERE d.file=f.id)", (c["id"],)).fetchone()[0]
+            else:
+                count = db.execute("SELECT COUNT(*) FROM files f JOIN review_file_drafts d ON d.file=f.id WHERE f.state IN ('uploading','staged') AND d.task=? AND d.turn=? AND d.action=? AND d.card=?", review).fetchone()[0]
+            if count >= PER_MESSAGE:
                 raise Refused(f"한 번에 {PER_MESSAGE}개까지 첨부할 수 있습니다.")
             used = db.execute("SELECT (SELECT COALESCE(SUM(size),0) FROM files)+(SELECT COALESCE(SUM(size),0) FROM file_removals)").fetchone()[0]
             if used + size > TOTAL:
@@ -414,6 +423,8 @@ class Files:
                 raise Refused("서버의 저장 공간이 부족해 올릴 수 없습니다.")
             ident = db.execute("INSERT INTO files(chat,who,registration,name,size,stored,state,created_at,expires_at) VALUES(?,?,?,?,?,?,'uploading',?,?)",
                                (c["id"], c["who"], mine, name, size, stored, now, now + UPLOADING_FOR)).lastrowid
+            if review is not None:
+                db.execute("INSERT INTO review_file_drafts VALUES(?,?,?,?,?)", (ident, *review))
             self._file_log(db, now, ident, "올리기 시작")
             return {"id": ident, "name": name, "size": size, "stored": stored}
 
@@ -499,23 +510,26 @@ class Files:
             raise Refused("없는 파일입니다.")
         return f
 
-    def _attach(self, db, now, c, message, refs):
+    def _attach(self, db, now, c, message, refs, review=None):
         """In the transaction that posts the message: all of them go on it, or nothing is said."""
         if not self.trusted:
             raise Refused(NOT_READY + " 이 말은 보내지 않았습니다.")
-        for f in self._to_send(db, now, c, refs):
+        for f in self._to_send(db, now, c, refs, review):
             db.execute("UPDATE files SET state='attached',message=?,expires_at=NULL WHERE id=?", (message, f["id"]))
             db.execute("INSERT INTO file_grants(file,who,registration,granted_at) VALUES(?,?,?,?)", (f["id"], f["who"], f["registration"], now))
             note(db, now, "grant", f["stored"], f["who"], f["registration"])
             self._file_log(db, now, f["id"], "첨부", f["who"])
 
-    def _to_send(self, db, now, c, refs):
+    def _to_send(self, db, now, c, refs, review=None):
         if not isinstance(refs, list) or len(refs) > PER_MESSAGE or len({str(r).upper() for r in refs}) != len(refs):
             raise Refused(f"첨부는 한 번에 {PER_MESSAGE}개까지입니다.")
         found = []
         for ref in refs:
             f = db.execute("SELECT * FROM files WHERE id=?", (ident(ref),)).fetchone()
             if not f or f["state"] != "staged" or f["chat"] != c["id"] or f["expires_at"] <= now:
+                raise Refused(GONE + " 이 말은 보내지 않았습니다.")
+            scope = db.execute("SELECT task,turn,action,card FROM review_file_drafts WHERE file=?", (f["id"],)).fetchone()
+            if (tuple(scope) if scope else None) != review:
                 raise Refused(GONE + " 이 말은 보내지 않았습니다.")
             if f["who"] != c["who"] or f["registration"] != self._current(c["who"]):
                 raise Refused(CHANGED)
@@ -585,7 +599,7 @@ class Files:
     def _files_shown(self, db, now, chat):
         """(message -> its files, the staged ones) of a conversation, for the user's screen."""
         on, waiting, current = {}, [], lru_cache(None)(self._current)  # each name looked up once for the whole screen
-        for f in db.execute("SELECT * FROM files WHERE chat=? AND (state IN ('attached','deleted') OR state='staged' AND expires_at>?) ORDER BY id", (chat, now)):
+        for f in db.execute("SELECT * FROM files WHERE chat=? AND (state IN ('attached','deleted') OR state='staged' AND expires_at>? AND NOT EXISTS (SELECT 1 FROM review_file_drafts d WHERE d.file=files.id)) ORDER BY id", (chat, now)):
             (waiting if f["state"] == "staged" else on.setdefault(f["message"], [])).append(self._shown_file(db, f, current))
         return on, waiting
 

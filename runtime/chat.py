@@ -4484,10 +4484,39 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         if not card and db.execute("SELECT 1 FROM events WHERE ref=? AND turn=? AND action IN (?,?) AND json_extract(data,'$.request')='review'", (f"T-{t['id']}", t["turn"], EXPIRED, AGAIN)).fetchone():
             raise Refused(f"검수 카드가 새로 바뀌었습니다. {what}은 기록하지 않았습니다. 화면을 새로고침해 새 카드에서 눌러 주세요.")
 
-    def act(self, ref, turn, action, text="", to="", despite=None, scope="", basis="", seen=None, consent=None, card="", term="", reverts=None, title=""):
+    def _review_file_scope(self, db, c, scope):
+        if not isinstance(scope, tuple) or len(scope) != 4:
+            raise Refused("첨부할 검수 대상을 확인해 주세요.")
+        task, turn, action, card = scope
+        if type(task) is not int or type(turn) is not int or task <= 0 or turn <= 0 or action not in ("return", "reopen") or not isinstance(card, str):
+            raise Refused("첨부할 검수 대상을 확인해 주세요.")
+        t = self.s._row(db, "tasks", f"T-{task}", "T")
+        if t["chat"] != c["id"] or t["worker"] != c["who"] or t["requester"] != USER or t["turn"] != turn:
+            raise Refused("작업이 바뀌어 첨부하지 않았습니다.")
+        if action == "return":
+            if t["state"] != "open" or t["holder"] != USER or t["role"] != "reviewer" or not card:
+                raise Refused("검수 차례가 바뀌어 첨부하지 않았습니다.")
+            self._on_card(db, t, card, "고쳐 달라는 말")
+        elif card or t["state"] != "closed" or t["result"] not in ("accepted", "completed"):
+            raise Refused("작업이 바뀌어 첨부하지 않았습니다.")
+        return t
+
+    def _review_files(self, db, now, t, turn, action, card, text, refs):
+        c = self._chat(db, f"H-{t['chat']}")
+        scope = (t["id"], turn, action, card)
+        self._review_file_scope(db, c, scope)
+        sent = self._post(db, now, c, USER, text, t["id"])
+        self._attach(db, now, c, sent, refs, scope)
+        return sent
+
+    def act(self, ref, turn, action, text="", to="", despite=None, scope="", basis="", seen=None, consent=None, card="", term="", reverts=None, title="", files=None):
         """accept, return, nudge, move, finish, stop or reopen something the user asked for. review_again: a new card for a result whose card ended.
         card: the one the button was on. despite: for accepting, the unanswered words about the result that the screen showed. None from a page that knows nothing of them."""
         given, despite = despite is not None, {int(i) for i in despite or ()}
+        if files not in (None, []):
+            if action not in ("return", "reopen"):
+                raise Refused("이 동작에는 파일을 첨부할 수 없습니다.")
+            self._ready()
         if action in ("accept", "return"):
             text = clean("고칠 점", text) if action == "return" else ""
 
@@ -4507,8 +4536,13 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if action == "accept" and set(self._over_result(db, t)) - despite:
                     raise Refused("그 사이 이 결과에 대해 한 말이 있어 아직 수락하지 않았습니다. 확인하고 다시 눌러 주세요." + ("" if given else " 화면이 오래됐으면 새로고침해 주세요."))
                 if t["state"] == "open":  # else it was accepted already, and once is enough
-                    self.s._done(db, now, USER, ref, int(turn), "accepted" if action == "accept" else "returned", t["summary"] if action == "accept" else text)
+                    sent = None
+                    if files not in (None, []):
+                        sent = self._review_files(db, now, t, int(turn), action, card, text, files)
+                    self.s._done(db, now, USER, ref, int(turn), "accepted" if action == "accept" else "returned", t["summary"] if action == "accept" else text, attachment_message=sent)
             self._run(review)
+            if files not in (None, []):
+                self.sync()
         elif action == "consent_report":
             return self.consent_report(ref, turn, scope, basis, seen, card)
         elif action == "cancel_report":
@@ -4540,9 +4574,14 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
             def again(db, now):
                 t = self.s._row(db, "tasks", ref, "T")
-                self.s._reopen(db, now, t, USER, int(turn), text)
+                sent = None
+                if files not in (None, []):
+                    sent = self._review_files(db, now, t, int(turn), action, "", text, files)
+                self.s._reopen(db, now, t, USER, int(turn), text, attachment_message=sent)
                 self._place(db, t)
             self._run(again)
+            if files not in (None, []):
+                self.sync()
         elif action == "review_term":
             ct.check_ids(turn)
             if term not in ("hold", "release"):

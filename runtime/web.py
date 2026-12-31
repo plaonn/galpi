@@ -710,9 +710,13 @@ class Web:
             return say({"message": "파일 크기를 알 수 없어 받지 않았습니다."}, 411)
         name, c = unquote(request.headers.get("x-file-name", ""), errors="replace"), self.chats
         try:
-            held = await run_in_threadpool(c.reserve, request.path_params["ref"], name, int(size))
+            raw_review = request.headers.get("x-review-draft")
+            review = tuple(json.loads(unquote(raw_review))) if raw_review else None
+            held = await run_in_threadpool(c.reserve, request.path_params["ref"], name, int(size), review)
         except Refused as e:
             return say({"message": str(e)}, 409)
+        except (ValueError, TypeError):
+            return say({"message": "첨부할 검수 대상을 확인해 주세요."}, 400)
         done = False
         try:
             got = 0
@@ -900,7 +904,7 @@ class Web:
             ("POST", "tasks", 2): lambda: c.act(what[1], data["turn"], text("action"), text("text"), text("to"),
                                                     self._list(data["despite"]) if data.get("despite") is not None else None,
                                                     text("scope"), text("basis"), data.get("seen"), data.get("consent"), text("card"),
-                                                    text("term"), data.get("reverts"), text("title")),
+                                                    text("term"), data.get("reverts"), text("title"), data.get("files")),
         }
         call = calls.get((request.method, what[0], len(what)))
         if not call and request.method == "GET" and what == ["version", "history"]:
