@@ -3044,9 +3044,35 @@ const rule = (line) => { if (!line || !/^[\s|:-]+$/.test(line) || !line.includes
 /** What may be wider than the screen moves sideways by itself, by finger, wheel and keyboard. */
 const sideways = (css, label, kids) => h("div", { class: `md-wide ${css}`, tabIndex: 0, role: "group", "aria-label": label }, kids);
 
+// A bounded local lexer. It creates text nodes only and leaves unknown languages plain.
+function codeColour(kind, code, target) {
+  const lang = kind.toLowerCase().split(/\s/)[0];
+  const words = {
+    javascript: "const let var function return if else for while class new async await throw try catch import export from true false null undefined",
+    python: "def class return if elif else for while in is not and or import from as try except finally raise with async await True False None pass lambda yield",
+    json: "true false null", bash: "if then else fi for do done in function local export return",
+  };
+  const aliases = { js: "javascript", jsx: "javascript", ts: "javascript", typescript: "javascript", py: "python", sh: "bash", shell: "bash" };
+  const name = aliases[lang] || lang, keywords = words[name];
+  if (!keywords || code.length > 20000) return;
+  const set = new Set(keywords.split(" "));
+  const tokens = /(?:\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
+  let at = 0, match;
+  target.textContent = "";
+  while ((match = tokens.exec(code))) {
+    const value = match[0];
+    target.append(document.createTextNode(code.slice(at, match.index)));
+    const type = /^(?:\/\/|\/\*|#)/.test(value) ? "comment" : /^["'`]/.test(value) ? "string" : /^\d/.test(value) ? "number" : set.has(value) ? "keyword" : "";
+    target.append(type ? h("span", { class: `code-${type}` }, value) : document.createTextNode(value));
+    at = tokens.lastIndex;
+  }
+  target.append(document.createTextNode(code.slice(at)));
+}
+
 /** A block of code under a line of its own with what language it is and a button. The button has no text in the page, so what is selected, copied or looked for is only what was written. */
 function fenced(kind, code) {
   const text = h("code", {}, code);
+  codeColour(kind, code, text);
   return h("div", { class: "md-fence" }, h("div", { class: "md-bar" }, h("span", { class: "md-kind" }, kind), code && h("button", { class: "md-copy", type: "button", "aria-label": "코드 복사", onclick: () => copyCode(code, text) })),
     sideways("md-code", "코드", h("pre", {}, text)));
 }

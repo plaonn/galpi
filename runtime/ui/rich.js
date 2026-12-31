@@ -13,7 +13,7 @@ let richFormulas = 0, richFigures = 0; // what is left for the message being dra
 // Charge the whole synchronous redraw, including cards. Independent incremental draws get a fresh budget.
 let richBudget, richOwner;
 function richScreen() {
-  richBudget = { tex: 12000, nodes: 4000, formulas: 320, pictures: 32, svgCost: 240000, pixels: 6000000, occurrences: new Map() };
+  richBudget = { tex: 12000, nodes: 4000, formulas: 320, pictures: 32, svgCost: 240000, pixels: 6000000, occurrences: new Map(), autoDiagrams: 2 };
   queueMicrotask(() => { richBudget = null; });
 }
 function richMessage(owner) {
@@ -329,6 +329,15 @@ function richRefused(code) {
   return "";
 }
 
+// Automatic drawing is deliberately narrower than an explicit request. Avoid
+// expensive layouts and unusual syntax on a thread that cannot be preempted.
+function richAutoEligible(code) {
+  if (richRefused(code) || code.length > 300) return false;
+  const lines = code.trim().split(/\r\n?|\n/).filter(l => l.trim() && !/^\s*%%/.test(l));
+  if (lines.length < 2 || lines.length > 6 || !/^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\s*$/.test(lines[0].trim())) return false;
+  return lines.slice(1).every(l => /^\s*[\w가-힣]+(?:\[[\w가-힣 .?!-]{1,40}\])?\s*--?>\s*[\w가-힣]+(?:\[[\w가-힣 .?!-]{1,40}\])?\s*$/.test(l));
+}
+
 let richHeld = null, richTurn = Promise.resolve(), richAsked = 0;
 
 function richFrame() {
@@ -479,6 +488,25 @@ function richFigure(kind, code) {
     el.dataset.note = entry.why || ""; // said by the style sheet, so that it is not part of what is selected or copied
   };
   paint();
+  // Defer until the actual layout exists. Only a very small, visible flowchart is
+  // eligible; the frame shares the UI thread and a timeout cannot interrupt it.
+  if (lang === "mermaid" && entry.state === "idle" && richAutoEligible(code) && richBudget.autoDiagrams > 0) {
+    const budget = richBudget;
+    setTimeout(() => {
+      if (!el.isConnected || entry.state !== "idle" || budget.autoDiagrams <= 0 || document.hidden) return;
+      const existing = richPictures.get(key);
+      if (existing) {
+        entry = existing;
+        if (entry.state === "wait") entry.shows.push([el, paint]);
+        else richSettle(el, paint);
+        return;
+      }
+      const r = el.getBoundingClientRect(), sc = el.closest(".scroll"), clip = sc ? sc.getBoundingClientRect() : { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
+      if (!r.width || !r.height || r.bottom <= Math.max(0, clip.top) || r.top >= Math.min(innerHeight, clip.bottom) || r.right <= Math.max(0, clip.left) || r.left >= Math.min(innerWidth, clip.right)) return;
+      budget.autoDiagrams -= 1;
+      richStart(code, key, entry, el, paint);
+    }, 200);
+  }
   if (entry.state === "wait") {
     entry.shows = entry.shows.filter(([node]) => node.isConnected);
     entry.shows.push([el, paint]);

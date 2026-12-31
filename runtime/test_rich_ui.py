@@ -129,12 +129,15 @@ class Rich(Page):
             db.commit()
         return ident
 
-    def screen(self, browser, width=1280, height=900, where="#chat/H-1", held=None):
+    def screen(self, browser, width=1280, height=900, where="#chat/H-1", held=None, clock=False):
         """held: a list that gets the requests for the frame, to be let go by the test."""
         context = browser.new_context(viewport={"width": width, "height": height}, has_touch=width < 500, is_mobile=width < 500)
         self.addCleanup(context.close)
         if held is not None:
             context.route(re.compile(r"/diagram\?"), held.append)
+        if clock:
+            context.add_init_script("""window.testGaps = []; let lastTick = performance.now();
+              setInterval(() => { const now = performance.now(); testGaps.push(now - lastTick); lastTick = now; }, 20);""")
         page = context.new_page()
         page.set_default_timeout(15000)
         self.asked, self.wrong = [], []
@@ -169,6 +172,128 @@ class Rich(Page):
         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.scroll')].every((e) => e.scrollWidth <= e.clientWidth)"))
         self.assertEqual(page.evaluate("""[...document.querySelectorAll('.bubble, .prose')].filter((b) => { const r = b.getBoundingClientRect();
             return r.width && (r.right > innerWidth + 1 || [...b.querySelectorAll('.md-figure, .md-wide, .tex')].some((x) => x.getBoundingClientRect().right > r.right + 1)); }).map((b) => b.textContent.slice(0, 60))"""), [])
+
+    def test_visible_small_diagram_is_automatic_and_code_remains_inert(self):
+        simple = "flowchart LR\n A[Start] --> B[End]"
+        source = 'const value = "<img src=x onerror=alert(1)>"; // hello'
+        self.say(fenced("javascript", source) + "\n\n" + fenced("unknown", source))
+        self.say(fenced("mermaid", simple))
+        for engine, browser in self.engines:
+            for width in (390, 1280):
+                with self.subTest(engine=engine, width=width):
+                    page = self.screen(browser, width)
+                    page.locator('.md-figure[data-state=done] img').wait_for()
+                    figure = page.locator('.md-figure').last
+                    button = figure.get_by_role('button', name='원문 보기')
+                    box = button.bounding_box()
+                    page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+                    self.assertEqual(figure.locator('pre code').inner_text(), simple)
+                    blocks = page.locator('.md-fence:not(.md-figure)')
+                    self.assertEqual(blocks.first.locator('code').inner_text(), source)
+                    self.assertGreater(blocks.first.locator('.code-keyword').count(), 0)
+                    self.assertEqual(blocks.last.locator('code span').count(), 0)
+                    self.assertEqual(blocks.locator('img').count(), 0)
+                    self.assertEqual(self.wrong, [])
+                    self.nothing_left_the_page()
+                    page.context.close()
+
+    def test_automatic_frame_failure_keeps_source(self):
+        simple = "flowchart LR\n A --> B"
+        self.say(fenced("mermaid", simple))
+        for engine, browser in self.engines:
+            with self.subTest(engine=engine):
+                held = []
+                page = self.screen(browser, 390, held=held)
+                page.evaluate('RICH.load = 300')
+                self.until(1, lambda: (page.wait_for_timeout(10), len(held))[1])
+                page.locator('.md-figure[data-state=no]').wait_for()
+                self.assertTrue(page.locator('.md-source').is_visible())
+                self.assertEqual(page.locator('.md-source code').inner_text(), simple)
+                self.assertEqual(page.locator('iframe').count(), 0)
+                self.nothing_left_the_page()
+                page.context.close()
+
+    def test_redraw_does_not_duplicate_automatic_request(self):
+        self.say(fenced("mermaid", "flowchart LR\n A --> B"))
+        for engine, browser in self.engines:
+            with self.subTest(engine=engine):
+                held = []
+                page = self.screen(browser, 390, held=held)
+                page.evaluate("draw(true); draw(true)")
+                self.until(1, lambda: (page.wait_for_timeout(10), len(held))[1])
+                held[0].continue_()
+                page.locator('.md-figure[data-state=done]').wait_for()
+                page.wait_for_timeout(300)
+                self.assertEqual(page.evaluate('richAsked'), 1)
+                self.assertEqual(sum('/diagram?' in u for u in self.asked), 1)
+                self.nothing_left_the_page()
+                page.context.close()
+
+    def test_code_contrast_copy_and_unknown_language(self):
+        code = 'const n = 42; // note\nconst s = "<img src=x onerror=alert(1)>"'
+        self.say(fenced("javascript", code) + "\n\n" + fenced("mystery", code))
+        for engine, browser in self.engines:
+            for width in (390, 1280):
+                with self.subTest(engine=engine, width=width):
+                    page = self.screen(browser, width)
+                    block = page.locator('.md-fence').first
+                    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => {window.copied = text}}})")
+                    button = block.get_by_role('button', name='코드 복사')
+                    if engine == "webkit":
+                        button.focus()
+                        page.keyboard.press("Enter")
+                    else:
+                        button.click()
+                    self.until(code, lambda: page.evaluate('window.copied'))
+                    self.assertEqual(page.locator('.md-fence').last.locator('code span').count(), 0)
+                    ratios = block.evaluate("""el => {
+                      const rgb = c => c.match(/[0-9]+/g).slice(0,3).map(Number).map(x => { x /= 255; return x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4; });
+                      const lum = c => { const [r,g,b] = rgb(c); return .2126*r + .7152*g + .0722*b; };
+                      const bg = lum(getComputedStyle(el.querySelector('.md-code')).backgroundColor);
+                      return [...el.querySelectorAll('code, code span')].map(x => { const fg = lum(getComputedStyle(x).color); return (Math.max(bg,fg)+.05)/(Math.min(bg,fg)+.05); });
+                    }""")
+                    self.assertGreaterEqual(min(ratios), 4.5)
+                    self.assertEqual(page.locator('.md-fence img').count(), 0)
+                    self.assertEqual(self.wrong, [])
+                    self.nothing_left_the_page()
+                    page.context.close()
+
+    def test_two_visible_automatic_diagrams_do_not_starve_the_event_loop(self):
+        self.say("\n\n".join(fenced("mermaid", f"flowchart LR\n A{i} --> B{i}") for i in range(2)))
+        for engine, browser in self.engines:
+            for width in (390, 1280):
+                with self.subTest(engine=engine, width=width):
+                    page = self.screen(browser, width, 1200, clock=True)
+                    self.when(page, "() => richAsked === 2 && [...richPictures.values()].every(x => x.state !== 'wait')")
+                    page.wait_for_timeout(100)
+                    self.assertEqual(page.locator('.md-figure[data-state=done]').count(), 2)
+                    gap = page.evaluate('Math.max(...testGaps)')
+                    print(f"\n{engine} width={width} maximum timer gap {gap:.0f} ms", flush=True)
+                    self.assertLess(gap, 2000)
+                    self.nothing_left_the_page()
+                    page.context.close()
+
+    def test_auto_limits_and_responsiveness(self):
+        simple = "flowchart LR\n A --> B"
+        self.say("\n\n".join(fenced("mermaid", simple + f"{n}") for n in range(8)))
+        self.say(fenced("mermaid", "gantt\n excludes weekends\n task : 2026-01-01, 3000d"))
+        for n in range(30):
+            self.say(f"뒤에 온 말 {n}")
+        for engine, browser in self.engines:
+            with self.subTest(engine=engine):
+                page = self.screen(browser, 390, 700)
+                page.wait_for_timeout(2000)
+                self.assertLessEqual(page.evaluate('richAsked'), 2)
+                self.assertTrue(page.evaluate("""() => [...document.querySelectorAll('.md-figure[data-state=idle]')].some(e => {
+                    const r = e.getBoundingClientRect(); return r.bottom < 0 || r.top > innerHeight;
+                })"""), 'off-screen diagrams remain source')
+                self.assertEqual(page.locator('.md-figure').last.get_attribute('data-state'), 'no')
+                self.assertFalse(page.evaluate("richAutoEligible('flowchart LR\\n A ----> B')"))
+                self.assertFalse(page.evaluate("richAutoEligible('gantt\\n excludes weekends')"))
+                delay = page.evaluate("async () => { const t = performance.now(); await new Promise(r => setTimeout(r, 0)); return performance.now()-t; }")
+                self.assertLess(delay, 1000)
+                self.nothing_left_the_page()
+                page.context.close()
 
     def test_only_the_requested_diagram_runs_and_survives_redraw(self):
         for _ in range(30):
