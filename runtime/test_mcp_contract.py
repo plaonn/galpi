@@ -16,9 +16,9 @@ from mcp_contract import (
 class Contract(unittest.TestCase):
     def test_integrated_public_contract(self):
         current = snapshot()
-        self.assertEqual(len(current["tools"]), 41)
+        self.assertEqual(len(current["tools"]), 45)
         self.assertEqual(fingerprints(current), {
-            "tools": "8bf23ce552c14e9cf0e09362833d57719ab5b71339e2edd4548776c537b43444",
+            "tools": "e851dcf8aef7c18e746fd2d2fa1bb5f481134b61087beae9a0f65cc9ab0bc46c",
             "instructions": "3673f1b2b5649458b818a0f7a162b4011bfd9498e63703cc7aad926f78ac03ec",
         })
 

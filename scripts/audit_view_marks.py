@@ -95,11 +95,11 @@ def init(self, s, *args, **kwargs):
     s._audited = self
 
 
-def audited(self, work, told=None):
+def audited(self, work, told=None, **kw):
     depth = getattr(busy, "depth", 0)
     busy.depth = depth + 1
     try:
-        return run(self, work, told)
+        return run(self, work, told, **kw)
     finally:
         busy.depth = depth
         c = getattr(self, "_audited", None)

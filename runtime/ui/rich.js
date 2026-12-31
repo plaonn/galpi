@@ -13,7 +13,7 @@ let richFormulas = 0, richFigures = 0; // what is left for the message being dra
 // Charge the whole synchronous redraw, including cards. Independent incremental draws get a fresh budget.
 let richBudget, richOwner;
 function richScreen() {
-  richBudget = { tex: 12000, nodes: 4000, formulas: 320, pictures: 32, svgCost: 240000, pixels: 6000000, occurrences: new Map() };
+  richBudget = { tex: 12000, nodes: 4000, formulas: 320, pictures: 32, svgCost: 240000, pixels: 6000000, occurrences: new Map(), autoDiagrams: 2 };
   queueMicrotask(() => { richBudget = null; });
 }
 function richMessage(owner) {
@@ -329,6 +329,92 @@ function richRefused(code) {
   return "";
 }
 
+// Automatic drawing is deliberately narrower than an explicit request. Avoid
+// expensive layouts and unusual syntax on a thread that cannot be preempted.
+function richAutoEligible(code) {
+  if (richRefused(code) || code.length > 300) return false;
+  const lines = code.trim().split(/\r\n?|\n/).filter(l => l.trim() && !/^\s*%%/.test(l));
+  if (lines.length < 2 || lines.length > 6 || !/^(?:flowchart|graph)\s+(?:TD|TB|BT|LR|RL)\s*$/.test(lines[0].trim())) return false;
+  return lines.slice(1).every(l => /^\s*[\w가-힣]+(?:\[[\w가-힣 .?!-]{1,40}\])?\s*--?>\s*[\w가-힣]+(?:\[[\w가-힣 .?!-]{1,40}\])?\s*$/.test(l));
+}
+
+// A redraw shares two automatic starts. One page-wide observer holds at most
+// 64 candidates, including independent incremental draws. Detached targets are
+// pruned and all observers and listeners stop when the last target is gone.
+let richAutoWatch = null, richAutoFallback = 0, richAutoFlush = false;
+const richAutoPending = new Map();
+function richWatchAuto(budget, el, attempt) {
+  // Figures are built detached. Register only after the redraw has actually
+  // installed them, so an aborted redraw cannot discard existing observers.
+  // The pending queue is page-wide and bounded even across incremental draws.
+  if (richAutoPending.size >= 64) richAutoPending.delete(richAutoPending.keys().next().value);
+  richAutoPending.set(el, { budget, attempt });
+  if (richAutoFlush) return;
+  richAutoFlush = true;
+  queueMicrotask(() => {
+    richAutoFlush = false;
+    const pending = [...richAutoPending]; richAutoPending.clear();
+    for (const [node, item] of pending) {
+      if (node.isConnected && item.budget.autoDiagrams > 0) richObserveAuto(item.budget, node, item.attempt);
+    }
+  });
+}
+function richObserveAuto(budget, el, attempt) {
+  if (richAutoWatch) {
+    for (const node of richAutoWatch.targets.keys()) if (!node.isConnected) richAutoWatch?.remove(node);
+  }
+  if (typeof IntersectionObserver !== "function") {
+    if (richAutoFallback >= 64) return;
+    richAutoFallback += 1;
+    setTimeout(() => { richAutoFallback -= 1; attempt(); }, 200);
+    return;
+  }
+  if (!richAutoWatch) {
+    const targets = new Map();
+    const stop = () => {
+      for (const state of targets.values()) clearTimeout(state.timer);
+      targets.clear(); observer.disconnect(); mutations.disconnect();
+      document.removeEventListener("visibilitychange", visible);
+      richAutoWatch = null;
+    };
+    const remove = (node) => {
+      const state = targets.get(node);
+      if (!state) return;
+      clearTimeout(state.timer); targets.delete(node); observer.unobserve(node);
+      if (!targets.size) stop();
+    };
+    const schedule = (node) => {
+      const state = targets.get(node);
+      if (!state || state.timer || !state.visible || document.hidden) return;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        if (!node.isConnected || state.budget.autoDiagrams <= 0) return remove(node);
+        if (state.visible && !document.hidden && state.attempt()) remove(node);
+        if (state.budget.autoDiagrams <= 0) {
+          for (const [other, item] of targets) if (item.budget === state.budget) remove(other);
+        }
+      }, 200);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const item of entries) {
+        const state = targets.get(item.target);
+        if (state) { state.visible = item.isIntersecting; if (state.visible) schedule(item.target); }
+      }
+    });
+    const mutations = new MutationObserver(() => {
+      for (const node of targets.keys()) if (!node.isConnected) remove(node);
+    });
+    const visible = () => { if (!document.hidden) for (const node of targets.keys()) schedule(node); };
+    mutations.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("visibilitychange", visible);
+    richAutoWatch = { targets, observer, remove, stop };
+  }
+  const watch = richAutoWatch;
+  if (watch.targets.size >= 64) return;
+  watch.targets.set(el, { budget, attempt, visible: false, timer: null });
+  watch.observer.observe(el);
+}
+
 let richHeld = null, richTurn = Promise.resolve(), richAsked = 0;
 
 function richFrame() {
@@ -479,6 +565,25 @@ function richFigure(kind, code) {
     el.dataset.note = entry.why || ""; // said by the style sheet, so that it is not part of what is selected or copied
   };
   paint();
+  // Only small flowcharts are eligible; the frame can share the UI thread.
+  if (lang === "mermaid" && entry.state === "idle" && richAutoEligible(code) && richBudget.autoDiagrams > 0) {
+    const budget = richBudget;
+    richWatchAuto(budget, el, () => {
+      if (!el.isConnected || entry.state !== "idle" || budget.autoDiagrams <= 0) return true;
+      const existing = richPictures.get(key);
+      if (existing) {
+        entry = existing;
+        if (entry.state === "wait") entry.shows.push([el, paint]);
+        else richSettle(el, paint);
+        return true;
+      }
+      const r = el.getBoundingClientRect(), sc = el.closest(".scroll"), clip = sc ? sc.getBoundingClientRect() : { top: 0, bottom: innerHeight, left: 0, right: innerWidth };
+      if (document.hidden || !r.width || !r.height || r.bottom <= Math.max(0, clip.top) || r.top >= Math.min(innerHeight, clip.bottom) || r.right <= Math.max(0, clip.left) || r.left >= Math.min(innerWidth, clip.right)) return false;
+      budget.autoDiagrams -= 1;
+      richStart(code, key, entry, el, paint);
+      return true;
+    });
+  }
   if (entry.state === "wait") {
     entry.shows = entry.shows.filter(([node]) => node.isConnected);
     entry.shows.push([el, paint]);
