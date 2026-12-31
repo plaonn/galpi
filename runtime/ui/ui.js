@@ -516,7 +516,15 @@ function rankPrefetch() {
 /** Registration or visibility changes can invalidate old authorization. Done as soon as a list says so: the conversation asked beside it may be long in coming. */
 function revokeOnChange(next) {
   const identity = JSON.stringify([next.assistants, next.hidden, next.assistant_order?.seen]);
-  if (prefetchIdentity && prefetchIdentity !== identity) clearAnswers();
+  const changed = prefetchIdentity && prefetchIdentity !== identity;
+  const owner = current?.chat?.who, id = current?.chat?.id;
+  const lost = owner && (!next.assistants.includes(owner) || next.hidden?.includes(owner) || !next.chats.some((c) => c.id === id && c.who === owner));
+  if (changed) clearAnswers();
+  if (changed || lost) {
+    writtenStop?.abort(); writtenStop = writtenLookup = null;
+    for (const a of [...main.querySelectorAll('a[data-written-ref]'), ...dialog.querySelectorAll('a[data-written-ref]')])
+      a.replaceWith(document.createTextNode(a.dataset.writtenRef));
+  }
   prefetchIdentity = identity;
 }
 function scheduleBranches(next) {
@@ -2930,23 +2938,28 @@ function indexWrittenRefs(data) {
 }
 
 // One bounded request for the confirmed view. Anything that cannot be established stays raw.
-function requestWrittenRefs(data, wanted) {
-  if (!wanted || !wanted.size || wanted.size > 32 || writtenLookup?.data === data) return;
+function requestWrittenRefs(data, wanted, refreshLookup = false) {
+  if (!wanted || !wanted.size || wanted.size > 32 || (!refreshLookup && writtenLookup?.data === data)) return;
   const ids = [...wanted], key = route().key, owner = data.chat.who, gen = cacheGen, at = turn;
-  const lookup = writtenLookup = { data, turn: at, refs: new Map() };
+  const previous = writtenLookup;
+  const retained = previous && previous.key === key && previous.owner === owner && previous.gen === gen ? previous.refs : new Map();
+  const lookup = writtenLookup = { data, turn: at, key, owner, gen, ids, refs: retained };
+  writtenStop?.abort();
   const stop = writtenStop = new AbortController();
   const valid = () => writtenLookup === lookup && current === data && turn === at && cacheGen === gen && route().key === key
     && state?.chats?.some((c) => c.id === data.chat.id && c.who === owner) && state.assistants.includes(owner) && !state.hidden?.includes(owner);
   fetch(`/api/refs/${data.chat.id}?ids=${encodeURIComponent(ids.join(","))}`, { cache: "no-store", signal: stop.signal })
     .then((r) => r.ok ? r.json() : null).then((answer) => {
       if (!valid() || !Array.isArray(answer?.refs)) return;
-      const asked = new Set(ids);
+      const asked = new Set(ids), refs = new Map();
       for (const row of answer.refs) {
         if (!asked.has(row?.id) || typeof row.title !== "string" || !row.title) continue;
         const href = row.id.startsWith("T-") ? taskHash(row.id) : `/${row.id}`;
-        if (safeLink(href)) lookup.refs.set(row.id, { title: row.title, href });
+        if (safeLink(href)) refs.set(row.id, { title: row.title, href });
       }
-      if (lookup.refs.size) draw(true);
+      const changed = JSON.stringify([...lookup.refs]) !== JSON.stringify([...refs]);
+      lookup.refs = refs;
+      if (changed) draw();
     }).catch(() => {});
 }
 
@@ -5704,8 +5717,12 @@ async function ask(force, heard = false) {
     state = next;
     scheduleBranches(next);
     known = had;
-    const hadLookup = Boolean(writtenLookup);
-    writtenLookup = null;
+    const previousLookup = writtenLookup;
+    const canRetain = r.screen === "chat" && previousLookup && previousLookup.key === r.key && previousLookup.owner === detail?.chat?.who
+      && previousLookup.gen === cacheGen && next.assistants.includes(previousLookup.owner) && !next.hidden?.includes(previousLookup.owner)
+      && next.chats.some((c) => c.id === detail.chat.id && c.who === previousLookup.owner);
+    writtenLookup = canRetain ? { ...previousLookup, data: detail, turn: mine } : null;
+    const retainedLookup = writtenLookup;
     current = detail;
     keepShownAt(next, detail);
     for (const [id, at] of overCards) if (at < mine) { overCards.delete(id); drawn = ""; } // asked after they ended
@@ -5715,7 +5732,8 @@ async function ask(force, heard = false) {
       detail.read0 = firstRead.get(r.id);
       noteVisit(r.id);
     }
-    draw(force || hadLookup);
+    draw(force);
+    if (retainedLookup && writtenLookup === retainedLookup) requestWrittenRefs(detail, new Set(retainedLookup.ids), true);
     if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
@@ -6084,7 +6102,7 @@ function draw(force = false) {
   const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, isListStale()]);
   const look = phoneChats
     ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent, isListStale()])
-    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside]);
+    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside, writtenLookup?.data === current && writtenLookup.refs.size ? [...writtenLookup.refs] : null]);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
   const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart; // what is selected in a box stays with the box
@@ -6128,7 +6146,11 @@ function draw(force = false) {
   const view = r.screen === "chat" ? chatScreen(current, r, bodies) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
   const wanted = writtenWanted;
   writtenWanted = null;
-  if (wanted && r.screen === "chat") requestWrittenRefs(current, wanted);
+  if (wanted && r.screen === "chat") {
+    const prior = writtenLookup?.data === current ? writtenLookup.ids : [];
+    const combined = new Set([...prior, ...wanted]);
+    if (!prior.length || combined.size !== prior.length) requestWrittenRefs(current, combined, Boolean(prior.length));
+  }
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
