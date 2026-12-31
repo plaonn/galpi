@@ -884,15 +884,16 @@ function clearSent(key, box, raw) {
 }
 
 /** A text box with its button. `work` gets the text; the draft is dropped only once it was saved. */
-function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told, quick, pasteFiles }) { // told: the id of what is said about sending
+function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css = "reply", to, before, empty, told, quick, pasteFiles, reviewFiles }) { // told: the id of what is said about sending
   const box = textBox(key, placeholder, rows, to);
   if (pasteFiles) box.addEventListener("paste", (e) => pasteImages(e, pasteFiles));
+  if (reviewFiles) box.addEventListener("paste", (e) => pasteReviewImages(e, key));
   if (told) box.setAttribute("aria-describedby", told);
   const go = h("button", { class: "btn primary", type: "submit" }, label);
   const form = h("form", { class: css, onsubmit: (e) => {
     e.preventDefault();
     e.currentTarget.write(e.currentTarget);
-  } }, before, box, h("div", { class: "buttons" }, go, cancel));
+  } }, before, box, reviewFiles && h("div", { "data-review-tray": "" }, reviewTray(key)), h("div", { class: "buttons" }, reviewFiles && h("button", { type: "button", class: "btn icon attach", "aria-label": "파일 첨부", onclick: () => pickReviewFiles(key) }, "+"), go, cancel));
   // Kept on the form, for a form that stays on the screen takes over what the one drawn after it would do.
   form.write = (at) => {
     const box = at.querySelector("textarea"), go = at.querySelector("[type=submit]"), raw = box.value, text = raw.trim();
@@ -914,6 +915,72 @@ function writeForm({ key, placeholder, label, work, rows = 2, cancel, after, css
 
 const MOST_BYTES = 20 * 1024 * 1024, MOST_FILES = 5; // the server holds to these too
 const uploads = new Map(); // conversation -> the files on their way to it, each { file }
+const reviewDrafts = new Map(); // form key -> local files, never the ordinary conversation tray
+function clearReviewDraft(key) {
+  for (const item of reviewDrafts.get(key) || []) if (item.url) URL.revokeObjectURL(item.url);
+  reviewDrafts.delete(key);
+}
+function addReviewFiles(key, files) {
+  if (sending.has(key)) return toast("보내기를 마친 뒤에 첨부해 주세요.");
+  const old = reviewDrafts.get(key) || [];
+  if (old.length + files.length > MOST_FILES) return toast(`한 번에 ${MOST_FILES}개까지 첨부할 수 있어요.`);
+  const bad = files.find((f) => !f.size || f.size > MOST_BYTES);
+  if (bad) return toast(bad.size ? `‘${bad.name}’ 파일은 20MB를 넘어 올릴 수 없어요.` : `‘${bad.name}’ 파일은 비어 있어요.`);
+  reviewDrafts.set(key, [...old, ...files.map((file) => ({ file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : null }))]);
+  updateReviewTray(key);
+}
+function updateReviewTray(key) {
+  document.querySelectorAll(`textarea[data-key="${CSS.escape(key)}"]`).forEach((box) => box.form?.querySelector("[data-review-tray]")?.replaceChildren(...[reviewTray(key)].filter(Boolean)));
+}
+function pickReviewFiles(key) {
+  picker?.remove();
+  picker = h("input", { type: "file", id: "picker", multiple: true, hidden: true, onchange: (e) => { const files = [...e.target.files]; e.target.remove(); if (opened.has(key)) addReviewFiles(key, files); } });
+  document.body.append(picker); picker.click();
+}
+function pasteReviewImages(e, key) {
+  const data = e.clipboardData, box = e.currentTarget;
+  if (!data || document.activeElement !== box || box.disabled || box.readOnly) return;
+  const items = [...(data.items || [])].filter((item) => item.kind === "file" && item.type.toLowerCase().startsWith("image/"));
+  const files = items.length ? items.map((item) => item.getAsFile()).filter(Boolean) : [...(data.files || [])].filter((file) => file.type.toLowerCase().startsWith("image/"));
+  const ext = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+  const named = files.map((file, i) => file.name ? file : new File([file], `붙여넣은 이미지 ${i + 1}.${ext[file.type.toLowerCase()] || "bin"}`, { type: file.type, lastModified: file.lastModified }));
+  if (files.length) setTimeout(() => { if (box.isConnected && document.activeElement === box && opened.has(key)) addReviewFiles(key, named); }, 0);
+}
+function reviewTray(key) {
+  const items = reviewDrafts.get(key) || [];
+  if (!items.length) return null;
+  const card = (item) => {
+    const file = item.file, remove = h("button", { type: "button", class: "tray-remove", "aria-label": `‘${file.name}’ 빼기`, onclick: () => { if (sending.has(key)) return; if (item.url) URL.revokeObjectURL(item.url); reviewDrafts.set(key, (reviewDrafts.get(key) || []).filter((x) => x !== item)); updateReviewTray(key); } }, "×");
+    const meta = h("div", { class: "file-meta" }, h("span", { class: "file-name", title: file.name }, file.name), h("span", { class: "file-sub dim" }, bytes(file.size)));
+    return item.url
+      ? h("li", { class: "file-card is-image tray-card" }, h("div", { class: "tray-media" }, h("img", { class: "still tray-still", src: item.url, alt: "" }), remove), h("div", { class: "file-foot" }, meta))
+      : h("li", { class: "file-card is-file tray-card" }, h("div", { class: "file-row" }, fileIcon(file.name), meta, remove));
+  };
+  return h("div", { class: "tray" }, h("ul", { "aria-label": "검수에 첨부할 파일" }, items.map(card)), h("p", { class: "dim" }, "보내면 이 작업의 담당 비서가 읽을 수 있어요."));
+}
+async function sendReview(t, action, key, text) {
+  const items = reviewDrafts.get(key) || [], staged = [];
+  try {
+    for (const item of items) {
+      const scope = [Number(t.id.slice(2)), t.turn, action, action === "return" ? t.review_card : ""];
+      const out = await upload(t.chat, item.file, scope);
+      staged.push(out.id);
+    }
+    const out = await act(t, action, { text, card: action === "return" ? t.review_card || "" : "", files: staged });
+    clearReviewDraft(key);
+    return out;
+  } catch (err) {
+    await Promise.allSettled(staged.map((id) => api(`unstage/${id}`, {})));
+    throw err;
+  }
+}
+function reviewCancel(key, cancel) {
+  cancel.addEventListener("click", (e) => {
+    if (sending.has(key)) { e.stopImmediatePropagation(); toast("보내기를 마친 뒤에 취소해 주세요."); return; }
+    clearReviewDraft(key);
+  }, true);
+  return cancel;
+}
 const bytes = (n) => (n < 1024 ? `${n}B` : n < 1024 * 1024 ? `${Math.round(n / 1024)}KB` : `${(n / 1024 / 1024).toFixed(1)}MB`);
 let picker = null; // outside main, so that a redraw while the file chooser is open does not lose what is chosen
 /** Use only the files in this paste event; leave the browser's text paste untouched. */
@@ -937,8 +1004,10 @@ function pickFiles(id) {
   document.body.append(picker);
   picker.click();
 }
-async function upload(id, file) {
-  const r = await fetch(`/api/upload/${id}`, { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) }, body: file });
+async function upload(id, file, review = null) {
+  const headers = { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) };
+  if (review) headers["X-Review-Draft"] = encodeURIComponent(JSON.stringify(review));
+  const r = await fetch(`/api/upload/${id}`, { method: "POST", headers, body: file });
   if (r.status === 401) return toLogin();
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.message || (r.status === 413 ? "파일이 너무 커서 받지 않았어요." : "올리지 못했어요.")), { told: true });
@@ -1511,21 +1580,22 @@ function resultActions(t, decisions) {
   if (reviewRests(t)) return talkingOver(t);
   const failed = t.view === "failed", key = returnKey(t);
   return [buttonsOr(key,
-    (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
-      to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
+    (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel: reviewCancel(key, cancel), reviewFiles: Boolean(t.chat),
+      to: `talk/${t.id}`, work: (text) => sendReview(t, "return", key, text), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
     !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
     (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""))];
 }
 
 /** What was accepted can still be sent back, whenever: the same task goes on. Not what the user stopped. */
 function againBox(t) {
-  const key = `again/${t.id}`;
+  const key = againKey(t);
   if (!t.again) return null;
   if (!state.assistants.includes(t.worker)) return h("p", { class: "dim" }, "담당 비서의 연결이 끊겨 다시 고쳐 달라고 할 수 없어요.");
-  return buttonsOr(key, (cancel) => h("div", {}, writeForm({ key, placeholder: "무엇을 고치면 좋을까요?", label: "고쳐 달라고 하기", cancel, to: `talk/${t.id}`,
-    work: (text) => act(t, "reopen", { text }), after: () => { opened.delete(key); toast("고쳐 달라고 했어요. 비서가 이 작업을 이어서 진행해요."); } }),
+  return buttonsOr(key, (cancel) => h("div", {}, writeForm({ key, placeholder: "무엇을 고치면 좋을까요?", label: "고쳐 달라고 하기", cancel: reviewCancel(key, cancel), reviewFiles: Boolean(t.chat), to: `talk/${t.id}`,
+    work: (text) => sendReview(t, "reopen", key, text), after: () => { opened.delete(key); toast("고쳐 달라고 했어요. 비서가 이 작업을 이어서 진행해요."); } }),
     h("p", { class: "dim" }, "새로운 일이면 대화에서 따로 맡겨 주세요.")), (open) => button("다시 고쳐 달라고 하기", open));
 }
+const againKey = (t) => `again/${t.id}/${t.turn}`;
 
 /* Consent to be told of a withdrawn result instead of reviewing it. Only a server that keeps such a consent says report_consent (version 1);
    with one that does not, the screen is as it was. The assistant may ask for it; only the buttons here give it or take it back. */
@@ -4405,7 +4475,7 @@ async function accept(button, t) {
   setTimeout(() => { accepting = false; }, 600);
 }
 function fixAccepted(t) {
-  const key = `again/${t.id}`, find = () => main.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  const key = againKey(t), find = () => main.querySelector(`[data-key="${CSS.escape(key)}"]`);
   opened.add(key);
   if (route().key === taskHash(t.id).slice(1)) draw(true);
   else location.hash = taskHash(t.id);

@@ -191,6 +191,108 @@ class LongHistory(test_ui.Page):
         tables = self.s._look(lambda db, now: {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")})
         self.assertEqual(tables - set(view_marks.KEYS) - view_marks.APART, set())
 
+    def test_review_draft_membership_changes_mark_task_and_file_conversations_only(self):
+        self.c.registered = lambda who: f"synthetic registration {who}"
+        self.c.state()
+        one, two, other = (self.below("H-1", name) for name in ("합성 작업", "합성 파일", "무관한 대화"))
+        self.c.say(one, "합성 요청", cards=[])
+        message = self.c.read(one)["waiting"][-1]["id"]
+        task = self.c.reply("elm", one, [message], "네", "taking", "합성 작업", "완료", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        held = self.c.reserve(two, "합성.txt", 1)
+        self.c.part_path(held["stored"]).write_bytes(b"x")
+        file = self.c.stage(held)["id"]
+        for chat in (one, two, other):
+            self.c.show(chat)
+        ids = [int(chat[2:]) for chat in (one, two, other)]
+        signal = lambda: self.c.view_signals(ids)
+        self.assertEqual([f["id"] for f in self.c.show(two)["staged"]], [file])
+        before = signal()
+        # The relation alone changes the tray; no files row is touched. A task and a file can be in different conversations after a move.
+        self.s._run(lambda db, now: db.execute("INSERT INTO review_file_drafts VALUES(?,?,?,?,?)", (int(file[2:]), int(task[2:]), 1, "return", "synthetic")))
+        after = signal()
+        self.assertNotIn("staged", self.c.show(two))
+        self.assertNotEqual(after[one], before[one])
+        self.assertNotEqual(after[two], before[two])
+        self.assertEqual(after[other], before[other])
+        self.s._run(lambda db, now: db.execute("DELETE FROM review_file_drafts WHERE file=?", (int(file[2:]),)))
+        last = signal()
+        self.assertEqual([f["id"] for f in self.c.show(two)["staged"]], [file])
+        self.assertNotEqual(last[one], after[one])
+        self.assertNotEqual(last[two], after[two])
+        self.assertEqual(last[other], after[other])
+
+    def test_review_upload_lifecycle_marks_only_its_conversation(self):
+        import files
+        self.c.registered = lambda who: f"synthetic registration {who}"
+        self.c.state()
+        one, other = self.below("H-1", "합성 검수"), self.below("H-1", "무관한 대화")
+        self.c.say(one, "합성 요청", cards=[])
+        message = self.c.read(one)["waiting"][-1]["id"]
+        task = self.c.reply("elm", one, [message], "네", "taking", "합성 작업", "완료", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+        self.s.done("elm", task, 1, "completed", "합성 결과")
+        t = self.c.task(task)
+        scope = (int(task[2:]), t["turn"], "return", t["review_card"])
+        for chat in (one, other):
+            self.c.show(chat)
+        read_before = self.s._look(lambda db, now: db.execute("SELECT read FROM chats WHERE id=?", (int(one[2:]),)).fetchone()[0])
+        ids = [int(one[2:]), int(other[2:])]
+        signal = lambda: self.c.view_signals(ids)
+        def changed(action):
+            before = signal()
+            out = action()
+            after = signal()
+            self.assertNotEqual(before[one], after[one])
+            self.assertEqual(before[other], after[other])
+            return out
+        held = changed(lambda: self.c.reserve(one, "합성.txt", 1, scope))
+        self.c.part_path(held["stored"]).write_bytes(b"x")
+        staged = changed(lambda: self.c.stage(held))
+        self.assertNotIn("staged", self.c.show(one))
+        changed(lambda: self.c.act(task, t["turn"], "return", "합성 수정", card=t["review_card"], files=[staged["id"]]))
+        self.assertEqual(self.c.task(task)["holder"], "elm")
+        message = next(m for m in self.c.show(one)["messages"] if m["text"] == "합성 수정")
+        self.assertEqual(message["files"][0]["id"], staged["id"])
+        self.assertEqual(self.s._look(lambda db, now: db.execute("SELECT read FROM chats WHERE id=?", (int(one[2:]),)).fetchone()[0]), read_before)
+
+        # A second review draft expires without being sent or entering the ordinary tray.
+        self.s.done("elm", task, self.c.task(task)["turn"], "completed", "다시 합성 결과")
+        t = self.c.task(task)
+        scope = (int(task[2:]), t["turn"], "return", t["review_card"])
+        held = changed(lambda: self.c.reserve(one, "만료.txt", 1, scope))
+        self.c.part_path(held["stored"]).write_bytes(b"x")
+        changed(lambda: self.c.stage(held))
+        changed(lambda: self.s._run(lambda db, now: self.c._expired(db, now + files.STAGED_FOR + 1)))
+        self.assertNotIn("staged", self.c.show(one))
+
+    def test_ordinary_upload_lifecycle_remains_scoped(self):
+        import files
+        self.c.registered = lambda who: f"synthetic registration {who}"
+        self.c.state()
+        one, other = self.below("H-1", "합성 파일"), self.below("H-1", "무관한 대화")
+        for chat in (one, other):
+            self.c.show(chat)
+        ids = [int(one[2:]), int(other[2:])]
+        signal = lambda: self.c.view_signals(ids)
+        def changed(action):
+            before = signal()
+            out = action()
+            after = signal()
+            self.assertNotEqual(before[one], after[one])
+            self.assertEqual(before[other], after[other])
+            return out
+        held = changed(lambda: self.c.reserve(one, "보낼 파일.txt", 1))
+        self.c.part_path(held["stored"]).write_bytes(b"x")
+        staged = changed(lambda: self.c.stage(held))
+        self.assertEqual([f["id"] for f in self.c.show(one)["staged"]], [staged["id"]])
+        changed(lambda: self.c.say(one, "합성 파일", files=[staged["id"]], cards=[]))
+        self.assertNotIn("staged", self.c.show(one))
+        self.assertEqual(self.c.show(one)["messages"][-1]["files"][0]["id"], staged["id"])
+        held = changed(lambda: self.c.reserve(one, "만료할 파일.txt", 1))
+        self.c.part_path(held["stored"]).write_bytes(b"x")
+        changed(lambda: self.c.stage(held))
+        changed(lambda: self.s._run(lambda db, now: self.c._expired(db, now + files.STAGED_FOR + 1)))
+        self.assertNotIn("staged", self.c.show(one))
+
     def test_a_write_from_another_connection_is_noted_and_the_unmapped_marks_all(self):
         self.c.state()
         one, two = self.below("H-1", "합성 하나"), self.below("H-1", "합성 둘")

@@ -451,7 +451,7 @@ class Store:
 
         return self._run(work)
 
-    def _done(self, db, now, me, task, turn, outcome, summary, evidence=(), check=(), accept_if="", review_boundary=None, contract=None, validate=None):
+    def _done(self, db, now, me, task, turn, outcome, summary, evidence=(), check=(), accept_if="", review_boundary=None, contract=None, validate=None, attachment_message=None):
         t = self._row(db, "tasks", task, "T")
         ref = f"T-{t['id']}"
         before = db.execute(
@@ -482,7 +482,7 @@ class Store:
         # Bind a review to subsequent messages even within the same second.
         boundary = review_boundary(db, t) if review_boundary and t["requester"] == USER and t["role"] == "worker" else None
         self._log(db, now, me, ref, "끝냄", turn, outcome=outcome, summary=summary, evidence=list(evidence), check=list(check), accept_if=accept_if, review_after=boundary, contract=contract,
-                  messages_through=message_boundary(db) if boundary is not None or outcome in ("accepted", "returned") else None)
+                  messages_through=message_boundary(db) if boundary is not None or outcome in ("accepted", "returned") else None, **({"attachment_message": attachment_message} if attachment_message else {}))
         if outcome == "returned":
             self._give(db, now, t, t["worker"], "worker", "요청자가 돌려보낸 내용을 반영")
         elif t["role"] == "worker" and t["requester"] != me and (t["review"] or outcome == "not_completed"):
@@ -536,7 +536,7 @@ class Store:
 
         return self._run(work)
 
-    def _reopen(self, db, now, t, me, turn, text):
+    def _reopen(self, db, now, t, me, turn, text, attachment_message=None):
         """The requester wants something changed in what was accepted: the same work, with one more turn. Its result, who accepted it and when stay in the history."""
         ref = f"T-{t['id']}"
         if db.execute("SELECT 1 FROM events WHERE ref=? AND turn=? AND actor=? AND action='다시 엶' AND json_extract(data,'$.text')=?", (ref, turn, me, text)).fetchone():
@@ -549,7 +549,7 @@ class Store:
             raise Refused("수락한 작업만 다시 고쳐 달라고 할 수 있습니다.")
         if t["worker"] not in self.members():
             raise Refused(f"{t['worker']}의 연결이 끊겨 있어 다시 열지 않았습니다. 다른 비서에게 새 작업으로 맡겨 주세요.")
-        self._log(db, now, me, ref, "다시 엶", turn, to=t["worker"], text=text, closed=t["closed_at"], messages_through=message_boundary(db), reported=True if t["result"] == "completed" else None)
+        self._log(db, now, me, ref, "다시 엶", turn, to=t["worker"], text=text, closed=t["closed_at"], messages_through=message_boundary(db), reported=True if t["result"] == "completed" else None, **({"attachment_message": attachment_message} if attachment_message else {}))
         db.execute("UPDATE tasks SET state='open',result=NULL,closed_at=NULL,summary=? WHERE id=?", (text, t["id"]))
         self._give(db, now, t, t["worker"], "worker", "요청자가 돌려보낸 내용을 반영")
 
