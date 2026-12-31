@@ -52,7 +52,7 @@ ORIGINAL = {  # a file the user put in is never a page here: saved rather than o
 PACKED = 1024  # an answer longer than this is sent compressed
 WAIT = 25  # seconds a screen is kept waiting for news: below what proxies commonly allow a silent request
 LOOK_WRITES = ("looks", "apply_looks", "dismiss_looks", "look_check")  # the paths that are about looks.py
-READS = {"chats": 0, "tasks": 1, "look_back": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
+READS = {"chats": 0, "tasks": 1, "look_back": 1, "refs": 1, "state": 2}  # what the screens read over and over, and which goes first: what was opened, then the list
 CSS = """
 :root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--dim:#63635e;--line:#deded8;--warn:#a13a12;--link:#1c5fa8;--new:#fff0b8}
 @media(prefers-color-scheme:dark){:root{--bg:#171716;--card:#222220;--text:#ecece7;--dim:#a3a39b;--line:#3a3a36;--warn:#f0986f;--link:#8ab8ec;--new:#57491c}}
@@ -863,6 +863,7 @@ class Web:
             ("POST", "look_check", 1): lambda: c.check_looks(self.looks, text("basis"), data.get("hidden")),
             ("POST", "dismiss_looks", 2): lambda: self.looks.dismiss(self._numbered(what[1])) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
+            ("GET", "refs", 2): lambda: c.reference_titles(what[1], self._reference_ids(request.query_params)),
             ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
             ("GET", "tasks", 2): lambda: c.task(what[1]),
             ("POST", "say", 2): lambda: c.say(what[1], text("text"), text("task"), data.get("reply_to"), data.get("files"), naming=data.get("naming"), cards=data.get("cards"), once=data.get("once")),
@@ -989,6 +990,11 @@ class Web:
                 row["cache_revision"] = signals[row["id"]]
         self.list_now.put(mark, members, getattr(out, "holds", 0), out)
         return out
+
+    @staticmethod
+    def _reference_ids(params):
+        value = params.get("ids", "")
+        return value.split(",") if len(value) <= 479 else []
 
     @staticmethod
     def _numbered(part):

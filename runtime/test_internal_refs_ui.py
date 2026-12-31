@@ -20,11 +20,12 @@ class InternalReferences(test_ui.Page):
         text = f"참고 #{target} #{task} #{watch} #H-999999"
         ident = self.say(text)
         page = self.screen(344, 800)
-        bubble = page.locator(".bubble").filter(has_text=f"#{watch}").last
+        bubble = page.locator(".bubble").filter(has_text="#H-999999").last
         bubble.locator(f'a[href="#chat/{target}"]').wait_for()
+        bubble.locator(f'a[href="/{watch}"]').wait_for()
         self.assertEqual(bubble.locator("a").evaluate_all("xs => xs.map(x => [x.textContent, x.getAttribute('href')])"),
-                         [["처음 제목", f"#chat/{target}"], ["작업 제목", f"#task/{task}"]])
-        self.assertIn(f"#{watch} #H-999999", bubble.inner_text())
+                         [["처음 제목", f"#chat/{target}"], ["작업 제목", f"#task/{task}"], ["추적 제목", f"/{watch}"]])
+        self.assertIn("#H-999999", bubble.inner_text())
         self.assertEqual(page.evaluate("id => api('chats/H-1').then(d => d.messages.find(m => m.id === id).text)", ident), text)
         self.assertEqual(page.evaluate("t => prose(t).querySelector('a')?.textContent", f"카드 #{target}"), "처음 제목")
         copied = """sel => { const b = [...document.querySelectorAll('.bubble')].find(x => x.textContent.includes('#H-999999'));
@@ -39,7 +40,6 @@ class InternalReferences(test_ui.Page):
         bubble.locator(f'a[href="#chat/{target}"]').get_by_text("바뀐 제목").wait_for()
         bubble.locator(f'a[href="#task/{task}"]').get_by_text("바뀐 작업").wait_for()
         self.assertLessEqual(bubble.evaluate("e => e.getBoundingClientRect().right"), 344)
-        self.assertFalse(any("/api/references" in url for url in self.asked))
         self.assertEqual(self.wrong, [])
         bubble.locator(f'a[href="#chat/{target}"]').tap()
         self.until(f"#chat/{target}", lambda: page.evaluate("location.hash"))

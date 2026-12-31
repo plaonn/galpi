@@ -2911,11 +2911,11 @@ const sources = new WeakMap(); // bubble -> its message as it was written, where
 
 // Only a confirmed conversation supplies a scope. Never use a cached preview or a
 // task belonging to another assistant to infer access. W records are not in this view.
-let writtenRefs = new Map();
+let writtenRefs = new Map(), writtenWanted = null, writtenLookup = null, writtenStop = null;
 function indexWrittenRefs(data) {
   const refs = new Map(), owner = data?.chat?.who;
   const here = state?.chats?.find((c) => c.id === data?.chat?.id);
-  if (!owner || here?.who !== owner || state.hidden?.includes(owner)) return refs;
+  if (!owner || here?.who !== owner || !state.assistants?.includes(owner) || state.hidden?.includes(owner)) return refs;
   for (const c of state.chats) {
     if (c.who === owner && /^H-[1-9]\d*$/.test(c.id) && typeof c.title === "string" && c.title)
       refs.set(c.id, { title: c.title, href: chatHash(c.id) });
@@ -2924,7 +2924,30 @@ function indexWrittenRefs(data) {
     if (t.id === id && t.worker === owner && /^T-[1-9]\d*$/.test(id) && typeof t.title === "string" && t.title)
       refs.set(id, { title: t.title, href: taskHash(id) });
   }
+  if (writtenLookup?.data === data && writtenLookup.turn === turn)
+    for (const [id, value] of writtenLookup.refs) refs.set(id, value);
   return refs;
+}
+
+// One bounded request for the confirmed view. Anything that cannot be established stays raw.
+function requestWrittenRefs(data, wanted) {
+  if (!wanted || !wanted.size || wanted.size > 32 || writtenLookup?.data === data) return;
+  const ids = [...wanted], key = route().key, owner = data.chat.who, gen = cacheGen, at = turn;
+  const lookup = writtenLookup = { data, turn: at, refs: new Map() };
+  const stop = writtenStop = new AbortController();
+  const valid = () => writtenLookup === lookup && current === data && turn === at && cacheGen === gen && route().key === key
+    && state?.chats?.some((c) => c.id === data.chat.id && c.who === owner) && state.assistants.includes(owner) && !state.hidden?.includes(owner);
+  fetch(`/api/refs/${data.chat.id}?ids=${encodeURIComponent(ids.join(","))}`, { cache: "no-store", signal: stop.signal })
+    .then((r) => r.ok ? r.json() : null).then((answer) => {
+      if (!valid() || !Array.isArray(answer?.refs)) return;
+      const asked = new Set(ids);
+      for (const row of answer.refs) {
+        if (!asked.has(row?.id) || typeof row.title !== "string" || !row.title) continue;
+        const href = row.id.startsWith("T-") ? taskHash(row.id) : `/${row.id}`;
+        if (safeLink(href)) lookup.refs.set(row.id, { title: row.title, href });
+      }
+      if (lookup.refs.size) draw(true);
+    }).catch(() => {});
 }
 
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
@@ -3028,6 +3051,7 @@ function inline(text, linked = false) {
       const m = INTERNAL_REF.exec(text);
       const ref = m && writtenRefs.get(m[1]);
       if (ref) { flush(); put(h("a", { href: ref.href, "data-written-ref": m[0] }, ref.title)); skip(i + m[0].length); continue; }
+      if (m && writtenWanted && /^[TW]-[1-9]\d{0,11}$/.test(m[1]) && writtenWanted.size <= 32) writtenWanted.add(m[1]);
     }
     if (c === "*" || c === "_") {
       let n = 1;
@@ -5649,6 +5673,8 @@ let newest = null; // the last one asked: one that was overtaken is done when th
 const refresh = (force = false) => (newest = ask(force));
 let lent = null; // the question for everything that was asked because the server told of a write, while it is on its way: { all, answered, at }
 async function ask(force, heard = false) {
+  writtenStop?.abort();
+  writtenStop = null;
   const mine = ++turn, r = route(), had = wrote;
   const began = Date.now(), mayStop = (takeBack = new AbortController());
   asking += 1;
@@ -5678,6 +5704,8 @@ async function ask(force, heard = false) {
     state = next;
     scheduleBranches(next);
     known = had;
+    const hadLookup = Boolean(writtenLookup);
+    writtenLookup = null;
     current = detail;
     keepShownAt(next, detail);
     for (const [id, at] of overCards) if (at < mine) { overCards.delete(id); drawn = ""; } // asked after they ended
@@ -5687,7 +5715,7 @@ async function ask(force, heard = false) {
       detail.read0 = firstRead.get(r.id);
       noteVisit(r.id);
     }
-    draw(force);
+    draw(force || hadLookup);
     if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
@@ -5957,6 +5985,7 @@ function drawSidebar() {
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
   richScreen();
+  writtenWanted = null;
   writtenRefs = new Map(); // a preview or another route must never inherit a previous conversation's scope
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
@@ -6090,12 +6119,16 @@ function draw(force = false) {
   $("panel").hidden = !beside;
   applySidebarWidths();
   if (r.screen === "chat" && current?.chat?.id === r.id) writtenRefs = indexWrittenRefs(current);
+  if (r.screen === "chat" && current?.chat?.id === r.id && state.assistants.includes(current.chat.who) && !state.hidden?.includes(current.chat.who)) writtenWanted = new Set();
   const bodies = r.screen === "chat" && messageBodies(current);
   if (!same && !wasEarly) $("panel-body").replaceChildren();
   if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
   else $("panel-body").replaceChildren();
 
   const view = r.screen === "chat" ? chatScreen(current, r, bodies) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
+  const wanted = writtenWanted;
+  writtenWanted = null;
+  if (wanted && r.screen === "chat") requestWrittenRefs(current, wanted);
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
