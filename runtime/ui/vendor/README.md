@@ -33,7 +33,7 @@ Mermaid 12.4.1 fixes some of these but adds elkjs (EPL-2.0) and is larger. Merma
 
 ## Processing time
 
-Opening a message shows Mermaid source. Only a request from the picture button starts rendering. Input gates in `rich.js` apply before the frame is requested, including limits on line length, word and edge counts and rejection of style directives. The frame can run synchronously on the UI thread. Its response timeout handles missing replies but cannot preempt layout. No upper bound on wall time or mobile performance is established.
+Opening a message shows Mermaid source first. A small visible simple flowchart may be requested automatically within a per-redraw budget; the picture button requests other eligible diagrams. Input gates in `rich.js` apply before the frame is requested, including limits on line length, word and edge counts and rejection of style directives. The frame can run synchronously on the UI thread. Its response timeout handles missing replies but cannot preempt layout. No upper bound on wall time or mobile performance is established.
 
 ## Containment
 

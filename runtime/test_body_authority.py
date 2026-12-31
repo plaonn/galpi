@@ -586,7 +586,10 @@ display   web.py:rich  LINK.finditer*1
 syntax    chat.py:Chats.say  ONCE.fullmatch*1
 syntax    chat.py:Chats.reference_titles  re.fullmatch*2
 syntax    chat.py:Chats.sent.work  ONCE.fullmatch*1
-syntax    files.py:<module>  re.compile*1
+syntax    files.py:<module>  re.compile*3
+syntax    files.py:Files._send_files  REQUEST_KEY.fullmatch*1
+syntax    files.py:Files.append_upload  STORED.fullmatch*1
+syntax    files.py:Files.prepare_upload  SHA.fullmatch*1
 syntax    files.py:open_file  STORED.fullmatch*1
 syntax    files.py:remove_file  STORED.fullmatch*1
 syntax    store.py:<module>  re.compile*3
