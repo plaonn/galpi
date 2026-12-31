@@ -1512,10 +1512,8 @@ function stepsLeft(t, at) {
   const rows = (at?.steps?.steps || []).filter((x) => !["done", "dropped"].includes(x.status)
     && !(x.automatic && x.owned_tasks[0] === t.id) && !(x.derived && x.task === t.id)).sort((a, b) => a.sequence - b.sequence);
   if (!rows.length) return null;
-  // A step the assistant recorded keeps its record. Once every task on it has ended, "doing" is told as that record and not as work going on.
-  const over = (x) => { const on = [...x.owned_tasks, x.task].filter(Boolean); return on.length > 0 && on.every((id) => at.tasks[id] && at.tasks[id].state !== "open"); };
-  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (over(x) ? "진행 중으로 기록됨 · 연결된 작업은 끝남" : x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
-    : at.tasks[x.task]?.standing_id ? "지속 역할로 전환" : x.task_now?.result === "cancelled" ? "그만둠" : STEP[x.status][0]);
+  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (recordedOnly(x, at.tasks) ? RECORDED : x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
+    : x.task_now?.result === "cancelled" ? closedAs(x.task_now) : STEP[x.status][0]);
   const held = (o) => (o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
     : o.view === "stalled" ? o.stalled : o.view === "sent" ? "아직 받지 않음" : "맡음");
   const item = (x) => {
@@ -3877,11 +3875,19 @@ function stillCards() {
 /* ---------- the steps of a branch: the assistant writes them, the user reads ---------- */
 
 const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료", "ok"], dropped: ["포기", ""], stopped: ["끝내지 못함", "bad"] };
+const RECORDED = "진행 중으로 기록됨 · 연결된 작업은 끝남";
+/** The assistant's own record of doing, once every task on the step has ended: told as that record and not as work going on. The record stays. */
+function recordedOnly(x, tasks) {
+  const on = [...(x.owned_tasks || []), x.task].filter(Boolean);
+  return x.status === "doing" && on.length > 0 && on.every((id) => { const now = id === x.task ? x.task_now : tasks[id]; return now && now.state !== "open"; });
+}
+const closedAs = (now) => ({ replaced: "다른 작업으로 대체", standing: "지속 역할로 전환" }[now.closed_as] || "그만둠");
 /** A step on a task says what that task is now, in more words than its badge: not taken yet, late, or closed without getting done. */
-function stepState(x, t) {
+function stepState(x, t, tasks) {
+  if (recordedOnly(x, tasks)) return [RECORDED, ""];
   const now = x.task_now;
   if (!now || x.derived === false) return STEP[x.status];
-  if (now.state !== "open") return now.result === "cancelled" ? ["그만둠", ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
+  if (now.state !== "open") return now.result === "cancelled" ? [closedAs(now), ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
   if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];
   if (needsMe(t) || talks(t)) return phase(t);
   if (t.view === "stalled") return [t.stalled, "bad"];
@@ -3892,7 +3898,7 @@ function stepState(x, t) {
 /** One line until it is picked; then what it says in full and the tasks on it. */
 function stepItem(x, data, rank, lead, together, readonly = false) {
   if (readonly) return unverified(stepItem(x, data, rank, lead, together));
-  const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
+  const [word, kind] = stepState(x, data.tasks[x.task], data.tasks), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
   const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
@@ -3911,8 +3917,9 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
     h("span", { class: "step-text" }, x.text),
     h("span", { class: "sr-only step-state" }, `상태: ${states.join(", ")}`),
   ];
-  const cls = `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
-  return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls },
+  const recorded = recordedOnly(x, data.tasks);
+  const cls = `way-${recorded ? "next" : x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
+  return h("li", { value: x.sequence, "data-step": x.step, "data-status": recorded ? "recorded" : x.status, class: cls },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
       h("summary", { title: tip }, line),
       h("div", { class: "walk-more" },
@@ -3923,15 +3930,16 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
 }
 /** What is being done; with nothing being done, what comes next. */
 function nowSteps(data) {
-  const all = data.steps.steps, doing = all.filter((x) => x.status === "doing");
+  const all = data.steps.steps, doing = all.filter((x) => x.status === "doing" && !recordedOnly(x, data.tasks));
   if (doing.length) return doing.sort((a, b) => a.sequence - b.sequence).map((x) => x.step);
   const left = all.filter((x) => x.status === "todo" || x.status === "stopped"), next = Math.min(...left.map((x) => x.sequence));
   return left.filter((x) => x.sequence === next).map((x) => x.step);
 }
 function stepCounts(data) {
   const s = data.steps, { doing, remaining, done, dropped: left, awaits_user: awaits = 0 } = s.counts,
+    ended = s.steps.filter((x) => recordedOnly(x, data.tasks)).length,
     talked = s.steps.filter((x) => x.awaits && talks(data.tasks[x.automatic ? x.owned_tasks[0] : x.task])).length;
-  return [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
+  return [doing > ended && `진행 중 ${doing - ended}`, ended > 0 && `진행 중 기록 · 작업 끝남 ${ended}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
 }
 function stepList(data, readonly = false) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));

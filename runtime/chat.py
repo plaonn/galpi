@@ -529,7 +529,7 @@ def within(above, extra=None):
     return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
 
 # What a task's page needs of the tasks on the steps left in its branch.
-STEP_TASK = ("id", "title", "worker", "state", "view", "stalled", "tracking", "to_decide", "to_answer", "review_talk", "talking", "asked_back", "standing_id")
+STEP_TASK = ("id", "title", "worker", "state", "view", "stalled", "tracking", "to_decide", "to_answer", "review_talk", "talking", "asked_back")
 
 
 class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):

@@ -272,6 +272,24 @@ class Endings(Page):
                     self.assertRegex(rows[text], r"번째 · 진행 중(\n|$)")
                 page.close()
         self.assertEqual(recorded(), before)  # only the telling differs
+        for width in (390, 1280):
+            with self.subTest(panel=width):
+                page = self.room(f"#chat/{chat}", width)
+                if width == 390:
+                    page.locator("#strip").click()
+                panel = page.locator(".progress-steps")
+                panel.wait_for()
+                line = lambda text: panel.locator(":scope > li", has_text=text)
+                for text in ("수락할 일에 건 걸음", "그만둘 일에 건 걸음"):
+                    self.assertEqual(line(text).locator(".step-state").text_content(), "상태: 진행 중으로 기록됨 · 연결된 작업은 끝남")
+                    self.assertEqual(line(text).get_attribute("data-status"), "recorded")
+                    self.assertNotIn("way-now", line(text).get_attribute("class"))
+                for text in ("여러 작업 걸음", "연결 없는 걸음"):
+                    self.assertEqual(line(text).get_attribute("data-status"), "doing")
+                    self.assertIn("way-now", line(text).get_attribute("class"))
+                said = page.locator(".steps-count:visible").first.inner_text()
+                self.assertIn("진행 중 2 · 진행 중 기록 · 작업 끝남 2", said)
+        self.assertEqual(recorded(), before)
 
     def test_work_accepted_then_reopened_then_stopped_is_still_found(self):
         task = self.work("H-1", "다시 열 일")
@@ -294,8 +312,17 @@ class Endings(Page):
         self.assertEqual(chat.locator(".decide.made", has_text="수락한 뒤 다시 고쳐 달라고 했어요").count(), 1)  # the history stays
 
     def test_a_replaced_or_standing_task_is_not_told_as_stopped(self):
-        old, new = self.work("H-1", "대체될 일"), self.work("H-1", "이어 갈 일")
-        standing = self.work("H-1", "역할이 될 일")
+        self.c.state()
+        branch = self.grow("교체")["교체"]
+        old, new = self.work(branch, "대체될 일"), self.work(branch, "이어 갈 일")
+        standing = self.work(branch, "역할이 될 일")
+        stopped, apart = self.work(branch, "멈출 일"), self.work(branch, "걸음 없는 일")
+        out = self.c.steps("elm", branch)
+        self.c.change_steps("elm", branch, out["version"] if out["exists"] else 0, "합성", [
+            {"do": "add", "text": "대체 참조 걸음", "task": old}, {"do": "add", "text": "역할 참조 걸음", "task": standing},
+            {"do": "add", "text": "중단 참조 걸음", "task": stopped}])
+        self.c.act(stopped, 1, "stop")
+        self.c.act(apart, 1, "stop")  # its page shows the steps on the other three
         self.c.act(standing, 1, "to_standing", title="합성 역할", text="계속 보기")
         self.s.done("elm", old, 1, "completed", "요약")
         page = self.room(f"#task/{old}", 390)
@@ -303,11 +330,23 @@ class Endings(Page):
         page.locator("dialog label", has_text="이어 갈 일").click()
         page.locator("dialog").get_by_role("button", name="선택한 작업으로 대체").click()
         page.locator("#toast", has_text="대체했어요").wait_for()
-        chat = self.room("#chat/H-1", 390)
+        chat = self.room(f"#chat/{branch}", 390)
         chat.locator(".ended-record summary").click()
-        self.assertEqual(chat.locator(".ended-record summary").inner_text(), "끝난 작업 기록 1개")
-        self.assertIn("지속 역할로 전환", chat.locator(".ended-record li").inner_text())
+        self.assertEqual(chat.locator(".ended-record summary").inner_text(), "끝난 작업 기록 3개 · 그만둔 작업 2개")
+        self.assertIn("지속 역할로 전환", chat.locator(".ended-record li", has_text="역할이 될 일").inner_text())
         self.assertEqual(chat.locator(".decide.made", has_text="다른 작업으로 대체했어요").count(), 1)
+        said = {"대체 참조 걸음": "다른 작업으로 대체", "역할 참조 걸음": "지속 역할로 전환", "중단 참조 걸음": "그만둠"}
+        before = [(x["text"], x["status"]) for x in self.c.steps("elm", branch)["steps"]]
+        left = self.room(f"#task/{apart}", 344).locator(".steps-left")
+        left.wait_for()
+        if left.locator("summary").count():
+            left.locator("summary").click()
+        for text, how in said.items():
+            self.assertRegex(left.locator("li", has_text=text).locator(".label").inner_text(), f"번째 · {how}$")
+        chat.locator("#strip").click()
+        for text, how in said.items():
+            self.assertEqual(chat.locator(".progress-steps > li", has_text=text).locator(".step-state").text_content(), f"상태: {how}")
+        self.assertEqual([(x["text"], x["status"]) for x in self.c.steps("elm", branch)["steps"]], before)
 
     def test_the_task_page_is_sent_only_what_is_left_and_little_of_it(self):
         self.c.state()
