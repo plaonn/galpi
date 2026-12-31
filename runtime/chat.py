@@ -1035,11 +1035,17 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         ended = self._review_over(db, t)
 
         def about_it(m):
-            aimed = self._aimed(db, m["id"])
-            if any(c.startswith(f"R-{t['id']}.") for c in aimed or ()) or self._targets(db, m, t["id"]):
+            aimed = self._aimed(db, m["id"]) or []
+            if any(c.startswith(f"R-{t['id']}.") for c in aimed) or self._targets(db, m, t["id"]):
                 return True
+            if not self._same_line(db, t, m):  # an answer within the talk of other work, over or not, is about that work
+                return False
             named = _mentioned_task_ids(m["text"])
-            if aimed and not ended or named and t["id"] not in named:
+            if named and t["id"] not in named:
+                return False
+            if t["id"] in {self._card_task(db, c) for c in aimed}:  # they took the place of this work's own question or decision
+                return True
+            if aimed and not ended:
                 return False
             return named == {t["id"]} or {task for task, since, until in waited if since < m["at"] and (until is None or until > m["at"])} == {t["id"]}
         return [m["id"] for m in words if about_it(m)]
@@ -4504,7 +4510,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if action == "accept" and t["state"] == "open" and any(d["status"] in WAITS for d in self._decisions(db, t["id"])):
                     raise Refused("아직 정하지 않은 것이 있습니다. 먼저 정해 주세요.")
                 if action == "accept" and set(self._about_result(db, t)) - despite:
-                    raise Refused("그 사이 이 결과에 대해 한 말이 있어 아직 수락하지 않았습니다. 확인하고 다시 눌러 주세요." + ("" if given else " 화면이 오래됐으면 새로고침해 주세요."))
+                    raise Refused("그 사이 이 결과에 대해 한 말이 있어 아직 수락하지 않았습니다. 확인하고 다시 눌러 주세요. 그 말이 화면에 보이지 않으면 새로고침해 주세요.")
                 if t["state"] == "open":  # else it was accepted already, and once is enough
                     self.s._done(db, now, USER, ref, int(turn), "accepted" if action == "accept" else "returned", t["summary"] if action == "accept" else text)
             self._run(review)
