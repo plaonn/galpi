@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import os
 
 from steps import AT_ONCE
+from test_chat import ended_as_before
 from test_ui import Page
 
 # Contrast of the text of an element against the first painted background under it.
@@ -143,6 +144,7 @@ class Walk(Page):
             self.c.done("elm", task, 1, "completed", "요약", ["근거"])
         self.s._run(lambda db, now: db.execute("UPDATE tasks SET next_check=? WHERE id=?", (now - 3600, int(late[2:]))))
         self.c.say(branch, "왜?", talked)
+        ended_as_before(self.c, talked)
         out = self.c.steps("elm", branch)  # a step of its own for each task
         held = {x["owned_tasks"][0]: x["step"] for x in out["steps"]}
         self.c.change_steps("elm", branch, out["version"], "합성", [

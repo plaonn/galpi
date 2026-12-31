@@ -28,6 +28,7 @@ import json
 from pathlib import Path
 import sqlite3
 import unittest
+from test_chat import ended_as_before
 from unittest.mock import patch
 
 
@@ -339,8 +340,9 @@ class ReviewCases(CardCase):
         d = self.c.propose("elm", t, "외부 게시할까요?", ["예", "아니요"], "", "게시 권한", "permission")["decision"]["id"]
         old_review = self.cards(h)["review"]
         self.now += 60
-        m2, ended = self.words("잠깐 설명 좀", chat=h, task=t, cards=[old_review, d])
-        self.assertEqual(set(ended), {old_review, d})
+        m2, ended = self.words("잠깐 설명 좀", chat=h, cards=[old_review, d])
+        self.assertEqual(set(ended), {d})
+        ended_as_before(self.c, t, m2)
         # Old review card stays expired
         with self.assertRaises(Refused):
             self.c.act(t, 2, "accept", card=old_review)
@@ -763,6 +765,7 @@ class CurrentAuthority(CardCase):
             self.c.done("elm", t, turn, "completed", label, ["근거 " + label])
             self.now += 60
             q, _ = self.words("다시 보여 줘", task=t)
+            ended_as_before(self.c, t, q)
             self.c.read(self.h, me="elm")
             prompts.append(self.c.reply("elm", self.h, [q], "확인해 주세요", "answered", task=t,
                                         review_action="request", review_turn=turn + 1)["message"])
@@ -857,7 +860,7 @@ class CurrentAuthority(CardCase):
                     cmd = "지속 역할로 바꿔 줘" if standing else "검수 없이 보고해 줘"
                     cards = {"empty": [], "screen-list": [card]}.get(target)
                     mid, ended = self.words(cmd, chat=h, task=t if target == "selected" else "", cards=cards)
-                    self.assertEqual(ended, [card] if target == "selected" else [])  # ordinary words leave a review card
+                    self.assertEqual(ended, [])  # words end no result's card
                     self.c.withdraw_request("elm", t, "확인", 2, "확인", self.at(200))
                     self.answer(mid, chat=h)
                     if target == "selected":

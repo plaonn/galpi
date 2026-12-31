@@ -18,8 +18,8 @@ class Contract(unittest.TestCase):
         current = snapshot()
         self.assertEqual(len(current["tools"]), 41)
         self.assertEqual(fingerprints(current), {
-            "tools": "8bf23ce552c14e9cf0e09362833d57719ab5b71339e2edd4548776c537b43444",
-            "instructions": "3673f1b2b5649458b818a0f7a162b4011bfd9498e63703cc7aad926f78ac03ec",
+            "tools": "62828a1920373ede3529686adec13cefa8dc48d19ed2f507b010daee48f2b763",
+            "instructions": "259fa447703d911073fd02c33df4fc79036ed6b012945af96c3d4c1f607f371f",
         })
 
     def test_pinned_digest_matches_running_normalized_contract(self):
