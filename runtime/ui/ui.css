@@ -326,6 +326,8 @@ textarea, input:not([type]) { display: block; width: 100%; padding: 10px 12px; b
 :is(.bubble, .prose) { max-width: 100%; } :is(.bubble, .prose) a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; } :is(.bubble, .prose) strong { font-weight: 700; -webkit-text-stroke: .03em; } :is(.bubble, .prose) .md-head strong { -webkit-text-stroke: 0; } /* drawn thicker too: the font of a phone may have no bold */ .md-host { color: var(--dim); font-size: .9em; }
 :is(.bubble, .prose) code { padding: 1px 5px; border-radius: 5px; background: rgb(28 27 24 / 7%); font: .9em/1.5 ui-monospace, SFMono-Regular, Menlo, "Apple SD Gothic Neo", "Noto Sans KR", monospace; }
 .md > * + * { margin-top: 8px; } .md > .md-head:not(:first-child) { margin-top: 14px; } .md-head { margin: 0; font-size: 1em; font-weight: 700; line-height: 1.4; } .size-1 { font-size: 1.27em; } .size-2 { font-size: 1.13em; }
+.md-quote { max-width: 100%; min-width: 0; padding: 6px 10px !important; border-left: 3px solid var(--line2); border-radius: 0 8px 8px 0; background: var(--soft); }
+.md-quote > * + * { margin-top: 8px; }
 .md-list { display: grid; gap: 3px; } .md-list.loose { gap: 9px; } .md-list > li { min-width: 0; padding-left: 1.5em; } ol.md-list > li { padding-left: 1.9em; }
 .md-mark { display: inline-block; min-width: 1.5em; margin-left: -1.5em; } ol > li > .md-mark { min-width: 1.9em; margin-left: -1.9em; font-variant-numeric: tabular-nums; }
 .md-list > li > :is(.md-list, .md-text, .md-wide, .md-head, .md-fence) { margin-top: 4px; } .md-list > li > .tex.display { margin-top: 4px; }
