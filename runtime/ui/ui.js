@@ -315,14 +315,39 @@ function carry(id, key) {
   if (key.startsWith("new/")) keepFresh(key.slice(4), both); else drafts.set(key, both);
   keepFresh(id, "");
 }
-/** At once, before the server is asked anything: there is nothing to ask. */
-function startNew(id) {
+/** At once, before the server is asked anything: there is nothing to ask. type: also put the keyboard in its box. */
+function startNew(id, type = true) {
   saveViewPlace();
   if (dialog.open) dialog.close();
   if (location.hash !== newHash(id)) location.hash = newHash(id);
   current = null;
   draw(true);
-  main.querySelector(".composer textarea")?.focus();
+  if (type) main.querySelector(".composer textarea")?.focus();
+}
+
+/* ---------- the writing box of a branch the user goes into ---------- */
+
+// Only where a key press writes and nothing covers the screen for it: a mouse as the main pointer and no touch screen,
+// or, with a touch screen beside it, only when the way in was by keyboard. Never by the width of the window.
+const finePointer = matchMedia("(hover: hover) and (pointer: fine)"), anyTouch = matchMedia("(any-pointer: coarse)");
+let lastInput = null, entering = null; // entering: { key, until } while the box of the branch gone into is not there yet
+const mayType = () => finePointer.matches && lastInput !== "touch" && lastInput !== "pen" && (!anyTouch.matches || lastInput === "keys");
+addEventListener("pointerdown", (e) => { lastInput = e.pointerType || "mouse"; entering = null; }, true); // gone on to something else
+addEventListener("keydown", (e) => { lastInput = "keys"; entering = null; }, true);
+/** The user asked to go into this conversation. A link to one message or card is for reading it. */
+function enter(hash) {
+  const r = routeOfHash(hash);
+  if (r.screen === "chat" && !r.message && r.key !== route().key && mayType()) entering = { key: r.key, until: Date.now() + 10_000 };
+}
+/** Once, when the conversation is on the screen as the server has it. Nothing already under the hands is taken over. */
+function landEntry() {
+  if (!entering || route().key !== entering.key) return;
+  const box = main.querySelector("form.composer:not([data-early]) textarea:not([disabled])");
+  if (!box && Date.now() < entering.until) return;
+  const late = Date.now() >= entering.until;
+  entering = null;
+  if (late || dialog.open || document.querySelector(":popover-open") || mobileListOpen || $("drop") || !getSelection().isCollapsed) return;
+  if (!document.activeElement?.matches("input, textarea, select, [contenteditable]")) box.focus({ preventScroll: true });
 }
 
 /* ---------- helpers ---------- */
@@ -3632,19 +3657,19 @@ function newScreen({ id }) {
       if (err.left?.chat) { // these words are not in it: they stay here, for a branch of their own
         if (sprouts[id]) sprouts[id].once = newOnce();
         try { localStorage.setItem(FRESH, JSON.stringify(sprouts)); } catch { /* until the page is closed */ }
-        err.way = ["열린 갈래 보기", () => { location.hash = chatHash(err.left.chat); }];
+        err.way = ["열린 갈래 보기", () => { enter(chatHash(err.left.chat)); location.hash = chatHash(err.left.chat); }];
       }
       throw err;
     }
   };
   const go = (to, label, target) => h("p", { class: "foot-note" }, h("span", {}, label), button(drafts.get(key)?.trim() ? `쓰던 글을 가지고 ${to}` : to, target, "small"));
-  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); replaceRoute(chatHash(there)); })
+  const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); enter(chatHash(there)); replaceRoute(chatHash(there)); })
     : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); replaceRoute(newHash(above.id)); })
       : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
         : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
           : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
             keepFresh(id, "");
-            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { navigateTo(chatHash(out.id), { origin: "new" }); }]);
+            if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { enter(chatHash(out.id)); navigateTo(chatHash(out.id), { origin: "new" }); }]);
           } }));
   return [branchHead(newName(o), headTop(above), null, cameFrom, rootAvatarLink(above.who)),
     h("div", { class: "scroll" }, h("div", { class: "calm" }, h("p", {}, "이 주제만 이어 가는 새 갈래예요."), h("p", { class: "dim" }, `첫 메시지를 보내면 만들어져요.${o.project ? "" : " 이름은 이야기에 맞게 붙어요."} 비워 두고 나가면 아무것도 남지 않아요.`), o.project?.guide && h("p", { class: "dim" }, `등록한 프로젝트 지침을 ${above.who}에게 함께 전해요.`),
@@ -4436,7 +4461,7 @@ function adoptDialog(tasks, chosenAlready = false) {
 function branchDialog(who, m) {
   const title = h("input", { maxLength: 60, placeholder: "비우면 자동으로 붙어요", "data-focus": true });
   return openDialog("갈래로 이어가기", "갈래 만들기", [h("blockquote", { class: "from" }, m.text), h("p", { class: "dim" }, "이 말부터 따로 이어 가는 대화예요. 원래 대화는 그대로 있고 언제든 돌아갈 수 있어요."), field("이름", title)],
-    () => api("chats", { naming: 1, who, message: m.id, title: title.value }), (out) => { location.hash = chatHash(out.id); });
+    () => api("chats", { naming: 1, who, message: m.id, title: title.value }), (out) => { enter(chatHash(out.id)); location.hash = chatHash(out.id); });
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
@@ -4516,7 +4541,7 @@ function projectsDialog(who) {
   dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, `${who}의 프로젝트`),
     h("p", { class: "dim" }, "새 대화를 시작하거나 프로젝트를 선택하세요."),
     button("새 갈래 시작하기", () => startNew(state.chats.find((c) => c.who === who && c.base).id)),
-    own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
+    own.map((p) => h("div", { class: "project" }, h("button", { type: "button", onclick: () => (p.open.length ? (dialog.close(), enter(chatHash(p.open[0])), location.hash = chatHash(p.open[0])) : startNew(p.id)) }, h("b", {}, p.name),
       h("small", {}, p.open.length ? "열린 갈래로 가기" : sprouts[p.id] ? "쓰던 글 이어 쓰기" : "빈 갈래로 시작", p.guide && " · 지침 있음")),
     h("button", { type: "button", class: "edit", "aria-label": `‘${p.name}’ 프로젝트 고치기`, onclick: () => projectDialog(who, p) }, "고치기"), pastOf(p))),
     button("+ 프로젝트 등록", () => projectDialog(who)), button("닫기", () => dialog.close())));
@@ -6160,6 +6185,7 @@ function draw(force = false) {
   if (navCurrent && navCurrent.routeKey === r.key) navRestoredEntryId = navCurrent.entryId;
   keepRowMenu();
   syncActiveSwipe();
+  landEntry();
 }
 
 function applyRouteChange(from) {
@@ -6169,7 +6195,7 @@ function applyRouteChange(from) {
   if (sought !== r.message) sought = null;
   picked = null;
   if (state) {
-    if (r.screen === "new" && shown !== r.key) startNew(r.id);
+    if (r.screen === "new" && shown !== r.key) startNew(r.id, mayType()); // also by back, forward and the row of a draft
     else if (isList(r)) {
       if (shown !== r.key) { // render cached list immediately; stale actionable cards stay suppressed/disabled until live state arrives
         current = null;
@@ -6194,6 +6220,7 @@ function onRouteTransition(oldHash = null) {
   clearDrawnChat();
   saveViewPlace();
   const r = route();
+  if (entering && entering.key !== r.key) entering = null;
   if (isOwnNavState(st) && st.routeKey === r.key) {
     navCurrent = st;
     navSeqCounter = Math.max(navSeqCounter, st.seq);
@@ -6277,6 +6304,12 @@ addEventListener("keydown", (e) => {
     e.preventDefault();
     setMobileListOpen(false, { skipShield: true });
   }
+});
+// After the handlers above: one they took over (the branch already shown, the way back) does not go into anything.
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target?.closest?.('a[href^="#chat/"]');
+  if (a && !a.target) enter(a.getAttribute("href"));
 });
 phone.addEventListener("change", () => {
   if (!phone.matches && mobileListOpen) setMobileListOpen(false, { skipFocus: true, skipShield: true });
