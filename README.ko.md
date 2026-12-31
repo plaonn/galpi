@@ -4,7 +4,7 @@
 
 갈피는 사용자와 비서의 대화 원문을 보존하면서 맡긴 일과 결정, 검수 책임을 함께 보여 줍니다. [지향점과 개발 원칙](VISION.ko.md)을 참고하세요.
 
-[갈피 런타임](runtime/README.md)은 웹 작업공간과 HTTP 기반 MCP 도구 41개를 제공합니다. 제품 개발과 설정, [합성 검증](runtime/README.md#verification)은 이 경로에서 시작하세요.
+[갈피 런타임](runtime/README.md)은 웹 작업공간과 HTTP 기반 MCP 도구 45개를 제공합니다. 제품 개발과 설정, [합성 검증](runtime/README.md#verification)은 이 경로에서 시작하세요.
 
 ## 초기 stdio 프로토타입
 

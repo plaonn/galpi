@@ -76,7 +76,7 @@ KEYS = {
 
 # What no conversation's answer is made from. The list of conversations reads some of these itself.
 APART = {"sqlite_sequence", "memos", "watches", "runs", "said", "sibling_order", "pins", "hidden_assistants", "hidden_turns",
-         "assistant_order", "file_log", "file_journal", "subs", "outbox", "reminders", "links", "counted", "seen",
+         "assistant_order", "file_log", "file_journal", "file_sends", "subs", "outbox", "reminders", "links", "counted", "seen",
          "recovery_state", "recovery_old", "recovery_runs", "recovery_notice", "recovery_subs", "recovery_counts",
          "clients", "connections", "tokens", "generations", "rotations", "consented", "receipts"}
 
@@ -121,6 +121,18 @@ def _temp_triggers(table, cols):
     if missing:
         for op in ("INSERT", "UPDATE", "DELETE"):
             yield f"view_mark_{table}_{op.lower()}", f"CREATE TEMP TRIGGER view_mark_{table}_{op.lower()} AFTER {op} ON main.{table} BEGIN SELECT _vm('*'); END"
+        return
+    if table == "files" and "source" in cols:
+        # Hidden assistant drafts never appear on user screens until attached; ignore them in view_marks.
+        visible = {
+            "INSERT": "NEW.source='user' OR NEW.state IN ('attached','deleted')",
+            "UPDATE": "OLD.source='user' OR NEW.source='user' OR OLD.state IN ('attached','deleted') OR NEW.state IN ('attached','deleted')",
+            "DELETE": "OLD.source='user' OR OLD.state IN ('attached','deleted')",
+        }
+        for op in ("INSERT", "UPDATE", "DELETE"):
+            rows = {"INSERT": ("NEW",), "UPDATE": ("OLD", "NEW"), "DELETE": ("OLD",)}[op]
+            name = f"view_mark_{table}_{op.lower()}"
+            yield name, f"CREATE TEMP TRIGGER {name} AFTER {op} ON main.{table} WHEN {visible[op]} BEGIN " + " ".join(_note_sql(sources, r) for r in rows) + " END"
         return
     for op in ("INSERT", "UPDATE", "DELETE"):
         rows = {"INSERT": ("NEW",), "UPDATE": ("OLD", "NEW"), "DELETE": ("OLD",)}[op]
@@ -322,7 +334,7 @@ class Watcher:
         keys = list(dict.fromkeys(self.pending))
         self.pending.clear()
         if not keys:
-            return
+            return False
         try:
             if "*" not in keys:
                 keys.extend(_above(db, keys))
@@ -330,6 +342,7 @@ class Watcher:
         except Exception:
             print("view marks: a write could not be noted, every conversation is marked", flush=True)
             self._mark_all()
+        return True
 
     @contextmanager
     def _turn(self):

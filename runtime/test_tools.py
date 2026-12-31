@@ -1,6 +1,7 @@
 """What each tool says about itself has to be what it does."""
 
 import asyncio
+import hashlib
 from contextlib import closing
 import inspect
 import tempfile
@@ -17,9 +18,9 @@ from store import Refused, Store
 
 NOW = 1_800_000_000
 READ = {"get_record", "search", "my_chats", "my_warnings", "read_context", "look_back", "read_looks", "read_steps", "list_attachments", "read_attachment", "succeed"}
-DESTROY = {"reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing", "propose_looks"}
-ONCE = READ | {"inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing", "propose_looks"}
-AGAIN = {"new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
+DESTROY = {"abort_upload", "reply", "done", "record_answer", "save_memo", "new_work_link", "end_watch", "withdraw_decision", "withdraw_request", "settle_warning", "record_standing", "propose_looks"}
+ONCE = READ | {"append_upload", "finish_upload", "abort_upload", "inbox", "read_chat", "reply", "ack", "reassign", "done", "save_memo", "end_watch", "withdraw_decision", "withdraw_request", "move_chat", "move_task", "mark_tracking", "settle_warning", "request_report_consent", "change_steps", "record_review_term", "record_standing", "propose_looks"}
+AGAIN = {"prepare_upload", "new_work_link", "record_answer", "change_chat", "open_chat", "propose_decision", "create_task", "add_note", "suggest_memo_change", "start_watch", "report_check", "contact_user"}
 
 
 class World:
@@ -61,6 +62,9 @@ class World:
         self.chats.say(self.other, self.command, cards=[])
         self.source = self.chats.show(self.other)["messages"][-1]["id"]
         self.words = self.call("contact_user", kind="notice", about="정리", text="그 부분은 정리하겠습니다.")["flagged"]["message"]
+        self.part = dict(chat="H-1", offset=0, data="YQ==", sha256=hashlib.sha256(b"a").hexdigest())
+        self.drafts = [self.call("prepare_upload", chat="H-1", filename=n, size=1, sha256=self.part["sha256"])["file"] for n in ("a.txt", "b.txt")]
+        self.call("append_upload", file=self.drafts[1], **self.part)
 
     def at(self, hours):
         return datetime.fromtimestamp(NOW + hours * 3600, timezone.utc)
@@ -91,6 +95,9 @@ class World:
             "read_looks": [{}],
             "propose_looks": [dict(changes=[LookChange(assistant="lark", seen=self.looks.readable(["lark"], set(), {})[0][3], color="#1f6fd6")], reason="r")],
             "list_attachments": [{}, {"chat": "H-1"}], "read_attachment": [{"file": "F-1"}],
+            "append_upload": [dict(file=self.drafts[0], **self.part)],
+            "finish_upload": [dict(chat="H-1", file=self.drafts[1])],
+            "abort_upload": [dict(chat="H-1", file=self.drafts[0])],
             "read_steps": [{"chat": self.side}], "change_steps": [dict(chat=self.side, version=0, reason="r", changes=[StepChange(do="add", text="첫 걸음")])],
             "my_chats": [{}], "move_chat": [dict(chat=self.side, to=self.other, parent="H-1", last_move=0)],
             "move_task": [dict(task=self.placed, to=self.side, chat="H-1", turn=1, chat_move=0)],
