@@ -794,10 +794,10 @@ class Rich(Page):
     def test_a_swipe_on_a_picture_or_a_formula_does_not_start_a_reply(self):
         self.say("밀어서 답장하는 글\n\n" + fenced("mermaid", FLOW) + "\n$$\nx^2\n$$")
         swipe = """(selector) => { const el = document.querySelector(selector); el.scrollIntoView({ block: 'center' });
-            const r = el.getBoundingClientRect(), x = Math.min(Math.max(r.left + r.width / 2, 40), innerWidth - 140), y = r.top + r.height / 2;
+            const r = el.getBoundingClientRect(), x = Math.min(Math.max(r.left + r.width / 2, 130), innerWidth - 40), y = r.top + r.height / 2;
             const fire = (name, dx) => el.dispatchEvent(new PointerEvent(name, {
                 bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: x + dx, clientY: y }));
-            fire('pointerdown', 0); for (const dx of [30, 60, 90]) fire('pointermove', dx); fire('pointerup', 90);
+            fire('pointerdown', 0); for (const dx of [-30, -60, -90]) fire('pointermove', dx); fire('pointerup', -90);
             return document.querySelectorAll('.foot .replying').length; }"""
         for engine, browser in self.engines:
             with self.subTest(engine=engine):
