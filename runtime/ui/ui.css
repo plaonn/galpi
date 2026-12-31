@@ -749,6 +749,8 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 @media (max-width: 760px) {
   [data-screen="chat"] :is(.head, .scroll),
   body:is(.mobile-list-open, .mobile-list-preview) .sidebar { touch-action: pan-y pinch-zoom; }
+  /* the drawer opens from anywhere in the conversation, the writing box and what is under it too */
+  body[data-screen="chat"]:not(.zoomed) #main { touch-action: pan-y pinch-zoom; }
   .md-wide, .files { touch-action: pan-x pan-y pinch-zoom; }
   body:is(.mobile-list-open, .mobile-list-preview) #main :is(.md-wide, .files) { touch-action: pan-y pinch-zoom; }
   body.mobile-list-dragging .sidebar { transition: none; will-change: transform; }
@@ -757,8 +759,7 @@ dialog.succeed-dialog { width: min(520px, calc(100vw - 24px)); overflow-y: auto;
 .message > .bubble { touch-action: pan-y pinch-zoom; }
 .bubble.swipe-reply { position: relative; will-change: transform; }
 .bubble.swipe-settling { transition: transform 180ms cubic-bezier(.22, 1, .36, 1); }
-.bubble.swipe-reply::after { content: "↩"; position: absolute; right: 100%; top: 50%; margin-right: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
-.bubble.swipe-reply.swipe-left::after { right: auto; left: 100%; margin-right: 0; margin-left: 12px; }
+.bubble.swipe-reply::after { content: "↩"; position: absolute; left: 100%; top: 50%; margin-left: 12px; transform: translateY(-50%); color: var(--dim); font-size: 22px; }
 .bubble.swipe-reply.swipe-ready::after { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .sidebar.swipe-settling, .bubble.swipe-settling { transition: none; } }
 
