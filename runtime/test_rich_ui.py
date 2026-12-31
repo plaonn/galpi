@@ -197,6 +197,89 @@ class Rich(Page):
                     self.nothing_left_the_page()
                     page.context.close()
 
+    def test_scrolled_into_view_diagram_is_automatically_drawn(self):
+        simple = "flowchart LR\n A[Start] --> B[End]"
+        self.say(fenced("mermaid", simple))
+        for n in range(30):
+            self.say(f"뒤에 온 말 {n}")
+        for engine, browser in self.engines:
+            for width in (390, 1280):
+                with self.subTest(engine=engine, width=width):
+                    page = self.screen(browser, width, 700)
+                    page.locator('.scroll').last.evaluate('(s) => { s.scrollTop = s.scrollHeight; }')
+                    page.evaluate('draw(true)')
+                    figure = page.locator('.md-figure').first
+                    page.wait_for_timeout(700)
+                    self.assertEqual(figure.get_attribute('data-state'), 'idle')
+                    self.assertTrue(page.evaluate("""() => { const el = document.querySelector('.md-figure'); draw(); return el.isConnected && richAutoWatch?.targets.has(el); }"""))
+                    before = page.evaluate('richAsked')
+                    figure.evaluate("e => e.scrollIntoView({block: 'center'})")
+                    figure.locator('img').wait_for(timeout=3000)
+                    self.assertEqual(page.evaluate('richAsked'), before + 1)
+                    self.assertEqual(self.wrong, [])
+                    self.nothing_left_the_page()
+                    page.context.close()
+
+    def test_observation_is_bounded_and_released_on_redraw_and_removal(self):
+        for n in range(12):
+            self.say("\n\n".join(fenced("mermaid", f"flowchart LR\n A{n}_{i} --> B{n}_{i}") for i in range(6)))
+        for n in range(20):
+            self.say(f"뒤에 온 말 {n}")
+        for engine, browser in self.engines:
+            with self.subTest(engine=engine):
+                page = self.screen(browser, 390, 700)
+                page.locator('.scroll').last.evaluate('(s) => { s.scrollTop = s.scrollHeight; }')
+                observed = page.evaluate("""async () => {
+                  draw(true); draw(true); await Promise.resolve();
+                  return [richAutoWatch?.targets.size || 0,
+                    [...(richAutoWatch?.targets.keys() || [])].filter(e => !e.isConnected).length];
+                }""")
+                self.assertEqual(observed, [64, 0])
+                page.evaluate("document.querySelectorAll('.md-figure').forEach(e => e.remove())")
+                self.when(page, '() => richAutoWatch === null')
+                fallback = page.evaluate("""async () => {
+                  window.IntersectionObserver = undefined;
+                  for (let i = 0; i < 100; i++) richWatchAuto({autoDiagrams: 2}, document.createElement('div'), () => {});
+                  const pending = richAutoPending.size;
+                  richAutoPending.clear();
+                  for (let i = 0; i < 64; i++) richWatchAuto({autoDiagrams: 2}, document.body.appendChild(document.createElement('i')), () => {});
+                  await Promise.resolve(); return [pending, richAutoFallback];
+                }""")
+                self.assertEqual(fallback, [64, 64])
+                self.when(page, '() => richAutoFallback === 0')
+                self.assertEqual(self.wrong, [])
+                self.nothing_left_the_page()
+                page.context.close()
+
+    def test_automatic_budget_releases_remaining_visible_targets(self):
+        self.say("\n\n".join(fenced("mermaid", f"flowchart LR\n A{i} --> B{i}") for i in range(3)))
+        for engine, browser in self.engines:
+            with self.subTest(engine=engine):
+                page = self.screen(browser, 1280, 1500)
+                self.when(page, "() => richAsked === 2 && [...richPictures.values()].every(x => x.state !== 'wait')")
+                self.assertEqual(page.locator('.md-figure[data-state=done]').count(), 2)
+                self.assertEqual(page.locator('.md-figure[data-state=idle]').count(), 1)
+                self.assertTrue(page.evaluate('richAutoWatch === null'))
+                self.nothing_left_the_page()
+                page.context.close()
+
+    def test_inherited_language_names_remain_plain_and_safe(self):
+        code = 'const value = "<img src=x onerror=alert(1)>";'
+        names = ('__proto__', 'constructor', 'toString', 'hasOwnProperty')
+        self.say("\n\n".join(fenced(name, code) for name in names) + "\n\n끝")
+        for engine, browser in self.engines:
+            for width in (390, 1280):
+                with self.subTest(engine=engine, width=width):
+                    page = self.screen(browser, width)
+                    blocks = page.locator('.md-fence')
+                    self.assertEqual(blocks.count(), len(names))
+                    self.assertEqual(blocks.locator('code span').count(), 0)
+                    self.assertEqual(blocks.locator('img').count(), 0)
+                    self.assertEqual(blocks.locator('code').all_text_contents(), [code] * len(names))
+                    self.assertEqual(self.wrong, [])
+                    self.nothing_left_the_page()
+                    page.context.close()
+
     def test_automatic_frame_failure_keeps_source(self):
         simple = "flowchart LR\n A --> B"
         self.say(fenced("mermaid", simple))

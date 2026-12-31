@@ -3053,7 +3053,8 @@ function codeColour(kind, code, target) {
     json: "true false null", bash: "if then else fi for do done in function local export return",
   };
   const aliases = { js: "javascript", jsx: "javascript", ts: "javascript", typescript: "javascript", py: "python", sh: "bash", shell: "bash" };
-  const name = aliases[lang] || lang, keywords = words[name];
+  const name = Object.hasOwn(aliases, lang) ? aliases[lang] : lang;
+  const keywords = Object.hasOwn(words, name) ? words[name] : null;
   if (!keywords || code.length > 20000) return;
   const set = new Set(keywords.split(" "));
   const tokens = /(?:\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
