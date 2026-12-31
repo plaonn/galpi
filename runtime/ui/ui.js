@@ -2992,8 +2992,8 @@ function inline(text, linked = false) {
   const literalParagraph = /(?:^|\n)[ \t]*>/.test(text) || /(?:^|\n)(?: {4}|\t)/.test(text);
   const out = [], stack = [], ticks = new Map();
   const otherUrls = new Map();
-  for (const m of text.matchAll(/\b(?:www\.|[A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s<>"'`]+/g))
-    if (!/^https?:\/\//i.test(m[0])) otherUrls.set(m.index, m.index + m[0].length);
+  for (const m of text.matchAll(/(?:\bwww\.|:\/\/)[^\s<>"'`]+/g))
+    otherUrls.set(m.index, m.index + m[0].length);
   const quotes = new Map(), ends = { '"': '"', "'": "'", '“': '”', '‘': '’', '「': '」', '『': '』' };
   let quote = null;
   for (let p = 0; p < text.length; p += 1) {
@@ -3005,13 +3005,13 @@ function inline(text, linked = false) {
   for (const m of text.matchAll(/`+/g)) { if (!ticks.has(m[0].length)) ticks.set(m[0].length, []); ticks.get(m[0].length).push(m.index); }
   for (const list of ticks.values()) list.reverse(); // the next one is at the end
   const put = (x) => { if (typeof x === "string" && typeof out.at(-1) === "string" && stack.at(-1)?.at !== out.length - 1) out[out.length - 1] += x; else out.push(x); };
-  let i = 0, plain = 0, quotedUntil = 0;
+  let i = 0, plain = 0, quotedUntil = 0, protectedUntil = 0;
   const flush = () => { if (i > plain) put(text.slice(plain, i)); };
   const skip = (to) => { i = plain = to; };
   while (i < text.length) {
     const c = text[i];
     if (quotes.has(i)) quotedUntil = quotes.get(i);
-    if (otherUrls.has(i)) { i = otherUrls.get(i); continue; }
+    if (otherUrls.has(i)) protectedUntil = Math.max(protectedUntil, otherUrls.get(i));
     if (c === "$" || (c === "\\" && text[i + 1] === "(")) {
       const { tex, to } = richTexAt(text, i), drawn = tex !== undefined && richMath(tex, false);
       if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
@@ -3045,7 +3045,7 @@ function inline(text, linked = false) {
       if (m) { i += m[0].length; continue; } // as it was written, all of it
       REFERENCE_LINK.lastIndex = i;
       const reference = REFERENCE_LINK.exec(text);
-      if (reference) { i += reference[0].length; continue; }
+      if (reference) protectedUntil = Math.max(protectedUntil, i + reference[0].length);
     }
     if (!linked && (c === "h" || c === "H") && !/[A-Za-z0-9]/.test(text[i - 1] || "")) {
       BARE.lastIndex = i;
@@ -3059,7 +3059,7 @@ function inline(text, linked = false) {
         continue;
       }
     }
-    if (!linked && !literalParagraph && i >= quotedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
+    if (!linked && !literalParagraph && i >= quotedUntil && i >= protectedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
       INTERNAL_REF.lastIndex = i;
       const m = INTERNAL_REF.exec(text);
       const ref = m && writtenRefs.get(m[1]);
