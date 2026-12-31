@@ -195,6 +195,11 @@ class Steps:
         brief = self.s._brief(t, now)
         out |= {"task": brief["id"], "reference": True, "derived": s["mode"] == "plain",
                 "task_now": {k: brief[k] for k in ("title", "state", "worker", "holder", "role", "acked", "stalled", "result") if k in brief}}
+        if brief.get("result") == "cancelled":  # replacing and turning into a standing role close a task the same way as stopping it
+            closed = self._spoken(db, t, "끝냄")
+            data = json.loads(closed["data"]) if closed else {}
+            if data.get("replacement") or data.get("standing"):
+                out["task_now"]["closed_as"] = "replaced" if data.get("replacement") else "standing"
         if t["chat"] and t["chat"] != chat:
             out["task_chat"] = f"H-{t['chat']}"
         if s["linked_chat"] and s["linked_chat"] != t["chat"]:
