@@ -3386,7 +3386,13 @@ const loadingPanelBody = (c, closer) => [h("div", { class: "panel-head" }, h("di
 /** Read-only task card for cached preview: identical outer geometry, no stale action buttons or links. */
 function earlyTaskItem(t, data) { return unverified(taskItem(t, data)); }
 /** What the branch is after, kept below the steps however far they are scrolled. */
-const purposeFoot = (data) => walks(data) && data.purpose?.text && h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+const purposeFoot = (data, readonly = false) => {
+  if (!walks(data)) return null;
+  if (data.purpose?.text) return h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
+  // Unwritten: a plain button that opens the same purposeDialog, never a purpose written for the user.
+  if (readonly || data.chat.archived || current?.chat?.id !== data.chat.id) return null;
+  return h("button", { class: "walk-purpose-empty", type: "button", onclick: () => purposeDialog(data.chat) }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, PURPOSE), " 미작성 ", h("span", { class: "walk-purpose-action" }, "· 적기")));
+};
 function taskList(data, readonly = false) {
   const { busy, done } = own(data), left = loose(data);
   const questionList = left.length > 0 && h("div", { class: "loose" }, h("b", {}, `답할 질문 ${left.length}`), left.map((q) => h("button", { class: `link ${q.permission ? "permission-card" : ""}`, type: "button", onclick: () => { shut(); jump(q.id); } }, q.text)));
@@ -3513,7 +3519,7 @@ function paintRoad(road, it) {
 /** The list of steps with what the branch is after below it, and the road that leads there, in the colour of the assistant. */
 function walkRoad(data, readonly = false) {
   const who = data.chat.who, own = ownOf(who), brand = brandOf(who), list = taskList(data, readonly);
-  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
+  const road = h("div", { class: `walk-road ${!own && brand ? `brand-${brand.kind}` : `hue-${turnOf(who)}`}` }, list, purposeFoot(data, readonly), drawing("svg", { class: "road-line", "aria-hidden": "true" }));
   if (own?.line) road.style.setProperty("--hue", own.line);
   const watch = new ResizeObserver(() => paintSoon(road, true)); // also when it first comes on the screen
   roads.set(road, { watch, frame: 0, spots: null });
