@@ -1531,6 +1531,31 @@ function resultBody(t, decisions, inChat = false) { // in a conversation the dec
       t.agreed && [h("h3", {}, "맡을 때 적은 완료 기준"), prose(t.agreed, "said", "p")]))];
 }
 
+/** Ending a task ends that task only. What is still on the branch's list is said as recorded: nothing about what comes next is guessed.
+    at: the branch as the screen got it. A step that follows this very task ends with it and is not counted. */
+function stepsLeft(t, at) {
+  const rows = (at?.steps?.steps || []).filter((x) => !["done", "dropped"].includes(x.status)
+    && !(x.automatic && x.owned_tasks[0] === t.id) && !(x.derived && x.task === t.id)).sort((a, b) => a.sequence - b.sequence);
+  if (!rows.length) return null;
+  const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (recordedOnly(x, at.tasks) ? RECORDED : x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
+    : x.derived !== false && x.task_now?.result === "cancelled" ? closedAs(x.task_now) : STEP[x.status][0]);
+  const held = (o) => (o.state !== "open" && o.closed_as ? closedAs(o) : o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
+    : o.view === "stalled" ? o.stalled : o.view === "sent" ? "아직 받지 않음" : "맡음");
+  const item = (x) => {
+    const linked = [...new Set([...x.owned_tasks, x.task].filter(Boolean))], others = linked.filter((id) => id !== t.id).map((id) => at.tasks[id]).filter(Boolean);
+    return h("li", {}, h("span", { class: "label" }, `${x.sequence}번째 · ${state(x)}`), h("span", {}, x.text),
+      x.evidence && h("small", {}, `기록: ${x.evidence}`),
+      others.length ? others.map((o) => h("small", {}, link(o.title, taskHash(o.id)), ` · 담당 ${o.worker} · ${held(o)}`))
+        : h("small", {}, linked.length ? "연결된 작업은 이 작업이에요" : "연결된 작업 없음"));
+  };
+  const list = (some) => h("ul", {}, some.map(item));
+  return h("section", { class: "steps-left", "aria-label": "이 대화의 남은 걸음" },
+    h("p", { class: "steps-left-head" }, `${t.state === "open" ? "끝내는 것은 이 작업뿐이에요" : "끝난 것은 이 작업이에요"}. 이 대화에 남은 걸음 ${rows.length}개`),
+    at.purpose?.text && h("p", { class: "dim" }, `지향점: ${at.purpose.text}`),
+    list(rows.slice(0, 3)), rows.length > 3 && fold(`steps-left/${t.id}`, `나머지 걸음 ${rows.length - 3}개`, list(rows.slice(3))),
+    h("p", { class: "dim" }, "걸음은 진행 기록이에요. 이 작업을 끝내도 다음 작업이나 실행 허가가 생기지 않아요."));
+}
+
 function resultActions(t, decisions) {
   if (cardOver(t)) return overBox(t);
   const failed = t.view === "failed", key = returnKey(t);
@@ -1538,7 +1563,8 @@ function resultActions(t, decisions) {
     (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
       to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
     !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
-    (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""))];
+    (open) => button(failed ? "다시 맡기기" : "고쳐 달라고 하기", open, failed ? "primary" : ""),
+    ...(failed ? extras(t).map(([label, , go]) => button(label, go)) : []))];
 }
 
 /** What was accepted can still be sent back, whenever: the same task goes on. Not what the user stopped. */
@@ -1597,15 +1623,21 @@ function consentDialog(t, offered) {
 const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "✓ 수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요", moved: "다시 맡겼어요", withdrawn: "비서가 검수 요청을 거둠" }; // `expired` beside it: the card ended without an answer, which a page from before reads as withdrawn
 function resultCard(r, data) {
   const t = data.tasks[r.task];
+  // An ended or withdrawn failed card uses its task page for stopping.
+  const toTask = (x) => x.view === "failed" && cardOver(x) && link("작업 화면 열기", taskHash(x.id));
   if (r.live) return h("div", { class: "decide", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
-    resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))));
+    t.chat === data.chat.id && stepsLeft(t, data),
+    resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))), toTask(t));
   const last = data.results.findLast((x) => x.task === r.task) === r;
   const past = pastCard(`past/${r.task}/${r.turn}${r.expired ? `/${r.after}` : ""}`, [h("b", {}, t.title), h("span", { class: r.verdict === "accepted" && !r.again ? "went-well" : "" }, r.again ? "수락한 뒤 다시 고쳐 달라고 했어요" : r.expired ? "답 없이 끝남" : VERDICT[r.verdict] || (r.failed ? "끝내지 못함" : "끝난 작업이에요"))], r.verdict === "withdrawn" ? "gone" : "",
     ofTask(t), scopeNote(r.contract), r.replacement && link("대체 작업 보기", taskHash(r.replacement)), r.why && (r.expired ? h("p", { class: "dim" }, r.why) : labelled("비서가 검수 요청을 거두고 이어서 진행하기로 했어요: ", r.why)), h("div", { class: "evidence" }, prose(r.summary, "said", "p"), (r.again || r.said) && [h("h3", {}, "고쳐 달라고 한 것"), prose(r.again || r.said, "said", "p")],
       r.check.length > 0 && [h("h3", {}, "확인할 것"), h("ul", {}, r.check.map((c) => h("li", {}, prose(c, "", "span"))))], r.accept_if && [h("h3", {}, "수락 기준"), prose(r.accept_if, "", "p")],
       r.evidence.length > 0 && [h("h3", {}, "근거"), h("ul", {}, r.evidence.map(evidenceItem))]), last && t.chat === data.chat.id && againBox(t));
-  if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t))];
-  return consentOn(r, data) ? [past, consentBox(t)] : past;
+  if (last && cardOver(t)) return [past, h("div", { class: "decide rests", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), overBox(t), toTask(t))];
+  // Said once, under the task that ended last here: the list itself stays beside the conversation.
+  const left = last && t.state !== "open" && own(data).done[0]?.id === t.id && stepsLeft(t, data);
+  const consent = consentOn(r, data) && consentBox(t);
+  return consent || left ? [past, consent, left].filter(Boolean) : past;
 }
 /** Is this the card the consent is about: the last result of its task, taken back. */
 const consentOn = (r, data) => r.verdict === "withdrawn" && !r.expired && data.tasks[r.task].report_consent?.result?.turn === r.turn && data.results.findLast((x) => x.task === r.task) === r;
@@ -3855,6 +3887,29 @@ function endsTag(aimed, data = current) {
       if (here) main.querySelector(".tag.ends button")?.focus({ preventScroll: true });
     } }, kept ? "끝내기" : "그대로 두기"));
 }
+/** Work of this conversation that ended and has no card here saying how, so that what was stopped is still found where it was.
+    Folded, and no part of any count. The reason is shown only as the record has it. */
+function endedRecord(data) {
+  const first = data.messages[0]?.id ?? Infinity, whole = data.messages.length < 300; // the result cards that are drawn, as in bubbles
+  const last = (t) => data.results.findLast((x) => x.task === t.id);
+  const told = (t) => { // `again`: accepted and then opened anew, so that card does not say how it ended afterwards
+    const r = last(t);
+    return r && !r.again && ["accepted", "cancelled", "superseded"].includes(r.verdict) && (r.after >= first || whole);
+  };
+  const ended = own(data).done.filter((t) => !told(t));
+  if (!ended.length) return null;
+  // Replacing a task and turning it into a standing role close it the same way, and neither is stopping it.
+  const how = (t) => (t.standing_id ? "지속 역할로 전환" : last(t)?.verdict === "superseded" ? "다른 작업으로 대체" : t.view === "cancelled" ? "그만둠" : "완료");
+  const stopped = ended.filter((t) => how(t) === "그만둠").length;
+  return h("div", { class: "ended-record" }, fold(`ended/${data.chat.id}`, `끝난 작업 기록 ${ended.length}개${stopped ? ` · 그만둔 작업 ${stopped}개` : ""}`,
+    h("ul", {}, ended.map((t) => {
+      const why = how(t) === "그만둠" && t.past?.find((e) => e.action === "끝냄" && e.outcome === "cancelled")?.text;
+      return h("li", {}, link(t.title, taskHash(t.id)),
+        h("small", {}, `${how(t)} · ${moment(t.closed_at)}`),
+        why && h("small", {}, `끝낸 까닭: ${why}`));
+    }))));
+}
+
 function chatScreen(data, route, bodies) {
   const c = data.chat, here = state.assistants.includes(c.who), key = `say/${c.id}`, about = data.tasks[talkingOf.get(c.id)?.id];
   const s = data.start, above = c.parent && chat(c.parent), origin = s ? chatHash(s.chat, s.id) : above && chatHash(above.id);
@@ -3903,7 +3958,7 @@ function chatScreen(data, route, bodies) {
       word?.ancestors?.length > 0 && h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
-      !none && bubbles(data, route.message, bodies), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
+      !none && bubbles(data, route.message, bodies), endedRecord(data), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
         unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
 }
 
@@ -3985,11 +4040,21 @@ function stillCards() {
 /* ---------- the steps of a branch: the assistant writes them, the user reads ---------- */
 
 const STEP = { todo: ["예정", ""], doing: ["진행 중", "on"], done: ["완료", "ok"], dropped: ["포기", ""], stopped: ["끝내지 못함", "bad"] };
+const RECORDED = "진행 중으로 기록됨 · 연결된 작업은 끝남";
+/** The assistant's own record of doing, once every task on the step has ended: told as that record and not as work going on. The record stays. */
+function recordedOnly(x, tasks) {
+  const on = [...(x.owned_tasks || []), x.task].filter(Boolean);
+  return x.status === "doing" && on.length > 0 && on.every((id) => { const now = id === x.task ? x.task_now : tasks[id]; return now && now.state !== "open"; });
+}
+const closedAs = (now) => ({ replaced: "다른 작업으로 대체", standing: "지속 역할로 전환" }[now.closed_as] || "그만둠");
 /** A step on a task says what that task is now, in more words than its badge: not taken yet, late, or closed without getting done. */
-function stepState(x, t) {
+function stepState(x, t, tasks) {
+  if (recordedOnly(x, tasks)) return [RECORDED, ""];
   const now = x.task_now;
+  const automatic = x.automatic && tasks[x.owned_tasks[0]];
+  if (automatic?.closed_as) return [closedAs(automatic), ""];
   if (!now || x.derived === false) return STEP[x.status];
-  if (now.state !== "open") return now.result === "cancelled" ? ["그만둠", ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
+  if (now.state !== "open") return now.result === "cancelled" ? [closedAs(now), ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
   if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];
   if (needsMe(t) || talks(t)) return phase(t);
   if (t.view === "stalled") return [t.stalled, "bad"];
@@ -4000,7 +4065,7 @@ function stepState(x, t) {
 /** One line until it is picked; then what it says in full and the tasks on it. */
 function stepItem(x, data, rank, lead, together, readonly = false) {
   if (readonly) return unverified(stepItem(x, data, rank, lead, together));
-  const [word, kind] = stepState(x, data.tasks[x.task]), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
+  const [word, kind] = stepState(x, data.tasks[x.task], data.tasks), there = x.task_chat && chat(x.task_chat), key = `step/${x.step}`;
   const tasks = [...(x.owned_tasks || [])].sort((a, b) => rank.get(a) - rank.get(b));
   // Shut, the line still says what of its tasks should not wait to be found: the user's turn, else late, else talked over.
   const held = tasks.map((id) => data.tasks[id]), late = held.find((t) => t.view === "stalled"), talked = held.find(talks);
@@ -4019,8 +4084,9 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
     h("span", { class: "step-text" }, x.text),
     h("span", { class: "sr-only step-state" }, `상태: ${states.join(", ")}`),
   ];
-  const cls = `way-${x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
-  return h("li", { value: x.sequence, "data-step": x.step, "data-status": x.status, class: cls },
+  const recorded = recordedOnly(x, data.tasks);
+  const cls = `way-${recorded ? "next" : x.status === "doing" ? "now" : x.status === "done" || x.status === "dropped" ? "past" : "next"} ${together ? "together" : "alone"} ${also?.[1] === "mine" || also?.[1] === "bad" ? also[1] : kind}${lead ? " group-start" : ""}`;
+  return h("li", { value: x.sequence, "data-step": x.step, "data-status": recorded ? "recorded" : x.status, class: cls },
     h("details", { open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
       h("summary", { title: tip }, line),
       h("div", { class: "walk-more" },
@@ -4031,15 +4097,16 @@ function stepItem(x, data, rank, lead, together, readonly = false) {
 }
 /** What is being done; with nothing being done, what comes next. */
 function nowSteps(data) {
-  const all = data.steps.steps, doing = all.filter((x) => x.status === "doing");
+  const all = data.steps.steps, doing = all.filter((x) => x.status === "doing" && !recordedOnly(x, data.tasks));
   if (doing.length) return doing.sort((a, b) => a.sequence - b.sequence).map((x) => x.step);
   const left = all.filter((x) => x.status === "todo" || x.status === "stopped"), next = Math.min(...left.map((x) => x.sequence));
   return left.filter((x) => x.sequence === next).map((x) => x.step);
 }
 function stepCounts(data) {
   const s = data.steps, { doing, remaining, done, dropped: left, awaits_user: awaits = 0 } = s.counts,
+    ended = s.steps.filter((x) => recordedOnly(x, data.tasks)).length,
     talked = s.steps.filter((x) => x.awaits && talks(data.tasks[x.automatic ? x.owned_tasks[0] : x.task])).length;
-  return [doing > 0 && `진행 중 ${doing}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
+  return [doing > ended && `진행 중 ${doing - ended}`, ended > 0 && `진행 중 기록 · 작업 끝남 ${ended}`, awaits > talked && `내 확인 대기 ${awaits - talked}`, talked > 0 && `이야기 중 ${talked}`, remaining > awaits && `남음 ${remaining - awaits}`, s.state === "none" && "남은 걸음 없음", done > 0 && `완료 ${done}`, left > 0 && `포기 ${left}`].filter(Boolean).join(" · ");
 }
 function stepList(data, readonly = false) {
   const s = data.steps, { busy, done } = own(data), rank = new Map([...busy, ...done].map((t, i) => [t.id, i]));
@@ -4068,7 +4135,7 @@ function taskScreen(t) {
   const top = [
     todo(t) && h("p", { class: `todo ${needsMe(t) || asksMe(t) ? "mine" : ""}` }, (needsMe(t) || asksMe(t)) && h("b", {}, "내가 할 일"), h("span", {}, todo(t))),
     aim(t) && h("p", { class: "aim whole" }, [...aimLine(t).childNodes]),
-    held && card(cardOver(t) ? "rests" : "mine", resultBody(t, open), resultActions(t, open)),
+    held && card(cardOver(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
     !held && open.length > 0 && decisionSet(open),
     unresolvedLine(t),
     questions.map((x) => questionCard(x.question, null, x.chat && `say/${x.chat}`)),
@@ -4088,10 +4155,12 @@ function taskScreen(t) {
     reviewTermsBox(t),
     consentBox(t),
     t.state !== "open" && card("", h("h3", {}, t.standing_id ? `지속 역할로 전환됨 (${t.standing_id})` : t.view === "cancelled" ? "그만둠" : "결과"), prose(t.summary, "said", "p"),
+      t.view === "cancelled" && end?.summary && h("p", { class: "dim" }, `끝낸 까닭: ${end.summary}`),
       scopeNote(end?.contract || t.contract),
       t.result === "completed" && t.requester === "user" && !end?.contract?.attestation && h("p", { class: "dim" }, "비서가 확인하고 보고한 결과예요. 내가 수락한 것은 아니에요."),
       end?.contract?.attestation && h("div", { class: "evidence" }, h("p", { class: "dim" }, attestedReport),
         h("h3", {}, "근거"), h("ul", {}, end.evidence.map(evidenceItem))), againBox(t)),
+    t.state !== "open" && stepsLeft(t, t.branch),
   ];
   const rows = [...t.history].reverse().map((e) => {
     const again = e.action === "다시 맡김" && e.actor === "user" && e.from === e.to;
