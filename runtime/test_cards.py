@@ -5,7 +5,7 @@ import threading
 import unittest
 
 from store import Refused, USER
-from test_chat import ChatCase
+from test_chat import ChatCase, ended_as_before
 
 FACTS = ("state", "holder", "worker", "turn", "requester", "result", "goal", "done_when", "summary")
 GONE = "끝났습니다"
@@ -39,6 +39,12 @@ class CardCase(ChatCase):
         m = self.c.show(chat or self.h)["messages"][-1]["id"]
         self.now += 60
         return m, out.get("ended", [])
+
+    def over(self, t, chat=None, **more):
+        """A card of a result that ended by words, as records from before have it."""
+        m = self.words(chat=chat, **more)[0]
+        ended_as_before(self.c, t, m)
+        return m
 
     def answer(self, *ids, chat=None, **more):
         self.c.read(chat or self.h, me="elm")
@@ -112,6 +118,10 @@ class Ending(CardCase):
             with self.subTest(kind):
                 facts, others = self.facts(t), {k: self.cards(c) for k, (c, _, _) in found.items() if k != kind}
                 m, ended = self.words(chat=chat, cards=[card])
+                if kind in ("review", "failure"):  # words end no result's card; the one of before is written as it was then
+                    self.assertEqual((ended, self.cards(chat)), ([], {"review": card}))
+                    ended_as_before(self.c, t, m)
+                    ended = [card]
                 self.assertEqual((ended, self.cards(chat), self.facts(t)), ([card], {}, facts))
                 before = self.rows()
                 for late in self.press(kind, t, card):
@@ -196,12 +206,13 @@ class Ending(CardCase):
             self.c.decide(first, "가")
 
     def test_a_card_that_came_up_meanwhile_is_left_alone(self):
-        t = self.handed()
-        named = list(self.cards().values())
+        t = self.work()
         self.c.propose("elm", t, "색", ["가", "나"], "", "이유")
+        named = list(self.cards().values())
+        self.c.propose("elm", t, "맛", ["가", "나"], "", "이유")
         self.assertEqual(self.words(cards=named)[1], named)
-        self.assertEqual(self.cards(), {"decision": "D-1"})
-        self.c.decide("D-1", "가")
+        self.assertEqual(self.cards(), {"decision": "D-2"})
+        self.c.decide("D-2", "가")
 
     def test_kept_on_purpose_it_still_counts(self):
         t = self.handed()
@@ -289,7 +300,7 @@ class AtOnce(CardCase):
         self.assertEqual(sorted(map(bool, self.race(lambda: self.c.act(t, 2, "accept", card=old, despite=[]), lambda: self.c.act(t, 2, "return", "고쳐", card=old)))), [False, True])
         t = self.handed("둘째")
         old = self.cards()["review"]
-        self.words(cards=[old])
+        self.over(t)
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(lambda _: self.c.act(t, 2, "review_again"), range(2)))
         self.assertEqual(self.events(t, "검수 다시 요청"), ["검수 다시 요청"])  # asked for on two screens: one card
@@ -354,7 +365,7 @@ class Anew(CardCase):
     def test_a_review(self):
         t = self.handed()
         old = self.cards()["review"]
-        m = self.words()[0]
+        m = self.over(t)
         self.answer(m, task="")
         self.c.reply("elm", self.h, [], "이제 봐 주세요.", "answered", task=t, review_action="request", review_turn=2)
         new = self.cards()["review"]
@@ -367,7 +378,7 @@ class Anew(CardCase):
     def test_taken_back_by_the_assistant_after_it_ended(self):
         """`withdrawn` alone is the assistant's; one that ended says so beside it, and never where the assistant took the result back."""
         t = self.handed(ask="비교해 줘. 내가 검수할게", hold=True)
-        self.answer(self.words(task=t)[0], task="")
+        self.answer(self.over(t, task=t), task="")
         last = lambda: self.c.show(self.h)["results"][-1]
         self.assertEqual((last()["verdict"], last()["expired"], self.c.task(t).get("report_consent")), ("withdrawn", True, None))  # nothing to agree to
         self.c.withdraw_request("elm", t, "한 곳 더 확인", 2, "확인", self.at(200))

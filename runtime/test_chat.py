@@ -5,8 +5,23 @@ import threading
 import unittest
 from chat import NAME_IT, NAME_WELL, Chats, means, owed, promises, puts_away
 from hooks import Hooks
-from store import Refused, Store, USER
+from cards import AIMED, OVER
+from store import EXPIRED, Refused, Store, USER
 from test_store import HOUR, Case
+
+
+def ended_as_before(chats, task, message=None):
+    """What a version from before wrote when words ended the card of a result, on the words given or the last ones of that conversation. This one never does."""
+    def work(db, now):
+        t = chats.s._row(db, "tasks", task, "T")
+        card = chats._review_card(db, t)
+        m = (db.execute("SELECT * FROM messages WHERE id=?", (message,)).fetchone() if message else
+             db.execute("SELECT * FROM messages WHERE chat=? AND sender=? ORDER BY id DESC LIMIT 1", (t["chat"], USER)).fetchone())
+        if card:
+            chats.s._log(db, now, USER, f"message-{m['id']}", AIMED, cards=[card])
+            chats.s._log(db, now, "system", task, EXPIRED, t["turn"], message=m["id"], chat=f"H-{m['chat']}", card=card, request="review", text=OVER)
+        return m["id"]
+    return chats._run(work)
 
 
 class ChatCase(Case):
@@ -2335,6 +2350,7 @@ class Shifting(ChatCase):
         self.assertEqual((self.cards(self.trip)[1], [live for _, live in self.cards(self.year)[1]]), ([(1, False)], [True]))
         self.now += 60
         self.assertEqual(self.c.say_on_task(self.task, "좋네")["chat"], self.year)
+        ended_as_before(self.c, self.task)
         self.assertTrue(self.c.task(self.task)["review_talk"])
         self.c.act(self.task, self.c.task(self.task)["turn"], "review_again")
         self.c.act(self.task, self.c.task(self.task)["turn"], "accept", card=self.c.task(self.task)["review_card"])
@@ -3806,6 +3822,11 @@ class Talking(ChatCase):
         self.c.decide("D-1", "가"), self.c.decide("D-2", "가")
         self.now += 60
 
+    def over(self, task, text="바다 쪽은 어때", named=""):
+        m = self.words(text, named)
+        ended_as_before(self.c, task, m)
+        return m
+
     def again(self, task, *ids):
         self.c.reply("elm", self.chat, list(ids), "이제 검수해 주세요.", "answered", task=task, review_action="request", review_turn=2)
 
@@ -3815,12 +3836,12 @@ class Talking(ChatCase):
             t = self.result(f"보고서 {n}", outcome)
             before, record, turns = self.rows(), self.c.task(t), lambda: next(c["turns"] for c in self.c.state()["chats"] if c["id"] == self.chat)
             self.assertEqual((self.rests(t), turns()), (False, 1))
-            m = self.words("이건 왜 이래?", t if task_named else "")
+            m = self.over(t, "이건 왜 이래?", t if task_named else "")
             self.assertEqual((self.rests(t), self.c.task(t)["review_talk"], turns()), (True, [m], 0))
             differs = [x for x in self.rows() if x not in before and "sqlite_sequence" not in x]
-            # The words, the task named with them, which card they ended, and that it is over. Not a letter of the task.
+            # The words, the task named with them, and, as before, which card they ended. Not a letter of the task.
             targets = 1 if task_named else 2  # the open neighbour is a candidate only for unassigned words
-            self.assertCountEqual([x.split('"')[1] for x in differs], ["events", "events", "messages", "review_rests"]
+            self.assertCountEqual([x.split('"')[1] for x in differs], ["events", "events", "messages"]
                                   + ["review_inputs"] * targets + ["own_tasks"] * task_named)
             more = self.words("그리고 이것도", t)
             self.answer(m, task="")
@@ -3851,7 +3872,10 @@ class Talking(ChatCase):
         self.now += 60
         self.assertFalse(self.rests(a))  # nor does it become plain later
         self.answer(m)
-        n = self.words("하나 얘기", a)
+        card = self.c.task(a)["review_card"]
+        n = self.words("하나 얘기", a)  # aimed at it: shown as unanswered, and its card stays
+        self.assertEqual((self.rests(a), self.c.task(a)["review_card"], self.c.task(a)["review_pending"]), (False, card, [n]))
+        ended_as_before(self.c, a, n)
         self.assertTrue(self.rests(a))
         self.answer(n)
         self.assertTrue(self.rests(a))
@@ -3869,7 +3893,7 @@ class Talking(ChatCase):
         self.c.answer("C-1", "3시")
         self.now += 60
         self.words("이건 왜?")
-        self.assertTrue(self.rests(a))
+        self.assertFalse(self.rests(a))
 
     def test_only_what_the_user_said_after_the_result(self):
         self.settle()
@@ -3881,7 +3905,7 @@ class Talking(ChatCase):
         self.answer(*[x["id"] for x in self.c.read(self.chat)["waiting"]])
         self.c.contact("elm", "notice", "소식", "비서의 말", early)
         self.assertFalse(self.rests(early))
-        m = self.words("음", early)
+        m = self.over(early, "음", early)
         self.assertTrue(self.rests(early))
         self.c.dismiss(m)
         self.assertTrue(self.rests(early))  # not needing an answer brings the card back no more than an answer does
@@ -3891,7 +3915,7 @@ class Talking(ChatCase):
         self.c.say_on_task(early, "또")  # nobody is there to ask anew, so nothing is taken away
         self.assertNotIn("review_talk", self.c.task(early))
         self.s.members = members
-        self.words("그리고", early)
+        self.over(early, "그리고", early)
         self.assertTrue(self.rests(early))
         self.c.act(early, 2, "review_again")
         self.c.act(early, 2, "return", "고쳐 줘", card=self.c.task(early)["review_card"])
@@ -3902,7 +3926,7 @@ class Talking(ChatCase):
         self.settle()
         t = self.result()
         card = self.c.task(t)["review_card"]
-        m = self.words("이건 왜?")
+        m = self.over(t, "이건 왜?", t)
         before = self.rows()
         for more in ({}, dict(despite=[]), dict(despite=[m]), dict(despite=[m], card=card)):  # a page from before, the same page, another tab
             self.refused("수락은 기록하지", self.c.act, t, 2, "accept", **more)

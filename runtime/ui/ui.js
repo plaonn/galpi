@@ -1340,7 +1340,6 @@ const verb = (t) => (t.to_decide ? "고르기" : t.to_answer ? "답하기" : t.v
 function todo(t) {
   if (t.state !== "open") return "할 일이 없어요. 끝난 작업이에요";
   if (!needsMe(t) && cardOver(t)) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기를 이어 가는 중이에요"}. 앞선 ${t.view === "failed" ? "요청" : "검수 요청"}은 답 없이 끝났고 결과는 그대로예요`;
-  if (!needsMe(t) && t.review_talk) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기 중이에요"}. 지금 ${t.view === "failed" ? "정해도" : "검수해도"} 돼요`;
   if (!needsMe(t) && t.talking) return "비서의 답을 기다려요. 지금 골라도 돼요";
   if (asksMe(t)) return "검수 없이 보고해도 되는지 정해 주세요";
   if (!needsMe(t)) return t.view !== "stalled" || t.requester !== "user" || ownWork(t) ? "지금 할 일은 없어요"
@@ -1389,18 +1388,11 @@ const still = (d) => `still/${d.id}/${d.talk?.at(-1)}`;
 const talking = (d) => h("div", { class: "resting" }, h("p", {}, "이야기 중 · 비서가 답하면 다시 고를 수 있어요"), h("div", { class: "asides" },
   h("button", { class: "link", type: "button", onclick: () => { opened.add(still(d)); draw(true); jump(d.id); } }, "그래도 지금 고르기"),
   h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of d.talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
-/** The same for a result: the review rests until the reply, and is as it was after it. Whoever is writing what to change goes on doing so. */
-// Opened all the same, it stays open while the same words or none wait for an answer; new words rest it again.
 const returnKey = (t) => `return/${t.review_card || t.id}`;
-const stillOver = (t) => `still/R-${t.id}/${t.review_talk?.at(-1) || t.turn}`;
-const reviewRests = (t) => Boolean(t.review_talk) && !opened.has(stillOver(t)) && !opened.has(returnKey(t));
-const talkingOver = (t) => h("div", { class: "resting" }, h("p", {}, `이야기 중 · 비서가 이야기를 마치고 다시 요청하면 내 차례로 돌아와요`), h("div", { class: "asides" },
-  h("button", { class: "link", type: "button", onclick: () => { opened.add(stillOver(t)); opened.add(`still/R-${t.id}/${t.turn}`); draw(true); jump(`R-${t.id}`); } }, t.view === "failed" ? "그래도 지금 정하기" : "그래도 지금 검수하기"),
-  t.review_talk.length > 0 && h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of t.review_talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
 /** The card of a result ended: the result, the task and its holder are as they were. A new card comes from the assistant, or from here. */
 const renew = (t) => h("button", { class: "link", type: "button", onclick: (e) => { // it is drawn only after the answer, and at the end of what was said
   let made = false;
-  send(e.currentTarget, () => act(t, "review_again"), () => { made = true; opened.add(`still/R-${t.id}/${t.turn}`); toast("새 카드를 만들었어요."); }).then(() => made && jump(`R-${t.id}`));
+  send(e.currentTarget, () => act(t, "review_again"), () => { made = true; toast("새 카드를 만들었어요."); }).then(() => made && jump(`R-${t.id}`));
 } }, t.view === "failed" ? "새 카드로 정하기" : "새 카드로 검수하기");
 const overBox = (t) => {
   opened.delete(`return/${t.id}`); // the next card starts with its own buttons
@@ -1566,9 +1558,8 @@ function stepsLeft(t, at) {
 
 function resultActions(t, decisions) {
   if (cardOver(t)) return overBox(t);
-  if (reviewRests(t)) return talkingOver(t);
   const failed = t.view === "failed", key = returnKey(t);
-  return [buttonsOr(key,
+  return [t.review_pending && h("p", { class: "dim pending-words" }, `이 결과에 대해 남긴 말에 아직 답이 없어요.${failed ? "" : " 수락하려면 한 번 더 확인해요."}`), buttonsOr(key,
     (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
       to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
     !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
@@ -1632,9 +1623,9 @@ function consentDialog(t, offered) {
 const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "✓ 수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요", moved: "다시 맡겼어요", withdrawn: "비서가 검수 요청을 거둠" }; // `expired` beside it: the card ended without an answer, which a page from before reads as withdrawn
 function resultCard(r, data) {
   const t = data.tasks[r.task];
-  // A resting card has no buttons of its own for stopping: the task's page has the usual way.
-  const toTask = (x) => x.view === "failed" && (cardOver(x) || reviewRests(x)) && link("작업 화면 열기", taskHash(x.id));
-  if (r.live) return h("div", { class: `decide ${reviewRests(t) ? "rests" : ""}`, id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
+  // An ended or withdrawn failed card uses its task page for stopping.
+  const toTask = (x) => x.view === "failed" && cardOver(x) && link("작업 화면 열기", taskHash(x.id));
+  if (r.live) return h("div", { class: "decide", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
     t.chat === data.chat.id && stepsLeft(t, data),
     resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))), toTask(t));
   const last = data.results.findLast((x) => x.task === r.task) === r;
@@ -2881,7 +2872,7 @@ function reviewLine(m, data) {
   if (!live.length) return null;
   if (!t) return h("a", { class: "fate mine", href: "#chats" }, h("b", {}, `검수할 결과 ${live.length}개`), h("span", {}, "보기 ›"));
   const failed = t.view === "failed", first = data.decisions.find((d) => d.task === t.id && WAITS.includes(d.status)), link = (label, onclick) => h("button", { class: "link", type: "button", onclick }, label);
-  return h("div", { class: `fate ${t.review_talk ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${t.review_talk ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
+  return h("div", { class: `fate ${cardOver(t) ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${cardOver(t) ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
     !failed && (first ? link("먼저 고를 것 보기", () => jump(first.id)) : link("수락하고 끝내기", (e) => accept(e.currentTarget, t))), link(failed ? "다시 맡기기" : "고쳐 달라고 하기", () => sendBack(t, m.text))));
 }
 /** The box for what to change, with the words just said already in it. Nothing is sent before the user says so there. */
@@ -3865,6 +3856,7 @@ function startCard(c, word, small) {
     now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
 }
 /* Ordinary words in this conversation end the shown unanswered cards without a choice or approval. The composer names them explicitly and allows keeping them.
+   Never the card of a result: no words end that one.
    A task- or question-directed reply still names only its own cards. Answering a card uses its own endpoint, not this composer.
    The server ends only cards named here, and only those still waiting; older clients and newly arrived cards keep their existing protections. */
 const keptCards = new Set(), firstShown = new Map(); // cards the user keeps; card -> when this page first showed it
@@ -3876,17 +3868,17 @@ function noteCards(data) {
   firstShown.set(id, 0);
 }
 function aimedCards(data, about, selected) {
-  const cards = data.cards || [];
+  const cards = (data.cards || []).filter((c) => c.kind !== "review");
   if (about) return cards.filter((c) => c.task === about.id);
   if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
   if (selected?.task) return cards.filter((c) => c.task === selected.task);
   return cards;
 }
-const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
+const CARD_KIND = { decision: "선택", question: "질문", consent: "보고 동의 요청" };
 function endsTag(aimed, data = current) {
   if (!aimed.length) return null;
   const going = aimed.filter((c) => !keptCards.has(c.id)), kept = !going.length, told = kept ? aimed : going; // one that was kept before does not end with the others
-  const first = `‘${told[0].title}’ ${told[0].kind === "review" && data.tasks[told[0].task]?.view === "failed" ? "요청" : CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
+  const first = `‘${told[0].title}’ ${CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
   return h("div", { class: `tag ends ${kept ? "kept" : ""}`, role: "status" }, h("span", { id: "ends" }, kept ? `보내도 ${josa(what, "은", "는")} 그대로 기다려요` : `보내면 ${josa(what, "은", "는")} 답 없이 끝나요`),
     h("button", { class: "link", type: "button", onmousedown: (e) => e.preventDefault(), onclick: (e) => { // pressed while writing, the box keeps the keyboard
       const here = document.activeElement === e.currentTarget;
@@ -4143,7 +4135,7 @@ function taskScreen(t) {
   const top = [
     todo(t) && h("p", { class: `todo ${needsMe(t) || asksMe(t) ? "mine" : ""}` }, (needsMe(t) || asksMe(t)) && h("b", {}, "내가 할 일"), h("span", {}, todo(t))),
     aim(t) && h("p", { class: "aim whole" }, [...aimLine(t).childNodes]),
-    held && card(cardOver(t) || reviewRests(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
+    held && card(cardOver(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
     !held && open.length > 0 && decisionSet(open),
     unresolvedLine(t),
     questions.map((x) => questionCard(x.question, null, x.chat && `say/${x.chat}`)),
@@ -4643,7 +4635,10 @@ let accepting = false;
 async function accept(button, t) {
   if (accepting) return;
   accepting = true;
-  await send(button, () => act(t, "accept", { despite: t.review_talk || [], card: t.review_card || "" }), () => toast("수락했어요. 작업이 완료됐어요.", ["고칠 것이 있어요", () => fixAccepted(t)]));
+  const seen = [...(t.review_talk || []), ...(t.review_pending || [])], card = t.review_card || ""; // what this screen showed, and no more
+  const work = () => act(t, "accept", { despite: seen, card }), done = () => toast("수락했어요. 작업이 완료됐어요.", ["고칠 것이 있어요", () => fixAccepted(t)]);
+  if (t.review_pending) openDialog("아직 답이 없는 말이 있어요", "그래도 수락하기", h("p", {}, `‘${t.title}’ 결과에 대해 남긴 말에 비서가 아직 답하지 않았어요. 수락하면 이 작업은 끝나요.`), work, done, "돌아가기");
+  else await send(button, work, done);
   setTimeout(() => { accepting = false; }, 600);
 }
 function fixAccepted(t) {
