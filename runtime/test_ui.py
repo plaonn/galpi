@@ -1349,7 +1349,7 @@ class Settled(Page):
             child = self.c.open("elm", title, message=m)["id"]
             self.c.contact("elm", "notice", title, f"{title} 검토 완료", chat=child)
             said = self.c.show(child)["messages"][-1]["id"]
-            self.c.change("elm", child, archived=True)
+            self.c.change("user", child, archived=True, anyway=True)
             self.c.settle_warning("elm", m, self.c.warnings("elm")["warnings"][0]["seen"], "done", "검토 결과", said=said)
             page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500).new_page()
             page.set_default_timeout(7000)

@@ -5,6 +5,14 @@ from datetime import datetime, timedelta, timezone
 
 
 class CompletionWeb(Page):
+    engine = "chromium"
+
+    def setUp(self):
+        super().setUp()
+        if self.engine != "chromium":
+            self.browser = getattr(self.play, self.engine).launch()
+            self.addCleanup(self.browser.close)
+
     def test_menu_confirm_undo_and_legacy_archive(self):
         ids = self.grow("합성 갈래", "이전 보관")
         self.c.change("user", ids["이전 보관"], archived=True, anyway=True)
@@ -246,3 +254,41 @@ class CompletionWeb(Page):
                 self.assertEqual(self.s.get(reviewed)["state"], "closed")
                 self.assertEqual(errors, [])
                 page.close()
+
+    def test_complete_undo_and_resume_by_finger_on_a_phone(self):
+        branch = self.grow("손가락 갈래")["손가락 갈래"]
+        context = self.browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(self.url + "#chats")
+        fits = lambda: page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
+        row = page.locator("#main .branch-row", has=page.locator("strong", has_text="손가락 갈래"))
+
+        def complete():
+            row.locator(".row-more").tap()
+            page.get_by_role("menuitem", name="완료하기").tap()
+            page.locator("dialog").get_by_text("이 갈래를 완료할까요?").wait_for()
+            self.assertTrue(fits())
+            page.locator("dialog").get_by_role("button", name="완료", exact=True).tap()
+            page.locator(".went").get_by_text("완료됨 ·").wait_for()
+            self.assertTrue(fits())
+
+        complete()
+        page.locator(".went").get_by_role("button", name="실행 취소").tap()
+        page.locator(".went").wait_for(state="hidden")
+        row.wait_for()
+        self.assertFalse(self.c.completion_state(branch)["completed"])
+        page.wait_for_timeout(600)  # a tap on the row that has just moved under the finger is not taken
+        complete()
+        page.goto(self.url + "#chat/" + branch)
+        page.get_by_role("button", name="다시 열기").tap()
+        page.locator(".composer").wait_for()
+        self.assertFalse(self.c.completion_state(branch)["completed"])
+        self.assertTrue(fits())
+        self.assertEqual(errors, [])
+
+
+class CompletionWebKit(CompletionWeb):
+    engine = "webkit"

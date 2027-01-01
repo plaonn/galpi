@@ -2507,7 +2507,7 @@ function branchRow(c, current, ix, depth = 0, passed = false, projection = null)
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), isAway(c) && h("span", { class: "away-mark", title: awayLabel(c) }, boxIcon(true), awayLabel(c)),
+    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), isAway(c) && h("span", { class: "away-mark", title: c.archived ? "보관한 갈래" : "완료한 갈래" }, boxIcon(true), awayLabel(c)),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
