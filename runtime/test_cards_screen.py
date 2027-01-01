@@ -6,6 +6,7 @@ import re
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from test_chat import ended_as_before
 from test_ui import Page
 
 AGAIN, ACCEPT, FIX = "새 카드로 검수하기", "수락하고 끝내기", "고쳐 달라고 하기"
@@ -51,6 +52,8 @@ class Ended(Page):
             card.get_by_role("button", name=FIX).click()
             card.locator("textarea").fill("쓰던 글")
             self.write(page, f"이건 왜 이래 {name}")
+            ended_as_before(self.c, task)
+            page.evaluate("refresh(true)")
             page.locator(".unsent", has_text="쓰던 글").wait_for()
             card.get_by_role("button", name=AGAIN).click()
             card.get_by_role("button", name=ACCEPT).wait_for()
@@ -104,6 +107,7 @@ class Ended(Page):
             task = self.result(f"보고서 {name}", "요약")
             self.age()
             self.c.say("H-1", f"왜 {name}", task)
+            ended_as_before(self.c, task)
             self.talk(name, 8)
             page = room()
             card = page.locator(f"#ask-R-{task}")
@@ -117,7 +121,8 @@ class Ended(Page):
 
     def test_keeping_a_card_does_not_take_the_keyboard_away(self):
         for name, room in self.pages():
-            task = self.result(f"보고서 {name}", "요약")
+            task = self.take(f"보고서 {name}")
+            self.c.propose("elm", task, "어느 것?", ["가", "나"], "", "이유")
             self.age()
             page = room()
             page.locator(".composer textarea").focus()
@@ -131,7 +136,7 @@ class Ended(Page):
             page.keyboard.press("Enter")
             page.locator(".tag.ends:not(.kept)").wait_for()
             self.assertTrue(page.evaluate("document.activeElement.matches('.tag.ends button')"))
-            self.c.act(task, 2, "stop")
+            self.c.act(task, 1, "stop")
             page.close()
 
     def test_what_is_read_stays_where_it_is_when_a_card_above_ends(self):
@@ -221,6 +226,7 @@ class Ended(Page):
 
             self.age()
             self.c.say(branch, "왜?", tasks[0])
+            ended_as_before(self.c, tasks[0])
             page = room()
             page.goto(self.url + f"#chat/{branch}")
             if page.viewport_size["width"] < 500:

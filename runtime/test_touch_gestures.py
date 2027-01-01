@@ -538,7 +538,9 @@ class TouchGestures(MobileNav):
         self.close_drawer(page)
         self.assertEqual(strip.get_attribute('aria-expanded'), 'false')
         page.goto(self.url + '#new/H-1')
-        area = page.locator('.composer textarea')
+        # A hash navigation can briefly leave the old conversation composer.
+        # Select the actual new-branch draft before measuring or blurring it.
+        area = page.locator('.composer textarea[data-key="new/H-1"]')
         area.wait_for()
         page.evaluate('() => document.activeElement.blur()')
         x, y = self.middle(area, 390)

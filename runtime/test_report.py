@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 from hooks import Hooks
-from test_chat import ChatCase
+from test_chat import ChatCase, ended_as_before
 from store import Refused
 
 
@@ -231,6 +231,12 @@ class ReviewConversation(ChatCase):
         self.c.say("H-1", text, t)
         return self.c.read("H-1")["waiting"][-1]["id"]
 
+    def over(self, t, text="근거가 뭐야?"):
+        """Words after which the card of the result is over, as records from before have it."""
+        m = self.words(text=text)
+        ended_as_before(self.c, t, m)
+        return m
+
     def reply(self, t, m, action="explain", turn=2, **overrides):
         opts = dict(task=t, review_action=action, review_turn=turn)
         if action != "explain":
@@ -239,7 +245,7 @@ class ReviewConversation(ChatCase):
 
     def test_plain_and_revision(self):
         t = self.ready()
-        m = self.words()
+        m = self.over(t)
         other = self.words(t, "표를 고쳐")
         history = self.s.get(t)["history"]
         self.assertEqual(self.c.read("H-1", me="elm")["tasks"][0]["review_messages"], [m, other])
@@ -323,7 +329,7 @@ class ReviewConversation(ChatCase):
 
     def test_talk_rests_until_the_assistant_asks_again(self):
         t = self.ready()
-        m = self.words()
+        m = self.over(t)
         history = self.s.get(t)["history"]
         self.assertEqual(self.reply(t, m)["resting_review"]["tasks"], [{"task": t, "turn": 2}])
         self.assertEqual((self.c.task(t)["review_talk"], self.c.task(t)["view"], self.resting(t)), ([], "review", True))
@@ -351,7 +357,7 @@ class ReviewConversation(ChatCase):
     def test_asked_again_with_nothing_left_to_answer_and_put_away(self):
         t = self.ready()
         h = self.c.open("elm", "곁")["id"]
-        self.reply(t, self.words(t))
+        self.reply(t, self.over(t))
         self.c.seen("H-1", self.c.read("H-1")["recent"][-1]["id"])
         said = self.ask(t)["message"]
         self.assertFalse(self.resting(t))
@@ -361,6 +367,7 @@ class ReviewConversation(ChatCase):
         self.c.done("elm", other, 1, "completed", "결과")
         self.c.say(h, "이건?", other)
         m = self.c.read(h)["waiting"][-1]["id"]
+        ended_as_before(self.c, other, m)
         self.c.reply("elm", h, [m], "설명", "answered", task=other, review_action="explain", review_turn=2)
         self.c.seen(h, self.c.read(h)["recent"][-1]["id"])
         self.c.change("user", h, archived=True, anyway=True)
@@ -369,7 +376,7 @@ class ReviewConversation(ChatCase):
 
     def test_the_user_takes_a_new_card_and_accepts_and_nothing_is_asked_after(self):
         t = self.ready()
-        self.reply(t, self.words(t))
+        self.reply(t, self.over(t))
         self.refused("끝났습니다", self.c.act, t, 2, "accept", despite=[])
         self.c.act(t, 2, "review_again")
         self.c.act(t, 2, "accept", despite=[], card=self.c.task(t)["review_card"])
@@ -388,18 +395,16 @@ class ReviewConversation(ChatCase):
 
     def test_other_work_said_meanwhile(self):
         t = self.ready()
-        m = self.words(text="숙소도 알아봐 줘")  # a page that names no cards: the only one is over, and is asked for again
-        self.c.reply("elm", "H-1", [m], "네", "taking", "숙소", "끝", self.at(4))
-        self.assertTrue(self.resting(t))
-        self.ask(t)
-        self.assertFalse(self.resting(t))
-        self.c.say("H-1", "식당도", cards=[])  # one that does: nothing was meant
-        self.c.reply("elm", "H-1", [self.c.read("H-1")["waiting"][-1]["id"]], "네", "taking", "식당", "끝", self.at(4))
-        self.assertFalse(self.resting(t))
+        card = self.c.task(t)["review_card"]
+        for text, named in (("숙소도 알아봐 줘", ()), ("식당도", ([],))):  # a page that names no cards, and one that does: other work either way
+            self.c.say("H-1", text, cards=named[0] if named else None)
+            self.c.reply("elm", "H-1", [self.c.read("H-1")["waiting"][-1]["id"]], "네", "taking", text, "끝", self.at(4))
+            self.assertFalse(self.resting(t))
+            self.assertEqual(self.c.task(t)["review_card"], card)
 
     def test_what_has_to_be_chosen_shows_apart(self):
         t = self.ready()
-        self.reply(t, self.words(t))
+        self.reply(t, self.over(t))
         self.c.propose("elm", t, "색", ["가", "나"], "", "이유")
         mine = self.c.state()["mine"]
         self.assertEqual([(x["kind"], x["task"]["id"]) for x in mine], [("decision", t)])
@@ -408,6 +413,7 @@ class ReviewConversation(ChatCase):
     def test_asking_again_and_accepting_at_once(self):
         t = self.ready()
         m = self.words(t)
+        ended_as_before(self.c, t, m)
         def attempt(fn):
             try:
                 fn()
