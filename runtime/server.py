@@ -36,6 +36,7 @@ import look_back as history
 from looks import Looks, look_registrations, registration_marks
 from oauth import OAuth, load
 from purpose import Purpose
+from review_uploads import ReviewUploads
 from store import Refused, Store
 from version_info import VersionRegistry
 from work_view import MOST_PAGE, PAGE
@@ -993,6 +994,7 @@ def make_app(data, hosts, clock=None, journal=None, journal_key=None, checkpoint
     chats = Chats(store, registrations(tokens, oauth), journal, journal_key, checkpoint)
     chats.tidy()  # uploads that expired while it was down, and the files' journal
     hooks = Hooks(store, f"https://{hosts[0]}")
+    hooks.upkeep = ReviewUploads(chats).sweep  # the review forms' unsent files expire whether or not anyone reviews
     looks = Looks(data / "looks.sqlite3", look_registrations(tokens, oauth), registration_marks(tokens, oauth, chats.restore_key))
     mcp = build(store, hooks, chats, looks)
     mcp.settings.stateless_http = True

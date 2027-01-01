@@ -8,7 +8,8 @@ does not use it up.
 Saving hands the whole submission to the records in one transaction, through the same attaching a message of the owner's goes through
 (Files._attach), which looks once more at the conversation, its assistant and the registration each file was uploaded for.
 
-Everything that counts or changes the drafts runs inside the store's write transaction, which also serialises it between requests."""
+Everything that counts or changes the drafts runs inside the store's write transaction, which also serialises it between requests and with the
+upkeep (sweep). The server's one-minute loop runs that, so what expired, and what a stop or a failure left behind, goes without anyone reviewing."""
 import hashlib
 import json
 import os
@@ -92,25 +93,72 @@ class ReviewUploads:
                 found[slot] = record
         return (_read(folder / "scope.json") if found else None), found
 
-    def _batches(self):
+    def _names(self):
+        """The batches there are folders for. Anything else in the root, and any link, is not this module's and is left alone."""
         try:
-            names = [e.name for e in os.scandir(self.root) if batch_name(e.name) and e.is_dir(follow_symlinks=False)]
+            with os.scandir(self.root) as entries:
+                return [e.name for e in entries if batch_name(e.name) and e.is_dir(follow_symlinks=False)]
         except FileNotFoundError:
-            names = []
-        return {name: self._batch(name) for name in names}
+            return []
 
-    def _sweep(self, now):
-        """Give up what expired. Only this module's own folders are touched: never an original or a record."""
-        for batch, (_, held) in self._batches().items():
-            folder = self.root / batch
-            left = len(held)
-            for slot, record in held.items():
-                if record["expires"] <= now:
+    def _batches(self):
+        return {name: self._batch(name) for name in self._names()}
+
+    # Upkeep
+
+    def sweep(self):
+        """For the server's one-minute loop. Never raises: the loop has other work. Nothing is opened while there are no drafts."""
+        try:
+            if self._names():
+                self.c.s._run(self._sweep)
+        except Exception as e:  # noqa: BLE001
+            print(f"review drafts not tidied: {type(e).__name__}", flush=True)
+
+    def _sweep(self, db, now):
+        """In a write transaction: bring the drafts to what the records and the clock say. Only this module's own folders are touched, never an
+        original or a record. What cannot be removed or read stays, still counted, and is tried again."""
+        for batch in self._names():
+            try:
+                self._tidy(db, now, batch)
+            except OSError as e:
+                print(f"review drafts not tidied: {type(e).__name__}", flush=True)
+
+    def _tidy(self, db, now, batch):
+        folder, held = self.root / batch, {}
+        for slot in range(files.PER_MESSAGE):
+            try:  # any other failure to read leaves the whole batch as it is
+                held[slot] = json.loads((folder / f"{slot}.json").read_text())
+            except (FileNotFoundError, ValueError):
+                pass  # none, or never written whole: what it named goes with the rest that no record names
+        sent = {r["stored"] for r in self._sent(db, held)}
+        for slot, record in list(held.items()):
+            try:
+                if "size" in record and record["stored"] in sent:  # saved, and the drafts were not closed after it
+                    held[slot] = self._receipt(folder, slot, record, now)
+                elif record["expires"] <= now:
                     _remove(folder, record["stored"])
                     (folder / f"{slot}.json").unlink(missing_ok=True)
-                    left -= 1
-            if not left:
-                shutil.rmtree(folder, ignore_errors=True)
+                    del held[slot]
+            except OSError as e:
+                print(f"review drafts not tidied: {type(e).__name__}", flush=True)
+        if not held:
+            shutil.rmtree(folder, ignore_errors=True)
+            return
+        named = {"scope.json", *(f"{slot}.json" for slot in held)}
+        for record in held.values():
+            if "size" in record:
+                named.update((record["stored"], f"{record['stored']}.part", f"{record['stored']}.thumb"))
+        with os.scandir(folder) as entries:  # half-written records and pictures, bytes whose record is gone
+            left = [e.path for e in entries if e.name not in named and not e.is_dir(follow_symlinks=False)]
+        for path in left:
+            os.unlink(path)
+
+    def _receipt(self, folder, slot, record, now):
+        """The records hold this file now. Only which it was stays here, for as long as an unsent one would have."""
+        _remove(folder, record["stored"])
+        kept = {"stored": record["stored"], "expires": now + files.STAGED_FOR}
+        _write(folder / f"{slot}.json", kept)
+        return kept
 
     def _sent(self, db, held):
         """The records' own rows of this batch's files that are on a message. The records say it, not the draft."""
@@ -169,7 +217,7 @@ class ReviewUploads:
                 raise Refused(files.UNSURE)
             if chat["archived_at"] is not None:
                 raise Refused(ARCHIVED)
-            self._sweep(now)
+            self._sweep(db, now)
             batches = self._batches()
             held_scope, held = batches.get(batch, (None, {}))
             if held and held_scope != scope or self._sent(db, held):
@@ -296,7 +344,7 @@ class ReviewUploads:
                     raise Refused(USED)
                 return held
             t, chat = self._review(db, scope)
-            self._sweep(now)
+            self._sweep(db, now)
             held_scope, held = self._batch(batch)
             if held_scope != scope or sorted(slots) != sorted(held) or any("size" not in r or r["state"] != "staged" for r in held.values()):
                 raise Refused(LOST)
@@ -321,7 +369,7 @@ class ReviewUploads:
         try:
             c._run(lambda db, now: self._close(db, now, batch, held))
         except (OSError, sqlite3.Error):
-            pass  # saved already: what is left of the drafts goes when it expires
+            pass  # saved already: the upkeep closes what is left of the drafts
         c.sync()
         return {}
 
@@ -362,9 +410,7 @@ class ReviewUploads:
                 pass
 
     def _close(self, db, now, batch, held):
-        """The records hold the files now. Only which they were stays here, for as long as an unsent one would have."""
         folder = self.root / batch
         for slot, record in held.items():
             if "size" in record and folder.is_dir():
-                _remove(folder, record["stored"])
-                _write(folder / f"{slot}.json", {"stored": record["stored"], "expires": now + files.STAGED_FOR})
+                self._receipt(folder, slot, record, now)

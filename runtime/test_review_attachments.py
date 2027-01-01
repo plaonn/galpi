@@ -8,6 +8,8 @@ import os
 import secrets
 import shutil
 import sqlite3
+import threading
+import time
 import unittest
 from unittest import mock
 from urllib.parse import quote, unquote
@@ -17,6 +19,7 @@ import httpx
 import backup_files
 from chat import Chats
 import files
+import hooks
 import review_uploads
 from review_uploads import ReviewUploads
 from store import Refused
@@ -373,6 +376,175 @@ class ReviewFiles(unittest.TestCase):
         self.assertEqual(self.drafts(), set())
 
 
+class ReviewUpkeep(unittest.TestCase):
+    """What goes without anyone reviewing: the expired, and what a stop or a failure left behind. Only DATA/review-uploads is touched."""
+    readable, listed, put = ReviewFiles.readable, ReviewFiles.listed, ReviewFiles.put
+    result, asked, review_put, submission, send, drafts, keys, rows, kept_bytes, said = (
+        ReviewFiles.result, ReviewFiles.asked, ReviewFiles.review_put, ReviewFiles.submission, ReviewFiles.send, ReviewFiles.drafts,
+        ReviewFiles.keys, ReviewFiles.rows, ReviewFiles.kept_bytes, ReviewFiles.said)
+    setUp = ReviewFiles.setUp
+
+    def on_drafts(self):
+        return sorted(str(p.relative_to(self.r.root)) for p in self.r.root.rglob("*"))
+
+    def content(self):
+        """Names of the files that are not records of a draft."""
+        return [p.name for p in self.r.root.rglob("*") if p.is_file() and p.suffix != ".json"]
+
+    def restarted(self):
+        """As the server would find them after it stopped: nothing kept in memory."""
+        self.c = Chats(self.s, lambda who: self.now_as.get(who))
+        self.r = ReviewUploads(self.c)
+        return self.r
+
+    def test_expired_drafts_go_without_any_review_activity(self):
+        task = self.result("합성 만료 정리")
+        held = self.r.reserve(self.asked(task, "0a" * 16), "올리는 중.txt", 4)
+        self.r.part_path(held).write_bytes(b"ha")  # cut off here
+        picture = self.review_put(task, data=png(), name="a.png", batch="0b" * 16)
+        self.r.set_thumbnail(picture["batch"], 0, test_files.test_images.BASE)
+        before = self.on_drafts()
+        self.r.sweep()
+        self.assertEqual(self.on_drafts(), before)  # nothing is due yet
+        self.now += files.UPLOADING_FOR
+        self.r.sweep()
+        self.assertEqual(self.drafts(), self.keys([picture]))
+        stored = json.loads((self.r.root / picture["batch"] / "0.json").read_text())["stored"]
+        self.assertEqual(sorted(self.content()), [stored, stored + ".thumb"])
+        self.now += files.STAGED_FOR
+        self.restarted().sweep()
+        self.assertEqual(self.on_drafts(), [])
+
+    def test_stopped_or_failed_right_after_saving_is_closed_at_the_next_upkeep(self):
+        class Stopped(BaseException):
+            pass
+
+        for how in (OSError("synthetic full disk"), Stopped()):
+            with self.subTest(how=type(how).__name__):
+                task = self.result(f"합성 저장 직후 {type(how).__name__}")
+                made, words = self.submission(task, 3), f"합성 {type(how).__name__} 뒤"
+                with mock.patch.object(ReviewUploads, "_close", side_effect=how):
+                    if isinstance(how, OSError):
+                        self.assertEqual(self.send(task, made, words), {})  # saved, and said so
+                    else:
+                        with self.assertRaises(Stopped):
+                            self.send(task, made, words)
+                self.assertEqual((len(self.content()), len(self.said(task, words))), (3, 1))  # the copies are left
+                bytes_kept = self.kept_bytes()
+                self.restarted().sweep()  # long before they expire
+                self.assertEqual((self.content(), self.drafts(), self.kept_bytes()), ([], set(), bytes_kept))
+                self.assertEqual(self.send(task, made, words), {})  # asked again: the receipt still answers
+                self.assertEqual(len(self.said(task, words)), 1)
+                ident = self.said(task, words)[0]["files"][2]["id"]
+                self.assertEqual(self.readable("elm", ident)[1], "synthetic 2")
+        self.now += files.STAGED_FOR
+        self.r.sweep()
+        self.assertEqual(self.on_drafts(), [])
+
+    def test_saved_drafts_found_after_a_long_stop_still_answer_once(self):
+        task = self.result("합성 긴 중단")
+        made = self.submission(task, 1)
+        with mock.patch.object(ReviewUploads, "_close", side_effect=OSError("synthetic")):
+            self.send(task, made)
+        self.now += 10 * files.STAGED_FOR
+        self.restarted().sweep()
+        self.assertEqual(self.content(), [])
+        self.assertEqual(self.send(task, made), {})
+        self.assertEqual(len(self.said(task, "합성 고칠 점")), 1)
+
+    def test_what_no_record_names_goes_and_live_drafts_and_everything_else_stay(self):
+        task = self.result("합성 찌꺼기")
+        live = self.review_put(task, data=png(), name="a.png", batch="0a" * 16)
+        self.r.set_thumbnail(live["batch"], 0, test_files.test_images.BASE)
+        coming = self.r.reserve(self.asked(task, live["batch"], 1), "오는 중.txt", 4)
+        self.r.part_path(coming).write_bytes(b"ha")
+        good = self.on_drafts()
+        sent = self.put("ordinary.txt", b"ordinary")
+        target = next(p for p in self.c.files_at.rglob("*") if p.is_file())
+        folder = self.r.root / live["batch"]
+        for name in ("0.json.0000.tmp", "scope.json.0000.tmp", "f" * 32, "f" * 32 + ".part", "f" * 32 + ".thumb", "e" * 32 + ".0000.tmp"):
+            (folder / name).write_bytes(b"synthetic leftover")
+        (folder / "4.json").write_text("{not whole")
+        (folder / ("d" * 32)).symlink_to(target)
+        for name, left in (("0c" * 16, None), ("0d" * 16, "{")):  # stopped before the first record, or while writing it
+            (self.r.root / name).mkdir()
+            (self.r.root / name / "scope.json").write_text("{}")
+            if left:
+                (self.r.root / name / "0.json").write_text(left)
+        outside = self.r.root.parent / "synthetic-outside"
+        outside.mkdir()
+        (outside / "kept.txt").write_text("kept")
+        (self.r.root / ("0e" * 16)).symlink_to(outside)  # a link is not a batch of ours
+        (self.r.root / "not-a-batch").mkdir()
+        (self.r.root / "not-a-batch" / "kept.txt").write_text("kept")
+        others = lambda: (self.rows(), self.kept_bytes(), target.read_bytes(), (outside / "kept.txt").read_text())
+        before = others()
+        self.restarted().sweep()
+        self.assertEqual(self.on_drafts(), sorted(good + ["0e" * 16, "not-a-batch", "not-a-batch/kept.txt"]))
+        self.assertEqual(others(), before)
+        self.assertEqual(self.c.show(task["chat"])["staged"][0]["id"], sent["id"])
+
+    def test_a_record_that_cannot_be_read_leaves_its_batch_alone(self):
+        task = self.result("합성 읽기 실패")
+        self.review_put(task, batch="0a" * 16)
+        (self.r.root / ("0a" * 16) / "1.json").mkdir()  # reading it fails, and not because it is not there
+        (self.r.root / ("0a" * 16) / ("f" * 32)).write_bytes(b"x")
+        before = self.on_drafts()
+        self.now += 10 * files.STAGED_FOR
+        self.r.sweep()
+        self.assertEqual(self.on_drafts(), before)
+
+    def test_what_cannot_be_removed_stays_counted_is_not_sent_and_goes_later(self):
+        task = self.result("합성 삭제 실패")
+        made = self.submission(task, 2)
+        stuck = json.loads((self.r.root / made[0]["batch"] / "0.json").read_text())["stored"]
+        real = review_uploads._remove
+
+        def remove(folder, stored):
+            if stored == stuck:
+                raise OSError("synthetic busy")
+            real(folder, stored)
+
+        self.now += files.STAGED_FOR
+        with mock.patch.object(review_uploads, "_remove", remove):
+            self.r.sweep()
+            self.assertEqual((self.drafts(), self.content()), (self.keys(made[:1]), [stuck]))
+            with mock.patch.object(files, "TOTAL", 12), self.assertRaises(Refused):  # its 11 bytes still count
+                self.review_put(self.result("합성 용량"), data=b"xx")
+            with self.assertRaises(Refused):
+                self.send(task, made[:1])
+        self.assertEqual((self.rows(), self.said(task, "합성 고칠 점")), ([], []))
+        self.r.sweep()
+        self.assertEqual(self.on_drafts(), [])
+
+    def test_upkeep_opens_nothing_without_drafts_and_never_raises(self):
+        with mock.patch.object(self.s, "_run", side_effect=AssertionError("opened")) as opened:
+            self.r.sweep()
+        opened.assert_not_called()
+        self.review_put(self.result("합성 오류"))
+        with mock.patch.object(self.s, "_run", side_effect=sqlite3.OperationalError("database is locked")):
+            self.r.sweep()
+
+    def test_the_servers_own_loop_runs_it_and_not_while_records_are_held_back(self):
+        task = self.result("합성 주기")
+        self.review_put(task)
+        self.now += files.STAGED_FOR
+        loop = hooks.Hooks(self.s, "https://h.example", lambda *a: 200)
+        loop.upkeep = self.r.sweep
+        with mock.patch.object(hooks, "TICK", 0.02):
+            held = threading.Event()
+            with mock.patch.object(loop, "_quarantined", side_effect=lambda: held.set() or True):
+                loop.start()
+                self.assertTrue(held.wait(5))
+                time.sleep(0.1)
+                self.assertEqual(len(self.drafts()), 1)
+            deadline = time.monotonic() + 5
+            while self.on_drafts() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            loop.stop()
+        self.assertEqual(self.on_drafts(), [])
+
+
 class ReviewServed(unittest.TestCase):
     """The real process: the owner's session puts the files in, and the assistant reads them with its token."""
 
@@ -385,6 +557,20 @@ class ReviewServed(unittest.TestCase):
     def up(self, client, review, data=b"synthetic review", name="합성.txt", **headers):
         return client.post("/api/review-upload", content=data, headers={"Origin": self.url, "Content-Type": "application/octet-stream",
                            "X-File-Name": quote(name), "X-Review-Draft": quote(json.dumps(review))} | headers)
+
+    def test_the_running_server_tidies_the_drafts(self):
+        root = self.data / "review-uploads" / ("0f" * 16)
+        root.parent.mkdir(mode=0o700, exist_ok=True)
+        root.mkdir(mode=0o700)
+        (root / "scope.json").write_text("{}")
+        (root / "0.json").write_text(json.dumps({"stored": "a" * 32, "size": 1, "state": "staged", "expires": 1}))
+        (root / ("a" * 32)).write_bytes(b"x")
+        client = self.browser()
+        self.assertEqual(self.send(client, "say/H-1", text="합성 말").status_code, 200)  # a write also wakes the loop before its minute
+        deadline = time.monotonic() + 10
+        while root.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(root.exists())
 
     def test_upload_send_and_read(self):
         client = self.browser()
