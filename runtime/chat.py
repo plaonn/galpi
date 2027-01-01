@@ -196,6 +196,11 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat, id);
 CREATE INDEX IF NOT EXISTS messages_contact ON messages(chat, contact, sender) WHERE contact IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_taken ON messages(task) WHERE how='taken';
+CREATE TABLE IF NOT EXISTS reply_sources(
+ message INTEGER NOT NULL REFERENCES messages(id), parent INTEGER NOT NULL REFERENCES messages(id),
+ position INTEGER NOT NULL, PRIMARY KEY(message,position), UNIQUE(message,parent));
+CREATE TRIGGER IF NOT EXISTS reply_sources_stays BEFORE UPDATE ON reply_sources BEGIN SELECT RAISE(ABORT,'immutable reply sources'); END;
+CREATE TRIGGER IF NOT EXISTS reply_sources_kept BEFORE DELETE ON reply_sources BEGIN SELECT RAISE(ABORT,'immutable reply sources'); END;
 CREATE TABLE IF NOT EXISTS reply_edges(
  message INTEGER NOT NULL REFERENCES messages(id), parent INTEGER NOT NULL REFERENCES messages(id),
  position INTEGER NOT NULL, owner TEXT NOT NULL, CHECK(parent<message),
@@ -609,6 +614,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
     def _replies(self, db, chat, message, parents):
         # Only the IDs supplied on this send, in order. A generated status is not a user's own words.
+        db.executemany("INSERT INTO reply_sources(message,parent,position) VALUES(?,?,?)",
+                       [(message, m["id"], i) for i, m in enumerate(parents)])
         db.executemany("INSERT INTO reply_edges(message,parent,position,owner) VALUES(?,?,?,?)",
                        [(message, m["id"], i, chat["who"]) for i, m in enumerate(parents) if not self._written(db, m)])
 

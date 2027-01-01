@@ -94,7 +94,8 @@ def route(db, message, chat, task=None, parent=None, command=None, named=()):
                               WHERE a.id=? AND a.chat=? AND a.sender=r.owner AND u.sender=?""",
                            (parent, chat, USER)).fetchall()
         total = db.execute("SELECT count(*) FROM reply_edges WHERE message=?", (parent,)).fetchone()[0]
-        if total == 1 and len(edges) == 1 and edges[0][0] is not None:
+        sources = db.execute("SELECT parent FROM reply_sources WHERE message=? ORDER BY position", (parent,)).fetchall()
+        if total == 1 and len(sources) == 1 and len(edges) == 1 and edges[0][0] is not None:
             targets = {edges[0][0]}
     # The exact command names its own task, also when it is written as a reply.
     commanded = command and db.execute(f"""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id

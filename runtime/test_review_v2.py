@@ -325,6 +325,23 @@ class Boundary(CardCase):
             self.record(b, said, text, "hold")
             self.refused("허용 없이는", self.report, b)
 
+    def test_mixed_decision_and_tagged_prompt_stays_ambiguous_in_both_orders(self):
+        for reverse in (False, True):
+            a, b = self.work('첫 일'), self.work('둘째 일')
+            for task in (a, b):
+                self.classify(task)
+            d = self.c.propose('elm', b, '선택', ['가', '나'], '', '이유', 'choice')['decision']['id']
+            self.c.decide(d, '가')
+            button = self.c.read(self.h, me='elm')['waiting'][-1]['id']
+            prompt, _ = self.words('첫 일 상황', task=a, cards=[])
+            self.c.read(self.h, me='elm')
+            ids = [button, prompt]
+            self.c.reply('elm', self.h, ids[::-1] if reverse else ids, '네', 'answered')
+            answer = self.c.show(self.h)['messages'][-1]['id']
+            later, _ = self.words('그것도 검수할게', reply_to=answer, cards=[])
+            self.answer(later)
+            self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
+
     def test_reply_to_plain_answer_of_user_tagged_task_does_not_block_other_report(self):
         a, b = self.work('첫 일'), self.work('둘째 일')
         for task in (a, b):
