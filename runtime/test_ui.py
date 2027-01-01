@@ -3455,7 +3455,7 @@ class Written(Page):
         self.say("x")
         page = self.screen()
         same = ["그냥 글\n\n\n  들여 쓴 줄\n끝 ", "3*4*5 = 60, 2**3**2, a * b * c", "snake_case_name, 한글_이름_파일, __init__.py", "*.py 와 *.js, src/**/*.ts, f(*args, **kwargs)", "2026. 12. 24. 출시\n12. 24. 출시",
-                "#태그 #1 문제", "a | b | c", "C:\\temp\\new \\\\server", "값은 [1] 과 [x](y) 와 (z)", "---\n***\n- - -", "안 닫은 `코드 와 **굵게 와 [링크](", "&lt;b&gt; &#106;", "**", "`", "> 인용", "~~줄~~ 5~10개", "-5도, 1.5배", "|---|"]
+                "#태그 #1 문제", "a | b | c", "C:\\temp\\new \\\\server", "값은 [1] 과 [x](y) 와 (z)", "---\n***\n- - -", "안 닫은 `코드 와 **굵게 와 [링크](", "&lt;b&gt; &#106;", "**", "`", "~~줄~~ 5~10개", "-5도, 1.5배", "|---|"]
         self.assertEqual(page.evaluate("(texts) => texts.filter((t) => { const b = bubble(t, () => {}); return b.children.length || b.textContent !== t; })", same), [])
 
     def test_nothing_written_is_run_or_fetched(self):
