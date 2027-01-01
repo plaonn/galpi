@@ -619,12 +619,14 @@ class Live(unittest.TestCase):
         say("근거가 뭐야?", task=t)
         m = self.ok("elm", "read_chat", chat="H-1")["waiting"][-1]["id"]
         out = self.ok("elm", "reply", chat="H-1", messages=[m], result="answered", text="표 기준입니다.", task=t, review_action="explain", review_turn=2)
-        self.assertEqual(out["resting_review"]["tasks"], [{"task": t, "turn": 2}])
-        self.assertEqual(client.get("/api/chats/H-1").json()["tasks"][t]["review_talk"], [])
+        self.assertNotIn("resting_review", out)  # a question leaves the card as it was
+        card = client.get("/api/chats/H-1").json()["tasks"][t]["review_card"]
+        self.assertTrue(card)
         ask = dict(chat="H-1", messages=[], result="answered", text="이제 검수해 주세요.", task=t, review_action="request", review_turn=2)
         self.assertTrue(self.call("lark", ("reply", ask))[0].isError)
-        self.ok("elm", "reply", **ask)
-        self.assertNotIn("review_talk", client.get("/api/chats/H-1").json()["tasks"][t])
+        self.assertTrue(self.ok("elm", "reply", **ask)["already_requested"])
+        shown = client.get("/api/chats/H-1").json()["tasks"][t]
+        self.assertEqual((shown["review_card"], "review_talk" in shown), (card, False))
 
     def test_web_needs_login_and_escapes_records(self):
         made = self.ok("lark", "create_task", title="<script>alert(1)</script>", goal="g", done_when="d", worker="elm")["task"]

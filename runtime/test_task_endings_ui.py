@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import unittest
 
+from test_chat import ended_as_before
 from test_ui import Page, sync_playwright
 
 STOP, AGAIN, ACCEPT = "그만두기", "다시 맡기기", "수락하고 끝내기"
@@ -203,6 +204,9 @@ class Endings(Page):
         task = self.work("H-1", "멈춘 카드")
         self.s.done("elm", task, 1, "not_completed", "합성 실패")
         self.c.say("H-1", "이건 왜 이래")
+        # New words keep a result card alive; this case is a historical expired card.
+        self.assertIsNotNone(self.c.task(task)["review_card"])
+        ended_as_before(self.c, task)
         page = self.room("#chat/H-1", 390)
         card = page.locator(f"#ask-R-{task}")
         card.get_by_role("link", name="작업 화면 열기").wait_for()

@@ -420,11 +420,27 @@ function toLogin() {
 // question -> { tag, text, had }: the last answer to each, in this page's memory only, the one used last at the end. By size and not by number: a long
 // conversation is a hundred times a short one. had: what the user had written by then where it would show, see writtenAt.
 const answers = new Map(), ROOM = () => (phone.matches ? 4e6 : 16e6); // bytes, at two for a letter
+// Keep a bounded recent window for background previews. Never cut a message's text.
+// A shortened answer is not a delta/ETag base: only the server's complete answer is.
+const WARM_CHARS = 60_000;
+function compactWarm(text, data) {
+  if (text.length <= WARM_CHARS) return { text, compact: false };
+  if (!data.messages.length) return { text: null, compact: false };
+  const messages = data.messages;
+  let low = 0, high = messages.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (JSON.stringify({ ...data, messages: messages.slice(-mid) }).length <= WARM_CHARS) low = mid;
+    else high = mid - 1;
+  }
+  if (!low) return { text: null, compact: false }; // no complete recent message fits: leave room for other branches
+  return { text: JSON.stringify({ ...data, messages: messages.slice(-low) }), compact: low < messages.length };
+}
 function keepAnswer(path, answer) {
-  answers.delete(path);
   // One very long history must not evict every other branch or exceed the budget.
   // It remains available from the server; only this in-memory preview is skipped.
   if (2 * answer.text.length > ROOM()) return;
+  answers.delete(path);
   answers.set(path, answer);
   trimAnswers(path);
 }
@@ -483,7 +499,9 @@ let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; /
 // screen, and never calls seen. An evicted branch is not warmed again until its
 // state changes; otherwise a cache smaller than the branch set would churn.
 const prefetchSignals = new Map(), prefetchQueue = new Map(), deniedBranches = new Set();
-let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchDue = 0, prefetchEpoch = 0, prefetchIdentity = "";
+const unsettledBranches = new Set();
+let foregroundGrace = 0;
+let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchDue = 0, prefetchEpoch = 0, prefetchIdentity = "", prefetchIdentityPending = false;
 // A branch the server fails on waits longer each time and is left after so many; after as many failures in a row, whichever branches, all of them rest.
 const PREFETCH_TRIES = 3, backoff = (n) => Math.min(30_000, 1000 * 2 ** n);
 const prefetchFailures = new Map(); // conversation -> { count, until }
@@ -501,10 +519,12 @@ function prefetchReset() {
   prefetchTimer = null;
   prefetchQueue.clear();
   prefetchSignals.clear();
+  unsettledBranches.clear();
   prefetchFailures.clear();
   failedInRow = prefetchRest = 0;
   deniedBranches.clear();
   prefetchIdentity = "";
+  prefetchIdentityPending = false;
 }
 function purgeBranch(id) {
   deniedBranches.add(id);
@@ -541,16 +561,17 @@ function rankPrefetch() {
 /** Registration or visibility changes can invalidate old authorization. Done as soon as a list says so: the conversation asked beside it may be long in coming. */
 function revokeOnChange(next) {
   const identity = JSON.stringify([next.assistants, next.hidden, next.assistant_order?.seen]);
-  const changed = prefetchIdentity && prefetchIdentity !== identity;
+  const changed = Boolean(prefetchIdentity && prefetchIdentity !== identity);
   const owner = current?.chat?.who, id = current?.chat?.id;
   const lost = owner && (!next.assistants.includes(owner) || next.hidden?.includes(owner) || !next.chats.some((c) => c.id === id && c.who === owner));
-  if (changed) clearAnswers();
+  if (changed) { clearAnswers(); prefetchIdentityPending = true; }
   if (changed || lost) {
     writtenStop?.abort(); writtenStop = writtenLookup = null;
     for (const a of [...main.querySelectorAll('a[data-written-ref]'), ...dialog.querySelectorAll('a[data-written-ref]')])
       a.replaceWith(document.createTextNode(a.dataset.writtenRef));
   }
   prefetchIdentity = identity;
+  return changed;
 }
 function scheduleBranches(next) {
   revokeOnChange(next);
@@ -562,16 +583,22 @@ function scheduleBranches(next) {
     if (id && !kept.has(id)) answers.delete(path);
   }
   for (const id of prefetchSignals.keys()) if (!ids.has(id)) prefetchSignals.delete(id);
+  for (const id of unsettledBranches) if (!ids.has(id)) unsettledBranches.delete(id);
   for (const id of prefetchFailures.keys()) if (!ids.has(id)) prefetchFailures.delete(id);
   for (const [path, item] of prefetchQueue) if (!ids.has(item.id)) prefetchQueue.delete(path);
   const rows = next.chats.filter((row) => ids.has(row.id)), here = route();
   rows.sort((a, b) => Number(Boolean(b.unread || b.turns || b.active)) - Number(Boolean(a.unread || a.turns || a.active)));
   for (const row of rows) {
-    let signal = JSON.stringify(row);
+    const signal = JSON.stringify(row);
     // The open conversation is read beside this list, not after it. An older answer does not settle the change: it is read again once left.
-    if (here.screen === "chat" && here.id === row.id && inFront(chatPath(here)) && behind(answers.get(chatPath(here)), next)) signal += " behind";
+    const foreground = here.screen === "chat" && here.id === row.id && inFront(chatPath(here));
+    if (foreground) {
+      if (behind(answers.get(chatPath(here)), next)) unsettledBranches.add(row.id);
+      else unsettledBranches.delete(row.id);
+    }
     const previous = prefetchSignals.get(row.id);
-    if (previous === signal) continue;
+    if (previous === signal && (foreground || !unsettledBranches.has(row.id))) continue;
+    if (!foreground) unsettledBranches.delete(row.id);
     prefetchSignals.set(row.id, signal);
     deniedBranches.delete(row.id);
     const failure = prefetchFailures.get(row.id);
@@ -598,22 +625,21 @@ async function prefetchNext() {
     // Do not gate on navigator.onLine: loopback-only environments (e.g. Linux --network none) report false while HTTP works.
     // Actual reachability is bounded by successful /api/state, visibilityState, Retry-After busyUntil, and immediate stop on fetch/5xx errors.
     while (prefetchQueue.size && state && document.visibilityState === "visible") {
-      const at = Date.now(), rest = Math.max(busyUntil, prefetchRest); // looked at before every read: any answer meanwhile may have asked to be left alone
+      const at = Date.now(), rest = Math.max(busyUntil, prefetchRest, foregroundGrace); // foreground gets the link first, bounded by the grace
       if (at < rest) return prefetchLater(rest);
       const waits = ([, item]) => prefetchFailures.get(item.id)?.until ?? 0, due = [...prefetchQueue].find((entry) => waits(entry) <= at);
       if (!due) return prefetchLater(Math.min(...[...prefetchQueue].map(waits)));
       const [path, item] = due, { id, signal } = item;
       prefetchQueue.delete(path);
       if (!eligibleBranch(chat(id)) || inFront(path)) continue;
-      const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController(), full = crowded;
+      const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController();
       controller.path = path;
       prefetching = controller;
       try {
         await api(path, undefined, controller.signal, true);
         prefetchFailures.delete(id);
         failedInRow = 0;
-        // No room left for what is merely warmed: the rest of those would only be read and dropped.
-        if (crowded !== full) for (const [other] of prefetchQueue) if (worth(other) === 0) prefetchQueue.delete(other);
+        // Continue the finite queue: a large branch may not fit even though a later one does.
         if (epoch === prefetchEpoch && (!eligibleBranch(chat(id)) || chat(id).who !== who)) {
           const held = answers.get(path), currentOwner = chat(id)?.who;
           if (held && (!eligibleBranch(chat(id)) || JSON.parse(held.text).chat?.who !== currentOwner)) answers.delete(path);
@@ -680,7 +706,8 @@ function patched(kept, delta) {
 }
 /** full: asked without naming what is kept, after a delta to it could not be used. */
 async function answerApi(path, body, signal, background, seq, full = false) {
-  const had = body === undefined && !full ? answers.get(path) : null, write = body !== undefined, gen = cacheGen;
+  const kept = body === undefined && !full ? answers.get(path) : null;
+  const had = kept?.compact ? null : kept, write = body !== undefined, gen = cacheGen;
   if (write) { underway += 1; wroteAt = Date.now(); noteWrite(path); }
   const by = /^chats\/(H-\d+)/.exec(path)?.[1], before = by && writtenAt(by);
   let r;
@@ -732,7 +759,12 @@ async function answerApi(path, body, signal, background, seq, full = false) {
     const staleSeq = readsPending.get(path)?.latest !== seq || (prev && prev.seq > seq);
     const staleMark = prev?.mark && read && startOf(prev.mark) === startOf(read) && countOf(read) < countOf(prev.mark);
     const wroteDuring = by && writtenAt(by) !== before;
-    if (!staleSeq && !staleMark && !wroteDuring) { keepAnswer(path, { tag, text, had: before, seq, mark: read || "" }); if (by) deniedBranches.delete(by); }
+    if (!staleSeq && !staleMark && !wroteDuring) {
+      const preview = background && !visits.has(by) && /^chats\/H-\d+$/.test(path) ? compactWarm(text, data) : { text, compact: false };
+      if (preview.text === null) answers.delete(path);
+      else keepAnswer(path, { tag, ...preview, had: before, seq, mark: read || "" });
+      if (by) deniedBranches.delete(by);
+    }
   }
   return marked(data);
 }
@@ -1340,7 +1372,6 @@ const verb = (t) => (t.to_decide ? "고르기" : t.to_answer ? "답하기" : t.v
 function todo(t) {
   if (t.state !== "open") return "할 일이 없어요. 끝난 작업이에요";
   if (!needsMe(t) && cardOver(t)) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기를 이어 가는 중이에요"}. 앞선 ${t.view === "failed" ? "요청" : "검수 요청"}은 답 없이 끝났고 결과는 그대로예요`;
-  if (!needsMe(t) && t.review_talk) return `${t.review_talk.length ? "비서의 답을 기다려요" : "이야기 중이에요"}. 지금 ${t.view === "failed" ? "정해도" : "검수해도"} 돼요`;
   if (!needsMe(t) && t.talking) return "비서의 답을 기다려요. 지금 골라도 돼요";
   if (asksMe(t)) return "검수 없이 보고해도 되는지 정해 주세요";
   if (!needsMe(t)) return t.view !== "stalled" || t.requester !== "user" || ownWork(t) ? "지금 할 일은 없어요"
@@ -1389,18 +1420,11 @@ const still = (d) => `still/${d.id}/${d.talk?.at(-1)}`;
 const talking = (d) => h("div", { class: "resting" }, h("p", {}, "이야기 중 · 비서가 답하면 다시 고를 수 있어요"), h("div", { class: "asides" },
   h("button", { class: "link", type: "button", onclick: () => { opened.add(still(d)); draw(true); jump(d.id); } }, "그래도 지금 고르기"),
   h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of d.talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
-/** The same for a result: the review rests until the reply, and is as it was after it. Whoever is writing what to change goes on doing so. */
-// Opened all the same, it stays open while the same words or none wait for an answer; new words rest it again.
 const returnKey = (t) => `return/${t.review_card || t.id}`;
-const stillOver = (t) => `still/R-${t.id}/${t.review_talk?.at(-1) || t.turn}`;
-const reviewRests = (t) => Boolean(t.review_talk) && !opened.has(stillOver(t)) && !opened.has(returnKey(t));
-const talkingOver = (t) => h("div", { class: "resting" }, h("p", {}, `이야기 중 · 비서가 이야기를 마치고 다시 요청하면 내 차례로 돌아와요`), h("div", { class: "asides" },
-  h("button", { class: "link", type: "button", onclick: () => { opened.add(stillOver(t)); opened.add(`still/R-${t.id}/${t.turn}`); draw(true); jump(`R-${t.id}`); } }, t.view === "failed" ? "그래도 지금 정하기" : "그래도 지금 검수하기"),
-  t.review_talk.length > 0 && h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, async () => { for (const m of t.review_talk) await api(`dismiss/${m}`, {}); }, () => toast("답을 기다리지 않기로 했어요.")) }, "답을 기다리지 않기")));
 /** The card of a result ended: the result, the task and its holder are as they were. A new card comes from the assistant, or from here. */
 const renew = (t) => h("button", { class: "link", type: "button", onclick: (e) => { // it is drawn only after the answer, and at the end of what was said
   let made = false;
-  send(e.currentTarget, () => act(t, "review_again"), () => { made = true; opened.add(`still/R-${t.id}/${t.turn}`); toast("새 카드를 만들었어요."); }).then(() => made && jump(`R-${t.id}`));
+  send(e.currentTarget, () => act(t, "review_again"), () => { made = true; toast("새 카드를 만들었어요."); }).then(() => made && jump(`R-${t.id}`));
 } }, t.view === "failed" ? "새 카드로 정하기" : "새 카드로 검수하기");
 const overBox = (t) => {
   opened.delete(`return/${t.id}`); // the next card starts with its own buttons
@@ -1566,9 +1590,8 @@ function stepsLeft(t, at) {
 
 function resultActions(t, decisions) {
   if (cardOver(t)) return overBox(t);
-  if (reviewRests(t)) return talkingOver(t);
   const failed = t.view === "failed", key = returnKey(t);
-  return [buttonsOr(key,
+  return [t.review_pending && h("p", { class: "dim pending-words" }, `이 결과에 대해 남긴 말에 아직 답이 없어요.${failed ? "" : " 수락하려면 한 번 더 확인해요."}`), buttonsOr(key,
     (cancel) => writeForm({ key, placeholder: failed ? "어떻게 다시 할까요?" : "무엇을 고치면 좋을까요?", label: failed ? "다시 맡기기" : "고쳐 달라고 하기", cancel,
       to: `talk/${t.id}`, work: (text) => act(t, "return", { text, card: t.review_card || "" }), after: () => { opened.delete(key); toast(failed ? "다시 맡겼어요. 비서가 이어서 진행해요." : "고쳐 달라고 했어요. 비서가 이어서 진행해요."); } }),
     !failed && h("button", { class: "btn primary", type: "button", disabled: decisions.length > 0, onclick: (e) => accept(e.currentTarget, t) }, "수락하고 끝내기"),
@@ -1632,9 +1655,9 @@ function consentDialog(t, offered) {
 const VERDICT = { superseded: "다른 작업으로 대체했어요", accepted: "✓ 수락했어요", returned: "고쳐 달라고 했어요", cancelled: "그만두기로 했어요", moved: "다시 맡겼어요", withdrawn: "비서가 검수 요청을 거둠" }; // `expired` beside it: the card ended without an answer, which a page from before reads as withdrawn
 function resultCard(r, data) {
   const t = data.tasks[r.task];
-  // A resting card has no buttons of its own for stopping: the task's page has the usual way.
-  const toTask = (x) => x.view === "failed" && (cardOver(x) || reviewRests(x)) && link("작업 화면 열기", taskHash(x.id));
-  if (r.live) return h("div", { class: `decide ${reviewRests(t) ? "rests" : ""}`, id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
+  // An ended or withdrawn failed card uses its task page for stopping.
+  const toTask = (x) => x.view === "failed" && cardOver(x) && link("작업 화면 열기", taskHash(x.id));
+  if (r.live) return h("div", { class: "decide", id: `ask-R-${t.id}`, tabIndex: -1 }, ofTask(t), cameAfter(r), resultBody(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status)), true),
     t.chat === data.chat.id && stepsLeft(t, data),
     resultActions(t, data.decisions.filter((d) => d.task === t.id && WAITS.includes(d.status))), toTask(t));
   const last = data.results.findLast((x) => x.task === r.task) === r;
@@ -2881,7 +2904,7 @@ function reviewLine(m, data) {
   if (!live.length) return null;
   if (!t) return h("a", { class: "fate mine", href: "#chats" }, h("b", {}, `검수할 결과 ${live.length}개`), h("span", {}, "보기 ›"));
   const failed = t.view === "failed", first = data.decisions.find((d) => d.task === t.id && WAITS.includes(d.status)), link = (label, onclick) => h("button", { class: "link", type: "button", onclick }, label);
-  return h("div", { class: `fate ${t.review_talk ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${t.review_talk ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
+  return h("div", { class: `fate ${cardOver(t) ? "" : "mine"} review` }, h("span", { class: "name" }, `‘${t.title}’ ${cardOver(t) ? "이야기 중이에요" : `아직 ${failed ? "안 정했어요" : "검수 전이에요"}`}`), h("div", { class: "asides" },
     !failed && (first ? link("먼저 고를 것 보기", () => jump(first.id)) : link("수락하고 끝내기", (e) => accept(e.currentTarget, t))), link(failed ? "다시 맡기기" : "고쳐 달라고 하기", () => sendBack(t, m.text))));
 }
 /** The box for what to change, with the words just said already in it. Nothing is sent before the user says so there. */
@@ -3866,6 +3889,7 @@ function startCard(c, word, small) {
     now && h("small", { class: "now" }, `지금은 ‘${nameOf(now)}’ 아래에 있어요`));
 }
 /* Ordinary words in this conversation end the shown unanswered cards without a choice or approval. The composer names them explicitly and allows keeping them.
+   Never the card of a result: no words end that one.
    A task- or question-directed reply still names only its own cards. Answering a card uses its own endpoint, not this composer.
    The server ends only cards named here, and only those still waiting; older clients and newly arrived cards keep their existing protections. */
 const keptCards = new Set(), firstShown = new Map(); // cards the user keeps; card -> when this page first showed it
@@ -3877,17 +3901,17 @@ function noteCards(data) {
   firstShown.set(id, 0);
 }
 function aimedCards(data, about, selected) {
-  const cards = data.cards || [];
+  const cards = (data.cards || []).filter((c) => c.kind !== "review");
   if (about) return cards.filter((c) => c.task === about.id);
   if (selected?.contact) return cards.filter((c) => c.id === selected.contact);
   if (selected?.task) return cards.filter((c) => c.task === selected.task);
   return cards;
 }
-const CARD_KIND = { decision: "선택", question: "질문", review: "검수 요청", consent: "보고 동의 요청" };
+const CARD_KIND = { decision: "선택", question: "질문", consent: "보고 동의 요청" };
 function endsTag(aimed, data = current) {
   if (!aimed.length) return null;
   const going = aimed.filter((c) => !keptCards.has(c.id)), kept = !going.length, told = kept ? aimed : going; // one that was kept before does not end with the others
-  const first = `‘${told[0].title}’ ${told[0].kind === "review" && data.tasks[told[0].task]?.view === "failed" ? "요청" : CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
+  const first = `‘${told[0].title}’ ${CARD_KIND[told[0].kind]}`, what = told.length > 1 ? `${first} 외 ${told.length - 1}개` : first;
   return h("div", { class: `tag ends ${kept ? "kept" : ""}`, role: "status" }, h("span", { id: "ends" }, kept ? `보내도 ${josa(what, "은", "는")} 그대로 기다려요` : `보내면 ${josa(what, "은", "는")} 답 없이 끝나요`),
     h("button", { class: "link", type: "button", onmousedown: (e) => e.preventDefault(), onclick: (e) => { // pressed while writing, the box keeps the keyboard
       const here = document.activeElement === e.currentTarget;
@@ -4144,7 +4168,7 @@ function taskScreen(t) {
   const top = [
     todo(t) && h("p", { class: `todo ${needsMe(t) || asksMe(t) ? "mine" : ""}` }, (needsMe(t) || asksMe(t)) && h("b", {}, "내가 할 일"), h("span", {}, todo(t))),
     aim(t) && h("p", { class: "aim whole" }, [...aimLine(t).childNodes]),
-    held && card(cardOver(t) || reviewRests(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
+    held && card(cardOver(t) ? "rests" : "mine", resultBody(t, open), stepsLeft(t, t.branch), resultActions(t, open)),
     !held && open.length > 0 && decisionSet(open),
     unresolvedLine(t),
     questions.map((x) => questionCard(x.question, null, x.chat && `say/${x.chat}`)),
@@ -4644,7 +4668,10 @@ let accepting = false;
 async function accept(button, t) {
   if (accepting) return;
   accepting = true;
-  await send(button, () => act(t, "accept", { despite: t.review_talk || [], card: t.review_card || "" }), () => toast("수락했어요. 작업이 완료됐어요.", ["고칠 것이 있어요", () => fixAccepted(t)]));
+  const seen = [...(t.review_talk || []), ...(t.review_pending || [])], card = t.review_card || ""; // what this screen showed, and no more
+  const work = () => act(t, "accept", { despite: seen, card }), done = () => toast("수락했어요. 작업이 완료됐어요.", ["고칠 것이 있어요", () => fixAccepted(t)]);
+  if (t.review_pending) openDialog("아직 답이 없는 말이 있어요", "그래도 수락하기", h("p", {}, `‘${t.title}’ 결과에 대해 남긴 말에 비서가 아직 답하지 않았어요. 수락하면 이 작업은 끝나요.`), work, done, "돌아가기");
+  else await send(button, work, done);
   setTimeout(() => { accepting = false; }, 600);
 }
 function fixAccepted(t) {
@@ -5301,7 +5328,9 @@ function earlyScreen(r, data, bodies) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message, bodies));
+  // A shortened window cannot locate where unread messages actually began.
+  const previewRead = answers.get(chatPath(r))?.compact ? Infinity : readTo(c.id, data.chat.read);
+  const items = unverified(bubbles({ ...data, read0: previewRead }, r.message, bodies));
   const none = !data.messages.length && !data.decisions.length && !data.results.length;
   const startStub = word && unverified(startCard(c, word, !none));
   const knownCards = firstShown.has(c.id), aimed = aimedCards(data, about, selected).filter((x) =>
@@ -5330,7 +5359,7 @@ function earlyScreen(r, data, bodies) {
     earlyStrip(data),
     earlyStandingBox(data),
     h("div", { class: "scroll early", "data-early-of": r.key },
-      h("div", { class: "early-status-wrap" }, h("span", { class: "early-status", role: "status" }, "전에 본 내용이에요. 지금 상태를 확인하고 있어요.")),
+      h("div", { class: "early-status-wrap" }, h("span", { class: "early-status", role: "status" }, answers.get(chatPath(r))?.compact ? "최근 대화 일부예요. 전체 내용을 확인하고 있어요." : "전에 본 내용이에요. 지금 상태를 확인하고 있어요.")),
       word?.ancestors?.length > 0 && unverified(h("div", { class: "ancestry" }, fold(`ancestors/${c.id}`, "앞선 답장 보기",
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p))))),
       startStub,
@@ -5870,6 +5899,8 @@ async function ask(force, heard = false) {
   writtenStop = null;
   const mine = ++turn, r = route(), had = wrote;
   const began = Date.now(), mayStop = (takeBack = new AbortController());
+  foregroundGrace = began + 2500;
+  prefetching?.abort(); // release a shared link for the screen's request
   asking += 1;
   askedAt = began;
   try {
@@ -5880,6 +5911,18 @@ async function ask(force, heard = false) {
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
     const detailReq = r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null;
+    const releaseForeground = (reached) => {
+      if (mine !== turn) return;
+      foregroundGrace = 0;
+      // An early foreground answer releases the grace. Do not leave its
+      // delayed wake behind: after a subsequent network failure that timer
+      // would otherwise restart an offline prefetch queue without new state.
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+      prefetchDue = 0;
+      if (reached) void prefetchNext();
+    };
+    Promise.all([all, detailReq]).then(() => releaseForeground(true), () => releaseForeground(false));
     if (detailReq) {
       // Let /api/state refresh the list and clear stale-action guards independently of slow chat/task detail
       all.then((nextState) => {
@@ -5889,12 +5932,17 @@ async function ask(force, heard = false) {
         state = nextState;
         known = had;
         drawSidebar();
+        // On an identity change, purge immediately but wait for the current
+        // conversation to be confirmed before warming under the new identity.
+        if (!prefetchIdentityPending) scheduleBranches(nextState);
       }).catch(() => {});
     }
     const [next, detail] = await Promise.all([all, detailReq]);
     if (mine !== turn) return newest;
     if (route().key !== r.key) return;
     state = next;
+    revokeOnChange(next);
+    prefetchIdentityPending = false;
     scheduleBranches(next);
     known = had;
     const previousLookup = writtenLookup;

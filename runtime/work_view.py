@@ -135,7 +135,7 @@ class WorkView:
                 continue
             on, by = found
             if (t["holder"] == USER and mine and t["requester"] == USER and t["role"] == "reviewer"
-                    and (self._rests(db, t) or self._over_result(db, t) or not self._review_card(db, t))):
+                    and not self._review_card(db, t)):
                 rows[t["id"]] = row("do", "ask_again", ref, turn, **more)
             elif on == "assistant" and late:
                 rows[t["id"]] = row("do", "unstick", ref, turn, **more)
