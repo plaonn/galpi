@@ -3099,6 +3099,39 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
         return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
 
+    def _completion_state(self, db, c):
+        event = db.execute("SELECT id,at,action FROM events WHERE ref=? AND action IN (?,?) ORDER BY id DESC LIMIT 1",
+                           (f"H-{c['id']}", "사용자 갈래 완료", "사용자 갈래 재개")).fetchone()
+        done = bool(event and event["action"] == "사용자 갈래 완료")
+        return {"completed": done, "version": event["id"] if event else 0, "at": event["at"] if done else None}
+
+    def completion_state(self, ref):
+        """Explicit user completion only; an older archive is not evidence of completion."""
+        return self.s._look(lambda db, now: self._completion_state(db, self._chat(db, ref)))
+
+    def set_completion(self, me, ref, completed, version):
+        """Record a user decision with a compare-and-swap version, without changing work or archive history.
+
+        This primitive is not yet wired to the web or assistant API. Event IDs, unlike timestamps,
+        distinguish multiple changes within the same clock tick.
+        """
+        if me != USER:
+            raise Refused("갈래 완료와 재개는 사용자만 할 수 있습니다.")
+        if type(completed) is not bool or type(version) is not int or version < 0:
+            raise Refused("완료 상태와 확인한 버전을 확인해 주세요.")
+
+        def work(db, now):
+            c = self._chat(db, ref)
+            if c["base"]:
+                raise Refused("기본 대화는 완료할 수 없습니다.")
+            old = self._completion_state(db, c)
+            if version != old["version"]:
+                raise Refused("그 사이 갈래 상태가 바뀌었습니다. 다시 확인해 주세요.")
+            if old["completed"] != completed:
+                self.s._log(db, now, USER, f"H-{c['id']}", "사용자 갈래 완료" if completed else "사용자 갈래 재개", previous=version)
+            return self._completion_state(db, c)
+        return self._run(work)
+
     def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
         """me: the assistant whose conversation it is, or the user. anyway: the user saw what is still going on in it and puts it away all the same.
         Putting away what is away already changes nothing. The user gets `put_away`, which names this one time; with it, opening takes back that time
