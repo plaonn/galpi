@@ -321,95 +321,6 @@ def prepare(db):
         raise
 
 
-QUOTED = re.compile(r"‘[^’\n]*’|“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`|^\s*>.*$", re.M)  # somebody else's words, or what a button says
-# '길게 적었어요', '알게 되면' are no promises, and neither is what one thinks, wishes or does not know.
-MANNER = re.compile(r"(?:길|멀)게(?=[\s.!~]|$)|알게(?=\s*[되돼됐된됩될하해한할합])")
-GUESS = re.compile(r"(?:알|모르|좋|낫|같|맞|쉽|어렵|힘들|없)겠(?=습니다|어요)")
-
-
-def _promised(text):
-    """The sentences that say something will be done later: '…ㄹ게요', '…겠습니다', '…할 예정'."""
-    out = []
-    for part in re.split(r"(?<=[.!?])\s+|\n+", QUOTED.sub(" ", text)):
-        plain = GUESS.sub(" ", MANNER.sub(" ", part))
-        if any((ord(m[1]) - 0xAC00) % 28 == 8 for m in re.finditer(r"([가-힣])[게께](?:요|(?=[\s.!~]|$))", plain)) or re.search(r"겠(?:습니다|어요)|예정(?:입니다|이에요|이야)", plain):
-            out.append(part.strip())
-    return out
-
-
-def promises(text):
-    """Does this say something will be done later? '알겠습니다' alone promises nothing."""
-    return bool(_promised(text))
-
-
-# For words after which the assistant says that nothing is left. These still say otherwise: when, what the user will hear or get, or work that is about to start.
-WHEN = re.compile(r"\d+\s*(?:시|분|일|주|월)|오늘|내일|모레|이따|나중|곧|잠시|금방|바로|다음\s?(?:주|번|에|날)|까지|저녁|아침|오전|오후|주말|[뒤후]에|(?:되|생기|끝나|나오|있으|바뀌|오)면|예정"
-                  r"|알려|알릴|알리|전해|전할|전하|보고(?:하|드|할)|말씀드|공유|연락|보내|보낼|보여|올려|올릴|답(?:변|장)?(?:하|해|할|드)|드릴[게께]|드리겠")
-WORK = re.compile(r"확인|진행|시작|찾|살펴|살피|알아[보볼]|조사|지켜|감시|추적|점검|고치|고칠|고쳐|수정|만들|구현|처리|준비|작업|정리|검토|이어서|계속|(?<![가-힣])(?:할[게께]|하겠)|해\s?(?:볼|보|둘|놓)")
-# It waits for the user to say so, or says what will not be done.
-OFFER = re.compile(r"(?:원하|필요하|괜찮|말씀|알려|정해|골라|고르|불러|승인|수락)[가-힣]{0,3}(?:\s?주)?(?:시|신다)?면(?![가-힣])")
-NEVER = re.compile(r"(?:않|지 말)겠|않을[게께]")
-
-
-def owed(text, sure=False):
-    """The sentences that promise something although nothing is said to be left. sure: only those that say when, or what the user will hear or get."""
-    return [s for s in _promised(text) if not OFFER.search(s) and not NEVER.search(s) and (WHEN.search(s) or not sure and WORK.search(s))]
-
-
-def child_delivery(text, title, child, result):
-    """A single, named destination and the same explicit subject in a final statement. Never match by similarity."""
-    if len(title.strip()) < 2 or title in ("결과", "완료", "보고", "작업", "확인", "갈래", "대화", "새 갈래"):
-        return False
-    destinations = re.findall(r"H-\d+", text)
-    if destinations and destinations != [f"H-{child}"]:
-        return False
-    lines = [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if promises(s)]
-    if len(lines) != 1 or not owed(lines[0], True):
-        return False
-    line = lines[0]
-    if title not in line or not re.search(r"알려|전해|보여|보고|공유|보내|말씀|드리겠|드릴", line):
-        return False
-    if re.search(r"말고|아닌|대신|않겠|다른\s*갈래", line):
-        return False
-    if destinations:
-        if f"H-{child}" not in line:
-            return False
-    elif not re.search(r"(?<![\w])" + re.escape(title) + r"""[’”"'\x60]?\s*(?:갈래|대화)""", line):
-        return False
-    # Discard quoted statements, but a quoted title still names the subject.
-    plain = QUOTED.sub(lambda m: title if m[0][1:-1] == title else " ", result)
-    if promises(result) or re.search(r"[?？]|아직|미완|실패|불가|미정|예정|진행\s*중|나중|남았|남아|보류|대기|못\s*했|않았|아닙|아니|필요|할 계획|할게|할 거|할 것"
-                                     r"|말고|제외|대신|중단|취소|철회|오류|예고|미해결|다시\s*확인|보내겠습니다", plain):
-        return False
-    for part in re.split(r"(?<=[.!?])\s+|\n+", plain):
-        subject, found, statement = part.partition(title)
-        if found and not subject.strip(" -*•#") and re.search(
-                r"(?:완료|완료입니다|(?:완료했|완료됐|완료되었|마쳤|끝냈|끝났|확인했|정리했)(?:습니다|어요|어|다)|결과(?:는|가|:)\s*.+(?:입니다|이에요|예요|였습니다))[.!\s]*$", statement):
-            return True
-    return False
-
-
-# '이 갈래는 일이 끝났으니 보관할게요.' What stands before the verb may only say that something is over; anything not surely that makes it a promise of more.
-PUT_AWAY = re.compile(r"(?:(?:그럼|그러면|이제|이만|우선|일단|바로)\s+)*(?:(?:이|현재|지금|이번)\s?(?:갈래|대화)(?:를|을|는|은)?\s+)?(?:(?:그럼|그러면|이제|이만|우선|일단|바로)\s+)*보관(?:\s?처리)?(?:할[게께]|하겠|해\s?(?:둘|놓을)[게께]|해\s?(?:두|놓)겠)(?:요|습니다|어요)?[\s.!~]*$")
-OVER = re.compile(r"(?:끝났|끝냈|마쳤|완료했|완료됐|완료되었|마무리했|마무리됐|닫혔|닫았|(?<![가-힣])없)(?:고|으니까?|으므로|어서),?$")
-MORE = re.compile(r"내일|모레|이따|나중|잠시|금방|다음\s?(?:주|번|날|에)|\d\s*시|예정|(?<!여)기로|아직|남았|남아|밖에|뿐|말고|필요|해야|알[려리릴]|전[해하할]|보[내낼냈]|올[려리릴]|공유|(?:다른|그|저|하위|상위|위|아래|옆)\s?(?:갈래|대화)|(?:갈래|대화)(?:들|방들)")
-
-
-def puts_away(text, chat):
-    """Is the only thing these words promise that this very conversation (H-…) is put away? Rather no than wrongly yes."""
-    said = _promised(text)
-    if not said or len(text) > 1000 or QUOTED.search(text) or MORE.search(text) or set(re.findall(r"H-\d+", text.upper())) - {chat}:
-        return False
-    for s in said:
-        end = PUT_AWAY.search(s)
-        before = end and s[:end.start()].split()
-        if not end or before and not OVER.search(before[-1]) or any(re.search(r"(?:[고서며면뒤후러]|다음|동시에),?$", w) and not OVER.search(w) for w in before):
-            return False
-        if re.search(r"(?<!이 )(?<!이번 )(?<!현재 )(?<!지금 )(?<!이)(?<!H-\d )(?:갈래|대화)", s[:end.start()]):
-            return False
-    return True
-
-
 def first_line(text):
     line = re.split(r"(?<=[.!?])\s", text.strip().split("\n")[0])[0].rstrip(".!? ")
     return line if len(line) <= 40 else line[:40].strip() + "…"
@@ -674,8 +585,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 db.execute("UPDATE chats SET title=?,auto=? WHERE id=?", (name, auto, chat))
 
     def _old_name(self, db, chat):
-        """A name an assistant gives is kept and shown even where it says nothing ('좋아'). Clearing a warning takes a branch's name as proof, and nothing
-        changes there: {title, auto} as the branch would stand had such a name been passed over or held only for now, or None where both are the same."""
+        """Read the historical naming state used to preserve branch naming and old audit compatibility."""
         e = db.execute("SELECT data FROM events WHERE ref=? AND action=? ORDER BY id DESC LIMIT 1", (f"H-{chat}", OLD_NAME)).fetchone()
         had = json.loads(e["data"]) if e else {}
         return had if had.get("title") else None
@@ -903,14 +813,14 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         self._name(db, chat["id"], title, auto, excerpt=typed, explicit=explicit)
         return ident
 
-    def _message(self, m, db=None):
+    def _message(self, m, db):
         out = {"id": m["id"], "from": m["sender"], "text": m["text"], "at": stamp(m["at"])}
         if m["task"]:
             out["task"] = f"T-{m['task']}"
         if m["contact"]:
             out["contact"] = f"C-{m['contact']}"
-        active = m["loose"] and (db is None or db.execute(f"SELECT 1 FROM messages m WHERE m.id=? AND {ct.ACTIVE_WARNING}", (m["id"],)).fetchone())
-        return out | ({"asks_about": m["about"]} if m["about"] else {}) | ({"how": m["how"]} if m["how"] else {}) | ({"loose": True} if active else {}) | ({"legacy_warning": True} if db is not None and m["loose"] and not active else {})
+        active = m["loose"] and db.execute(f"SELECT 1 FROM messages m WHERE m.id=? AND {ct.ACTIVE_WARNING}", (m["id"],)).fetchone()
+        return out | ({"asks_about": m["about"]} if m["about"] else {}) | ({"how": m["how"]} if m["how"] else {}) | ({"loose": True} if active else {}) | ({"legacy_warning": True} if m["loose"] and not active else {})
 
     def _decision(self, d):
         """status: open, asking (it rests until the assistant answers what the user asked back), made, expired (the user talked on), withdrawn, replaced, ended (with its task)."""
@@ -1783,45 +1693,6 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             return {"total": db.execute(f"SELECT COUNT(*) {mine}", (me,)).fetchone()[0], "warnings": out} | ({"before": out[-1]["message"]} if len(rows) > WARNINGS else {})
         return self.s._look(work)
 
-    def _child_result(self, db, warning, result):
-        """Validate just the supplied message. Neither opening a branch nor reading as its assistant is necessary."""
-        source, child = warning["chat"], result["chat"]
-        c = db.execute("SELECT * FROM chats WHERE id=? AND parent=? AND who=? AND NOT base",
-                       (child, source, warning["sender"])).fetchone()
-        if not c or not c["anchor"] or self._moved(db, child):
-            return False
-        anchor = self._origin(db, c)
-        if not anchor or anchor["chat"] != source or anchor["who"] != warning["sender"]:
-            return False
-        name = (self._old_name(db, child) or c)["title"]
-        if anchor["id"] != warning["id"]:
-            previous = db.execute("SELECT id FROM messages WHERE chat=? AND id<? ORDER BY id DESC LIMIT 1",
-                                  (source, warning["id"])).fetchone()
-            if (anchor["sender"] != USER or not previous or previous[0] != anchor["id"] or anchor["contact"] or anchor["about"]
-                    or anchor["how"] != "answered" or anchor["handled_at"] != warning["at"] or name not in anchor["text"]):
-                return False
-        if not child_delivery(warning["text"], name, child, result["text"]):
-            return False
-        if not re.search(r"H-\d+", warning["text"]) and any(
-                (self._old_name(db, o["id"]) or o)["title"] == name for o in db.execute("SELECT id,title FROM chats WHERE parent=? AND id<>?", (source, child))):
-            return False  # a branch name alone must identify one destination
-        if (result["at"] < warning["at"] or result["about"] or result["sender"] != c["who"]
-                or self._said_loose(db, result["id"]) or self._unanswered(db, child)):
-            return False
-        if result["contact"] and not db.execute("SELECT 1 FROM contacts WHERE id=? AND actor=? AND kind='notice' AND status='sent'",
-                                                 (result["contact"], c["who"])).fetchone():
-            return False
-        if result["task"]:
-            t = self.s._task(db, result["task"])
-            if not t or t["chat"] != child or t["worker"] != c["who"] or t["result"] not in ("completed", "accepted"):
-                return False
-        # A newer exchange, unanswered words, or a user restoration makes the old proof unsafe to reuse.
-        return not (db.execute("SELECT 1 FROM messages WHERE chat=? AND (id>? OR loose OR (sender=? AND handled_at IS NULL))",
-                               (child, result["id"], USER)).fetchone()
-                    or db.execute("SELECT 1 FROM messages WHERE chat=? AND sender=? AND id>? AND handled_at IS NULL",
-                                  (source, USER, warning["id"])).fetchone()
-                    or db.execute("SELECT 1 FROM loose_log WHERE message=? AND how='again' AND at>=?",
-                                  (warning["id"], result["at"])).fetchone())
 
     def settle_warning(self, me, message, seen, how, reason, work="", said=None, contract=None):
         """Settle an active warning with the required typed or user-restored evidence, preserving words, tasks and audit history."""
@@ -1903,46 +1774,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             ct.require(t["state"] == "closed" and t["result"] in ("accepted", "completed")
                        and t["closed_at"] > (last["at"] if last else m["at"]), why)
 
-    def _legacy_proof(self, db, now, me, m, how, work, kind, ref, said, later, child):
-        # A typed receipt is bound to its own promise. A legacy warning supplies no such binding.
-        if said is not None and (not later or later["loose"] or ct.receipt(db, later["id"]) or owed(later["text"])
-                                 or child and (how != "done" or not self._child_result(db, m, later))):
-            raise Refused("said에는 이 대화에서 그 뒤에 내가 한 말, 또는 직접 연결된 하위 갈래에서 알린 완료 결과(done)만 적어 주세요. 나중에 하겠다는 말은 근거가 되지 않습니다.")
-        t = self.s._row(db, "tasks", ref, "T") if work.strip() and kind == "T" else None
-        if t and (t["worker"] != me or ct.plan_for(db, t["id"])):
-            raise Refused("구형 경고에는 내가 맡은 작업만 근거로 쓸 수 있습니다. 새 계약의 작업은 원래 경고에 연결하세요.")
-        if how == "tracked":
-            going = t and t["state"] == "open" and (t["holder"] == USER or t["holder"] == me and t["acked_at"] is not None and (t["next_check"] or 0) > now)
-            if not going and not self._watched(db, now, me, work):
-                raise Refused("work에는 지금 내가 맡고 있고 다음 확인 시각이 남은 작업(T-)이나 내가 정상으로 돌리는 추적(W-)을 적어 주세요. 시각이 지났으면 먼저 add_note나 report_check로 이어 가세요.")
-        elif how == "done" and ref and kind == "H" and work.strip():
-            self._put_away(db, m, ref)
-        elif how == "done":
-            over = t and t["state"] == "closed" and t["result"] not in ("not_completed", "cancelled") and (t["closed_at"] >= m["at"] or not owed(m["text"], True))
-            if not over and not later:
-                raise Refused("끝났다는 근거가 필요합니다. work에 이 말 뒤에 끝난 내 작업(T-)을, 또는 said에 결과를 알린 내 메시지 번호를 적어 주세요."
-                              + (f" 이 갈래를 보관하겠다는 말뿐이고 그 뒤에 보관했으면 work에 H-{m['chat']}을 적으면 됩니다." if puts_away(m["text"], f"H-{m['chat']}") else ""))
-        else:
-            if work.strip():
-                raise Refused("맡은 일이 있으면 how를 tracked나 done으로 하세요.")
-            if db.execute("SELECT 1 FROM loose_log WHERE message=? AND how='again'", (m["id"],)).fetchone():
-                raise Refused("사용자가 다시 살펴보라고 되돌린 말입니다. 실제 작업에 연결하거나 끝난 근거를 적어 주세요.")
-            if owed(m["text"], True) and not later:
-                raise Refused("시각이나 사용자가 받을 것을 말해 약속으로 읽힙니다. 할 일이면 맡은 뒤 tracked로 연결하세요. 정말 아니면 그 대화에서 사용자에게 바로잡아 말하고, 그 메시지 번호를 said에 적어 주세요.")
 
-    def _put_away(self, db, m, ref):
-        """Refuses unless a warning's words promised only to put their own conversation away, and that is what happened since. Nothing else is settled by it."""
-        if ref != f"H-{m['chat']}" or not puts_away(m["text"], ref):
-            raise Refused("갈래 번호는 바로 그 갈래를 보관하겠다는 말뿐일 때만 근거가 됩니다. 다른 약속이 함께 있으면 그 일의 작업(T-)이나 결과를 알린 메시지(said)를 적어 주세요.")
-        away = db.execute("SELECT archived_at FROM chats WHERE id=?", (m["chat"],)).fetchone()[0]
-        if away is None or away < m["at"]:
-            raise Refused("이 갈래는 지금 보관되어 있지 않습니다. 다시 열렸으면 까닭을 먼저 확인해 주세요.")
-        again = db.execute("SELECT MAX(at) FROM loose_log WHERE message=? AND how='again'", (m["id"],)).fetchone()[0]
-        if again is not None and again >= away:
-            raise Refused("이 보관을 본 뒤에 사용자가 다시 살펴보라고 되돌린 말입니다. 실제로 남은 일이 무엇인지 먼저 확인해 주세요.")
-        if any(t["state"] == "open" and not self._quiet(db, t) for t in self._in(db, m["chat"])) or db.execute(
-                "SELECT 1 FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL", (m["chat"], USER)).fetchone():
-            raise Refused("이 갈래에 끝나지 않은 작업이나 답하지 않은 말이 있어 보관만으로는 정리할 수 없습니다.")
 
     def flag(self, ident):
         """The user puts a warning back that an assistant settled or kept from showing."""

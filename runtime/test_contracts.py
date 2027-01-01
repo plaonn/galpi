@@ -7,7 +7,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from chat import Chats, promises
+from chat import Chats
 from store import Refused
 from test_chat import ChatCase
 import test_ui
@@ -510,7 +510,6 @@ class Warnings(ChatCase):
 
     def test_shadow_language_cannot_authorize_or_block(self):
         for text in ("I'll send it.", "내일 전달"):
-            self.assertFalse(promises(text))
             self.promise(text=text)
         self.assertEqual(self.c.warnings("elm")["total"], 2)
         h, m = self.say("문법")

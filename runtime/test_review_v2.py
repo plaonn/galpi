@@ -152,7 +152,7 @@ class Boundary(CardCase):
             m, _ = self.words("이것도", cards=[])
             self.c.read(self.h, me="elm")
             out = self.c.reply("elm", self.h, [m], "내일 고칠게요.", "answered")
-            self.assertIn("flagged", out)
+            self.assertNotIn("flagged", out)
             self.assertEqual((self.s.get(t)["state"], self.s.get(t)["holder"]), ("open", "user" if held_by_user else "elm"))
             self.assertTrue(self.terms(t)["pending_inputs"])
             if not held_by_user:
@@ -219,24 +219,24 @@ class Boundary(CardCase):
         self.classify(t)
         mid, _ = self.words("다른 질문", task=t, cards=[])
         self.c.read(self.h, me="elm")
-        hint = self.c.reply("elm", self.h, [mid], "내일 알려드릴게요.", "answered", nothing_left=True)["flagged"]["message"]
+        self.c.reply("elm", self.h, [mid], "내일 알려드릴게요.", "answered", nothing_left=True)
+        hint = self.c.show(self.h)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (hint,))
+            db.commit()
         self.classify(t)
         self.assertFalse(self.look(lambda db: db.execute(
             f"SELECT 1 FROM messages m WHERE id=? AND {contracts.BLOCKING_WARNING}", (hint,)).fetchone()))
         other = self.work("따로")
-        self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
         self.c.flag(hint)
         self.classify(t)
-        with patch.object(chat, "owed", side_effect=AssertionError):
-            self.refused("약속", self.report, t)
-            self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
-            self.report(t)
+        self.refused("약속", self.report, t)
+        self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
+        self.report(t)
 
     def test_no_live_language_classifier(self):
         t = self.work(ask="보고서 원문 «검수 필요»")
-        with (patch.object(migration, "says", side_effect=AssertionError),
-              patch.object(chat, "promises", side_effect=AssertionError),
-              patch.object(chat, "owed", side_effect=AssertionError)):
+        with patch.object(migration, "says", side_effect=AssertionError):
             self.classify(t)
             self.assertFalse(self.terms(t)["pending_inputs"])
             self.report(t)

@@ -1,7 +1,26 @@
 """Synthetic regression coverage for diagnostic provenance."""
 from contextlib import closing
+import ast
+import inspect
+import unittest
+from pathlib import Path
 from store import Refused
 from test_chat import ChatCase
+
+
+class SourceBoundary(unittest.TestCase):
+    def test_message_projection_always_receives_database(self):
+        tree = ast.parse(Path(inspect.getfile(__import__('chat'))).read_text())
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Attribute) and node.func.attr == '_message']
+        self.assertTrue(calls)
+        self.assertTrue(all(len(node.args) >= 2 or any(k.arg == 'db' for k in node.keywords) for node in calls))
+
+    def test_retired_warning_classifiers_have_no_runtime_definitions(self):
+        tree = ast.parse(Path(inspect.getfile(__import__('chat'))).read_text())
+        definitions = {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.assertFalse(definitions & {'promises', 'owed', '_promised', 'child_delivery', 'puts_away',
+                                        '_legacy_proof', '_put_away', '_child_result'})
 
 class DiagnosticProvenance(ChatCase):
     def answer(self, text, **options):
@@ -34,6 +53,9 @@ class DiagnosticProvenance(ChatCase):
         m = next(m for m in self.c.show(h)['messages'] if m['id'] == mid)
         self.assertTrue(m['legacy_warning'])
         self.assertNotIn('loose', m)
+        with self.assertRaises(Refused):
+            self.c.read(h, me='lark')
+        self.assertEqual(self.c.warnings('lark')['total'], 0)
         self.assertEqual(before, self.rows())
         self.c.flag(mid)
         self.assertEqual(self.c.warnings('elm')['total'], 1)

@@ -544,7 +544,7 @@ class Invariance(Two):
 # authority: decides or vetoes a record. routing: which tasks are asked. warning: promises without work. naming: titles. same: recognises the same words.
 # search, display: look_back and search match, or only cut. syntax: numbers, tokens and file names, not anybody's words. migration: one finished cleanup.
 INVENTORY = """
-authority chat.py:<module>  re.compile*18
+authority chat.py:<module>  re.compile*8
 authority chat.py:Chats._check_quote_message  call:_is_quoted_span*1 compare*1
 authority chat.py:Chats._instruction_target  call:_has_task_id*1
 authority chat.py:Chats._message_bound_to_task  call:_mentioned_task_ids*1
@@ -569,15 +569,7 @@ routing   chat.py:Chats.say.work  call:_command_target*1 call:_mentioned_task_id
 routing   chat.py:Chats.say_on_task.work  call:_mentioned_task_ids*1
 warning   chat.py:Chats.change.work  call:means*1
 warning   chat.py:Chats.open.work  call:means*1
-warning   chat.py:Chats._child_result  call:child_delivery*1 compare*1 re.search*1
-warning   chat.py:Chats._legacy_proof  call:owed*3 call:puts_away*1
-warning   chat.py:Chats._put_away  call:puts_away*1
 warning   chat.py:Chats.reply.work  call:means*1
-warning   chat.py:_promised  GUESS.sub*1 MANNER.sub*1 QUOTED.sub*1 re.finditer*1 re.search*1 re.split*1
-warning   chat.py:child_delivery  QUOTED.sub*1 call:owed*1 call:promises*2 compare*2 re.findall*1 re.search*5 re.split*2
-warning   chat.py:owed  NEVER.search*1 OFFER.search*1 WHEN.search*1 WORK.search*1 call:_promised*1
-warning   chat.py:promises  call:_promised*1
-warning   chat.py:puts_away  MORE.search*1 OVER.search*2 PUT_AWAY.search*1 QUOTED.search*1 call:_promised*1 re.findall*1 re.search*2 str.upper*1
 naming    chat.py:Chats._nameless  call:means*1
 naming    chat.py:Chats.give_message.work  call:first_line*1
 naming    chat.py:first_line  re.split*1
@@ -638,7 +630,7 @@ NOT_ABOUT_WORDS = {"admin.py", "backup_files.py", "grants.py", "images.py", "loo
                    "version_info.py"}
 BODY_KEYS = {"text", "quote", "full_text", "source_text"}
 BODY_NAMES = BODY_KEYS | {"words", "line", "part"}
-JUDGES = {"promises", "_promised", "owed", "child_delivery", "puts_away", "first_line", "means", "preview", "subject", "_command_target", "_exact_command",
+JUDGES = {"first_line", "means", "preview", "subject", "_command_target", "_exact_command",
           "_has_task_id", "_mentioned_task_ids", "_is_quoted_span", "norm"}
 REGEX = {"search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split", "compile"}
 STRING = {"startswith", "endswith", "find", "rfind", "index", "count", "casefold", "lower", "upper"}

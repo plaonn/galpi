@@ -3,7 +3,7 @@ import json
 import sqlite3
 import threading
 import unittest
-from chat import NAME_IT, NAME_WELL, Chats, means, owed, promises, puts_away
+from chat import NAME_IT, NAME_WELL, Chats, means
 from hooks import Hooks
 from store import Refused, Store, USER
 from test_store import HOUR, Case
@@ -94,11 +94,6 @@ class HiddenAssistants(ChatCase):
 
 
 class Words(ChatCase):
-    def test_what_counts_as_a_promise(self):
-        for text in ("6시에 알려드릴게요.", "정리해 볼게", "확인하겠습니다", "내일 보낼 예정입니다", "곧 할께요"):
-            self.assertTrue(promises(text), text)
-        for text in ("알겠습니다.", "이렇게 바뀌었어요", "네, 끝났어요", "회의는 4시예요", "어떻게 할까요?"):
-            self.assertFalse(promises(text), text)
 
     def test_wording_never_refuses_an_answer_it_only_warns(self):
         chat, m = self.say("6시에 알려줘")
@@ -167,15 +162,6 @@ class Warnings(ChatCase):
         with closing(self.s._connect()) as db:
             return [tuple(r) for r in db.execute("SELECT message,actor,how,reason,ref FROM loose_log ORDER BY id")]
 
-    def test_which_words_say_otherwise_although_nothing_is_left(self):
-        for text in self.REAL:
-            self.assertTrue(promises(text) and owed(text), text)
-        for text in ("필요하시면 비교표를 만들어 드릴게요.", "말씀해 주시면 바로 고치겠습니다", "그 기준으로 이해하겠습니다.", "두 카드는 그대로 두겠습니다", "새 작업은 만들지 않겠습니다.", "앞으로 참고하겠습니다"):
-            self.assertTrue(promises(text), text)  # without saying so it is still asked about
-            self.assertFalse(owed(text), text)
-        for text in ("이렇게 나누면 좋겠습니다.", "아직 잘 모르겠습니다", "설명을 길게 적었어요", "보관해도 알게 됩니다", "‘6시에 알려드릴게요’라고 쓰면 표시가 남아요", "> 확인하겠습니다\n이 말은 이미 처리했어요"):
-            self.assertFalse(promises(text), text)
-        self.assertEqual(owed("이미 고쳤어요. 필요하면 되돌릴게요. 결과는 저녁에 알려드릴게요."), ["결과는 저녁에 알려드릴게요."])
 
     def test_saying_that_nothing_is_left_is_believed_unless_the_words_say_otherwise(self):
         for text in self.REAL + ("두 카드는 그대로 두겠습니다.",):
@@ -285,14 +271,6 @@ class Warnings(ChatCase):
         _, m, _ = self.insist(text, who, chat)
         return chat, m
 
-    def test_which_words_only_put_their_own_conversation_away(self):
-        for text in (self.DONE, "보관할게요.", "이제 이 갈래를 보관하겠습니다.", "작업이 끝났으니 이 대화는 보관해 둘게요!", "수락하셨네요. 남은 일이 없으니 보관할게", "H-6 갈래는 다 끝났으니 보관할게요."):
-            self.assertTrue(puts_away(text, "H-6"), text)
-        for text in ("", "이 갈래는 끝났어요.", "결과를 정리하고 보관할게요.", "결과를 정리해서 보관할게요.", "확인한 뒤 보관할게요.", "확인 후 보관할게요.", "끝나면 보관할게요.", "내일 보관할게요.", "6시에 보관할게요.", "알려드리고 보관할게요.",
-                     "보관할게요. 결과는 확인하겠습니다.", "보관하고 결과를 확인하겠습니다.", "보관할게요. 결과는 내일 드려요.", "결과는 따로 알려드리기로 했고 다 끝났으니 보관할게요.", "하위 갈래를 보관할게요.", "하위 갈래의 일은 끝났으니 보관할게요.", "여행 갈래를 보관할게요.",
-                     "이 갈래들을 보관할게요.", "이 갈래도 보관할게요.", "H-7이 끝났으니 보관할게요.", "‘여행’ 보관할게요.", "이 파일을 보관할게요.", "자료 보관할게요.", "보관하지 않을게요.", "남은 건 하나밖에 없으니 보관할게요.", "검수가 아직 안 끝났고 보관할게요.",
-                     "정리할게요.", "이 갈래를 닫을게요.", "작업은 남았고 이 갈래는 보관할게요.", "동의하시면 보관할게요.", "보관할게요. " + "가" * 1000, "끝났고 " * 300 + "보관할게요"):
-            self.assertFalse(puts_away(text, "H-6"), text)
 
     def test_putting_the_branch_away_settles_only_the_words_that_said_so(self):
         for by, more in (("elm", {}), ("user", {"anyway": True})):
