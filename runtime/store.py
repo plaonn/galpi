@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS runs(
  last_ok INTEGER, last_try INTEGER, last_error TEXT, gaps TEXT NOT NULL DEFAULT '[]',
  ended_at INTEGER, end_reason TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS one_live_run ON runs(watch) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS runs_by_watch ON runs(watch, id DESC);
 CREATE TABLE IF NOT EXISTS contacts(
  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL CHECK(kind IN ('question','notice')),
  about TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, ref TEXT, actor TEXT NOT NULL, at INTEGER NOT NULL,

@@ -3797,6 +3797,33 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         c = self._chat(db, row["id"])
         return {"provisional": True} if not c["base"] and (c["auto"] == 3 or self._nameless(c)) else {}
 
+    def reference_titles(self, ref, ids):
+        """Only titles in the current conversation's registered, visible assistant scope."""
+        if (not re.fullmatch(r"H-[1-9]\d{0,11}", ref) or not isinstance(ids, list) or len(ids) > 32
+                or any(not isinstance(x, str) or not re.fullmatch(r"[TW]-[1-9]\d{0,11}", x) for x in ids)):
+            return {"refs": []}
+        members = set(self.s.members())
+
+        def work(db, now):
+            row = db.execute("SELECT who FROM chats WHERE id=?", (int(ref[2:]),)).fetchone()
+            if not row or row["who"] not in members or db.execute("SELECT 1 FROM hidden_assistants WHERE who=?", (row["who"],)).fetchone():
+                return {"refs": []}
+            owner, out = row["who"], []
+            for ident in dict.fromkeys(ids):
+                n = int(ident[2:])
+                if ident[0] == "T":
+                    found = db.execute("SELECT title FROM tasks WHERE id=? AND worker=?", (n, owner)).fetchone()
+                else:
+                    found = db.execute("SELECT w.title FROM watches w WHERE w.id=? AND w.requester=? AND "
+                                       "(SELECT r.owner FROM runs r WHERE r.watch=w.id ORDER BY r.id DESC LIMIT 1)=?", (n, owner, owner)).fetchone()
+                if found:
+                    out.append({"id": ident, "title": found["title"]})
+            return {"refs": out}
+
+        result = self.s._look(work)
+        # Registration can change outside the record transaction: fail closed if it changed during the read.
+        return result if set(self.s.members()) == members else {"refs": []}
+
     def show(self, ref, since=None):
         """The latest 300 messages, or as far back as `since` with a few before it."""
         self._ready()  # before the transaction: what may be shown of sent files depends on it
