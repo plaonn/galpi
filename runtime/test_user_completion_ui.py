@@ -178,3 +178,29 @@ class CompletionWeb(Page):
         self.assertEqual(page.evaluate("location.hash"), f"#chat/{start['chat']}/{start['id']}")
         page.locator(".went").get_by_role("button", name="실행 취소").click()
         page.wait_for_function("id => location.hash === '#chat/' + id", arg=branch)
+
+    def test_completed_parent_keeps_child_visible(self):
+        ids = self.grow("상위", ("하위", "상위"))
+        page = self.browser.new_page(viewport={"width": 1200, "height": 850})
+        page.goto(self.url + "#chats")
+        parent = page.locator(".branch-row", has=page.locator("strong", has_text="상위"))
+        parent.hover()
+        parent.locator(".row-more").click()
+        page.get_by_role("menuitem", name="완료하기").click()
+        page.locator("dialog").get_by_text("하위 갈래 1개는 그대로 남아요.").wait_for()
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
+        page.locator(".went").get_by_text("하위 갈래가 열려 있어 목록에 남아요").wait_for()
+        page.locator(".branch-row", has=page.locator("strong", has_text="하위")).wait_for()
+        self.assertFalse(self.c.completion_state(ids["하위"])["completed"])
+
+    def test_reopen_when_legacy_archive_and_completion_overlap(self):
+        branch = self.grow("겹친 갈래")["겹친 갈래"]
+        self.c.set_completion("user", branch, True, 0)
+        self.c.change("user", branch, archived=True)
+        page = self.browser.new_page(viewport={"width": 1200, "height": 850})
+        page.goto(self.url + "#chat/" + branch)
+        page.get_by_role("button", name="다시 열기").click()
+        page.locator(".composer").wait_for()
+        shown = self.c.show(branch)["chat"]
+        self.assertFalse(shown["archived"])
+        self.assertFalse(shown["completion"]["completed"])

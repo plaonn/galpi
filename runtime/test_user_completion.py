@@ -184,6 +184,17 @@ class UserCompletion(ChatCase):
         self.assertTrue(self.state()["completed"])
         self.refused("바뀌", self.c.set_completion, USER, self.branch, False, done["version"])
 
+    def test_resume_clears_concurrent_legacy_archive_with_current_version(self):
+        message = self.c.read(self.branch)["waiting"][0]["id"]
+        done = self.c.set_completion(USER, self.branch, True, 0)
+        self.c.change(USER, self.branch, archived=True, unanswered=[message], seen=message)
+        current = self.state()
+        self.refused("바뀌", self.c.set_completion, USER, self.branch, False, done["version"])
+        resumed = self.c.set_completion(USER, self.branch, False, current["version"])
+        self.assertFalse(resumed["completed"])
+        self.assertFalse(self.c.show(self.branch)["chat"]["archived"])
+        self.assertEqual(self.c.read(self.branch)["waiting"][0]["id"], message)
+
     def test_project_lists_completion_as_past_without_changing_archive(self):
         project = self.c.project("elm", "합성 프로젝트")["id"]
         branch = self.c.start("elm", "합성 일", project=project)["id"]

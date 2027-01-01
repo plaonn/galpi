@@ -40,7 +40,7 @@ class AgreedSidebar(SidebarBase):
                 self.assertEqual(page.evaluate(STABILITY), before)
                 self.assertEqual(r.locator('.row-acts > button').evaluate_all('(xs) => xs.filter(x => x.checkVisibility({opacityProperty:true})).map(x => x.className)'), ['sprout', 'put', 'row-more'])
             r.locator('.row-more').press('Enter')
-            self.assertEqual(page.locator('.row-menu:popover-open [role=menuitem]').all_inner_texts(), ['새 갈래 시작하기', '보관하기', 'Pin 하기'])
+            self.assertEqual(page.locator('.row-menu:popover-open [role=menuitem]').all_inner_texts(), ['새 갈래 시작하기', '완료하기', 'Pin 하기'])
             page.keyboard.press('Escape')
         pin = row('합성 하위').locator('.pin-button')
         pin.focus()
@@ -76,7 +76,7 @@ class AgreedSidebar(SidebarBase):
             more = r.locator('.row-more')
             more.focus()
             more.press('Enter')
-            self.assertEqual(page.locator('.row-menu:popover-open [role=menuitem]').all_inner_texts(), ['새 갈래 시작하기', '보관하기', 'Pin 해제'])
+            self.assertEqual(page.locator('.row-menu:popover-open [role=menuitem]').all_inner_texts(), ['새 갈래 시작하기', '완료하기', 'Pin 해제'])
             out = os.environ.get('GALPI_SYNTHETIC_SCREENSHOTS')
             if out:
                 Path(out).mkdir(parents=True, exist_ok=True)

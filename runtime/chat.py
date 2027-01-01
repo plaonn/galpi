@@ -3141,7 +3141,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                                  if not self._written(db, m)]
             return {"completion": self._completion_state(db, c), "witness": self._completion_witness(db, c, members),
                     "waiting": [self._message(m) for m in held["words"]], "questions": held["questions"],
-                    "tasks": len(held["tasks"]), "below": len(held["below"])}
+                    "tasks": len(held["tasks"]), "tracking": len(held["tracking"]), "below": len(held["below"])}
         return self.s._look(read)
 
     def set_completion(self, me, ref, completed, version, witness=None):
@@ -3164,6 +3164,9 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("그 사이 갈래 상태가 바뀌었습니다. 다시 확인해 주세요.")
             if witness is not None and witness != self._completion_witness(db, c):
                 raise Refused("그 사이 새 소식이 있어 갈래를 완료하지 않았습니다. 다시 확인해 주세요.")
+            if not completed and old["completed"] and c["archived_at"]:
+                db.execute("UPDATE chats SET archived_at=NULL WHERE id=?", (c["id"],))
+                self.s._log(db, now, USER, f"H-{c['id']}", "기존 보관 상태 변경", archived=False, previous_at=c["archived_at"])
             if old["completed"] != completed:
                 self.s._log(db, now, USER, f"H-{c['id']}", "사용자 갈래 완료" if completed else "사용자 갈래 재개", previous=version)
             return self._completion_state(db, c)

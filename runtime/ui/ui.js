@@ -2621,16 +2621,18 @@ function putAway(button, c, returnTo = null) {
   const keys = byKeys(), first = button.dataset.more ? ["more", "put"] : ["put", "more"]; // the menu button, when it was chosen there
   const back = () => keys && dialog.addEventListener("close", () => (inList(first[0], c.id)?.checkVisibility() ? inList(first[0], c.id) : inList(first[1], c.id))?.focus(), { once: true });
   return send(button, () => Promise.all([api(`completion/${c.id}`), api(`chats/${c.id}`)]), ([preview, data]) => {
+    const busy = own(data).busy.filter((t) => !t.quiet);
     openDialog("이 갈래를 완료할까요?", "완료", [
-      preview.waiting.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${preview.waiting.length}`), h("ul", {}, preview.waiting.map((m) => h("li", {}, m.text)))),
+      preview.waiting.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${preview.waiting.length}`), h("ul", {}, preview.waiting.map((m) => h("li", {}, h("span", { class: "said" }, m.text))))),
       data.questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${data.questions.length}개`), h("ul", {}, data.questions.map((q) => h("li", {}, q.about)))),
       data.decisions.some((d) => d.open) && h("div", { class: "warning" }, h("b", {}, "아직 정하지 않은 결정"), h("ul", {}, data.decisions.filter((d) => d.open).map((d) => h("li", {}, d.title)))),
       data.results.some((r) => r.live) && h("div", { class: "warning" }, h("b", {}, "확인할 결과"), h("ul", {}, data.results.filter((r) => r.live).map((r) => h("li", {}, r.summary)))),
-      own(data).busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `진행 중인 작업 ${own(data).busy.length}개`), h("ul", {}, own(data).busy.map((t) => h("li", {}, t.title, badge(t))))),
+      busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `진행 중인 작업 ${busy.length}개`), h("ul", {}, busy.map((t) => h("li", {}, t.title, badge(t))))),
       preview.below > 0 && h("p", { class: "dim" }, `하위 갈래 ${preview.below}개는 그대로 남아요.`),
       h("p", { class: "dim" }, "완료해도 답과 확인을 기다리는 항목은 그대로 남아요. 언제든 다시 이어갈 수 있어요.")],
-    () => api(`completion/${c.id}`, { completed: true, version: preview.completion.version, witness: preview.witness }),
-    (out) => wentAway(c, out, keys, preview.waiting.length, returnTo));
+    () => api(`completion/${c.id}`, { completed: true, version: preview.completion.version, witness: preview.witness }).catch((err) => { if (err.told) dialog.close(); throw err; }),
+    (out) => wentAway(c, { ...out, below: preview.below, tracking: preview.tracking }, keys, preview.waiting.length, returnTo), "",
+    preview.waiting.length ? ["대화 보기", () => { location.hash = chatHash(c.id, preview.waiting[0].id); }] : null);
     back();
   });
 }
@@ -3968,7 +3970,7 @@ function chatScreen(data, route, bodies) {
     }
   };
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
-    : isAway(c) ? h("p", { class: "foot-note" }, c.archived ? "보관한 갈래예요." : "완료한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => c.archived ? api(`chats/${c.id}`, { archived: false }) : api(`completion/${c.id}`, { completed: false, version: c.completion.version })), "small"))
+    : isAway(c) ? h("p", { class: "foot-note" }, c.archived ? "보관한 갈래예요." : "완료한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => c.completion?.completed ? api(`completion/${c.id}`, { completed: false, version: c.completion.version }) : api(`chats/${c.id}`, { archived: false })), "small"))
       : h("footer", { class: "foot" }, about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", "aria-label": "작업 표시 빼기", onclick: () => { talkingOf.delete(c.id); draw(true); } }, "×")),
         selected && h("div", { class: "tag replying", role: "status" }, replyLink(c.id, selected),
           h("button", { type: "button", "aria-label": "답장 취소", onclick: () => selectReply(c.id, null) }, "×")),
