@@ -2624,6 +2624,8 @@ function putAway(button, c, returnTo = null) {
     openDialog("이 갈래를 완료할까요?", "완료", [
       preview.waiting.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${preview.waiting.length}`), h("ul", {}, preview.waiting.map((m) => h("li", {}, m.text)))),
       data.questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${data.questions.length}개`), h("ul", {}, data.questions.map((q) => h("li", {}, q.about)))),
+      data.decisions.some((d) => d.open) && h("div", { class: "warning" }, h("b", {}, "아직 정하지 않은 결정"), h("ul", {}, data.decisions.filter((d) => d.open).map((d) => h("li", {}, d.title)))),
+      data.results.some((r) => r.live) && h("div", { class: "warning" }, h("b", {}, "확인할 결과"), h("ul", {}, data.results.filter((r) => r.live).map((r) => h("li", {}, r.summary)))),
       own(data).busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `진행 중인 작업 ${own(data).busy.length}개`), h("ul", {}, own(data).busy.map((t) => h("li", {}, t.title, badge(t))))),
       preview.below > 0 && h("p", { class: "dim" }, `하위 갈래 ${preview.below}개는 그대로 남아요.`),
       h("p", { class: "dim" }, "완료해도 답과 확인을 기다리는 항목은 그대로 남아요. 언제든 다시 이어갈 수 있어요.")],

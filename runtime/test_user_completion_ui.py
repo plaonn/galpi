@@ -106,6 +106,7 @@ class CompletionWeb(Page):
         message = self.c.read(branch)["waiting"][-1]["id"]
         task = self.c.reply("elm", branch, [message], "맡을게요", "taking", "합성 작업", "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
         question = self.c.contact("elm", "question", "합성 공개 여부", "공개할까요?", task, asks="permission")["contact"]
+        decision = self.c.propose("elm", task, "합성 권한 결정", ["허용", "거절"], "", "합성 확인", "permission", effects=["grant", "deny"])["decision"]["id"]
         page = self.browser.new_page(viewport={"width": 1200, "height": 850})
         page.goto(self.url + "#chats")
         row = page.locator(".branch-row", has=page.locator("strong", has_text="확인 갈래"))
@@ -114,10 +115,12 @@ class CompletionWeb(Page):
         page.get_by_role("menuitem", name="완료하기").click()
         dialog = page.locator("dialog")
         dialog.get_by_text("합성 공개 여부").wait_for()
+        dialog.get_by_text("합성 권한 결정").wait_for()
         dialog.get_by_text("합성 작업").wait_for()
         dialog.get_by_role("button", name="완료", exact=True).click()
         page.locator(".went").get_by_text("완료됨 ·").wait_for()
         self.assertEqual(self.s.get(question)["status"], "open")
+        self.assertEqual(next(d for d in self.c.about(task)["decisions"] if d["id"] == decision)["status"], "open")
         self.assertEqual(self.s.get(task)["state"], "open")
         self.assertTrue(any(item.get("question", {}).get("id") == question for item in self.c.state()["mine"]))
         page.locator(".turn-assist:visible").get_by_text("합성 공개 여부").wait_for()
@@ -137,6 +140,7 @@ class CompletionWeb(Page):
         page.get_by_role("menuitem", name="완료하기").click()
         dialog = page.locator("dialog")
         dialog.get_by_text("검수 작업").wait_for()
+        dialog.get_by_text("합성 결과").wait_for()
         dialog.get_by_role("button", name="완료", exact=True).click()
         page.locator(".went").get_by_text("완료됨 ·").wait_for()
         self.assertEqual(self.c.task(task)["view"], "review")
