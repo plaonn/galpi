@@ -530,7 +530,7 @@ def within(above, extra=None):
     return extra | {"above": above[:kept], "above_omitted": len(above) - kept}
 
 # What a task's page needs of the tasks on the steps left in its branch.
-STEP_TASK = ("id", "title", "worker", "state", "view", "stalled", "tracking", "to_decide", "to_answer", "review_talk", "talking", "asked_back")
+STEP_TASK = ("id", "title", "worker", "state", "view", "stalled", "tracking", "to_decide", "to_answer", "review_talk", "talking", "asked_back", "closed_as")
 
 
 class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
@@ -3672,6 +3672,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 cd = json.loads(closed_ev["data"])
                 if cd.get("standing"):
                     out["standing_id"] = cd["standing"]
+                if t["result"] == "cancelled" and (cd.get("standing") or cd.get("replacement")):
+                    out["closed_as"] = "replaced" if cd.get("replacement") else "standing"
                 if cd.get("contract"):
                     out["contract"] = cd["contract"]
         elif t["holder"] == USER:

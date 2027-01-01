@@ -1538,8 +1538,8 @@ function stepsLeft(t, at) {
     && !(x.automatic && x.owned_tasks[0] === t.id) && !(x.derived && x.task === t.id)).sort((a, b) => a.sequence - b.sequence);
   if (!rows.length) return null;
   const state = (x) => (x.awaits ? "내 확인 대기" : x.status === "doing" ? (recordedOnly(x, at.tasks) ? RECORDED : x.begun === false ? "맡음 · 시작 기록 없음" : "진행 중")
-    : x.task_now?.result === "cancelled" ? closedAs(x.task_now) : STEP[x.status][0]);
-  const held = (o) => (o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
+    : x.derived !== false && x.task_now?.result === "cancelled" ? closedAs(x.task_now) : STEP[x.status][0]);
+  const held = (o) => (o.state !== "open" && o.closed_as ? closedAs(o) : o.state !== "open" || needsMe(o) || talks(o) || ["review", "failed"].includes(o.view) ? phase(o)[0]
     : o.view === "stalled" ? o.stalled : o.view === "sent" ? "아직 받지 않음" : "맡음");
   const item = (x) => {
     const linked = [...new Set([...x.owned_tasks, x.task].filter(Boolean))], others = linked.filter((id) => id !== t.id).map((id) => at.tasks[id]).filter(Boolean);
@@ -3945,6 +3945,8 @@ const closedAs = (now) => ({ replaced: "다른 작업으로 대체", standing: "
 function stepState(x, t, tasks) {
   if (recordedOnly(x, tasks)) return [RECORDED, ""];
   const now = x.task_now;
+  const automatic = x.automatic && tasks[x.owned_tasks[0]];
+  if (automatic?.closed_as) return [closedAs(automatic), ""];
   if (!now || x.derived === false) return STEP[x.status];
   if (now.state !== "open") return now.result === "cancelled" ? [closedAs(now), ""] : now.result === "not_completed" ? STEP.stopped : STEP.done;
   if (!t) return x.awaits ? ["확인 대기", "mine"] : STEP[x.status];

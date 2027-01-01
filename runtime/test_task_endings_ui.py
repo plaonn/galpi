@@ -291,6 +291,29 @@ class Endings(Page):
                 self.assertIn("진행 중 2 · 진행 중 기록 · 작업 끝남 2", said)
         self.assertEqual(recorded(), before)
 
+    def test_recorded_step_sidebar_and_managed_todo_agree(self):
+        self.c.state()
+        chat = self.grow("표시 대조")["표시 대조"]
+        done, stopped = self.work(chat, "종결 작업"), self.work(chat, "예정 작업")
+        out = self.c.steps("elm", chat)
+        self.c.change_steps("elm", chat, out["version"], "합성", [
+            {"do": "add", "text": "기록상 착수", "task": done, "status": "doing", "evidence": "합성", "sequence": 1},
+            {"do": "add", "text": "직접 기록한 예정", "task": stopped, "status": "todo", "sequence": 1}])
+        self.c.act(stopped, 1, "stop")
+        self.s.done("elm", done, 1, "completed", "요약")
+        self.c.act(done, 2, "accept")
+        row = next(x for x in self.c.state()["chats"] if x["id"] == chat)
+        self.assertEqual(row["walk"], "todo")
+        self.assertEqual(row["steps"]["doing"], 0)
+        self.assertEqual(row["steps"]["remaining"], 2)
+        view = self.room(f"#task/{done}", 390)
+        left = view.locator(".steps-left")
+        left.wait_for()
+        self.assertRegex(left.locator("li", has_text="직접 기록한 예정").locator(".label").inner_text(), "번째 · 예정$")
+        page = self.room(f"#chat/{chat}", 1280)
+        self.assertEqual(page.locator(".progress-steps > li", has_text="직접 기록한 예정").locator(".step-state").text_content(), "상태: 예정")
+        self.assertEqual(next(x for x in self.c.steps("elm", chat)["steps"] if x["text"] == "기록상 착수")["status"], "doing")
+
     def test_work_accepted_then_reopened_then_stopped_is_still_found(self):
         task = self.work("H-1", "다시 열 일")
         self.s.done("elm", task, 1, "completed", "요약")
@@ -343,6 +366,8 @@ class Endings(Page):
             left.locator("summary").click()
         for text, how in said.items():
             self.assertRegex(left.locator("li", has_text=text).locator(".label").inner_text(), f"번째 · {how}$")
+            if text != "중단 참조 걸음":
+                self.assertNotIn("그만둠", left.locator("li", has_text=text).inner_text())
         chat.locator("#strip").click()
         for text, how in said.items():
             self.assertEqual(chat.locator(".progress-steps > li", has_text=text).locator(".step-state").text_content(), f"상태: {how}")
