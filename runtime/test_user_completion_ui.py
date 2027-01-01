@@ -204,3 +204,45 @@ class CompletionWeb(Page):
         shown = self.c.show(branch)["chat"]
         self.assertFalse(shown["archived"])
         self.assertFalse(shown["completion"]["completed"])
+
+    def test_review_and_permission_can_still_be_pressed_on_a_completed_branch(self):
+        for width in (1200, 390):
+            with self.subTest(width=width):
+                review_branch = self.grow(f"검수 누르기 {width}")[f"검수 누르기 {width}"]
+                permission_branch = self.grow(f"권한 누르기 {width}")[f"권한 누르기 {width}"]
+
+                def work(branch, title):
+                    self.c.say(branch, "결과는 내가 검수할게")
+                    message = self.c.read(branch)["waiting"][-1]["id"]
+                    return self.c.reply("elm", branch, [message], "맡을게요", "taking", title, "끝",
+                                        datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"]
+
+                reviewed = work(review_branch, f"누를 검수 {width}")
+                self.classify(reviewed, "hold")
+                self.c.done("elm", reviewed, 1, "completed", "합성 결과", ["합성 근거"])
+                asked = work(permission_branch, f"누를 권한 {width}")
+                decision = self.c.propose("elm", asked, "합성 권한 결정", ["허용", "거절"], "", "합성 확인", "permission",
+                                          effects=["grant", "deny"])["decision"]["id"]
+                for branch in (review_branch, permission_branch):
+                    self.c.set_completion("user", branch, True, self.c.completion_state(branch)["version"])
+                page = self.browser.new_page(viewport={"width": width, "height": 850})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(self.url + "#chat/" + permission_branch)
+                page.get_by_text("완료한 갈래예요.").wait_for()
+                page.locator("#main .permission-card").get_by_role("button", name="허용 허용").click()
+                if page.locator("dialog[open]").count():
+                    page.locator("dialog").locator("[type=submit]").click()
+                page.locator(".composer").wait_for()  # pressing it is news: the branch opens again
+                self.assertNotEqual(next(d for d in self.c.about(asked)["decisions"] if d["id"] == decision)["status"], "open")
+                self.assertFalse(self.c.completion_state(permission_branch)["completed"])
+
+                page.goto(self.url + "#chat/" + review_branch)
+                page.get_by_text("완료한 갈래예요.").wait_for()
+                page.locator("#main").get_by_role("button", name="수락하고 끝내기").click()
+                if page.locator("dialog[open]").count():
+                    page.locator("dialog").locator("[type=submit]").click()
+                page.get_by_text("수락했어요. 작업이 완료됐어요.").wait_for()
+                self.assertEqual(self.s.get(reviewed)["state"], "closed")
+                self.assertEqual(errors, [])
+                page.close()
