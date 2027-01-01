@@ -33,6 +33,7 @@ import images
 from kept import Kept
 import latency
 import look_back
+from review_uploads import ReviewUploads
 from store import KST, LOOK, USER, Refused
 from turns import Crowded, Turns
 from version_info import VersionMetadataError, VersionRegistry
@@ -639,7 +640,11 @@ class Web:
         self.list_now = Kept()  # the list, for more than one screen or question at once
         self.app = Starlette(routes=[
             Route("/", self.app_page), Route("/records", self.home), Route("/api/upload/{ref}", self.upload, methods=["POST"]),
-            Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/wait", self.wait), Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
+            Route("/api/thumb/{ref}", self.thumbnail, methods=["POST"]), Route("/api/wait", self.wait),
+            # the review forms' own files (review_uploads.py); a conversation's files come in above
+            Route("/api/review-upload", self.review_upload, methods=["POST"]),
+            Route("/api/review-thumb/{batch}/{slot:int}", self.review_thumbnail, methods=["POST"]),
+            Route("/api/{what:path}", self.api, methods=["GET", "POST"]),
             Route("/files/{ref}", self.original), Route("/files/{ref}/preview", self.picture), Route("/files/{ref}/thumb", self.small), Route("/login", self.login, methods=["GET", "POST"]),
             *(Route(path, self.kept) for path in KEPT),
             Route("/look/{ident}", self.look),  # the owner's pictures: not among the kept files, which anyone may fetch
@@ -779,6 +784,72 @@ class Web:
                 return say({"message": "작은 그림이 너무 큽니다."}, 413)
         try:
             await run_in_threadpool(self.chats.set_thumbnail, request.path_params["ref"], body)
+        except Refused as e:
+            return say({"message": str(e)}, 409)
+        except OSError:
+            return say({"message": "작은 그림을 저장하지 못했습니다."}, 507)
+        return say({"ok": True})
+
+    async def review_upload(self, request: Request):
+        """One file of a review's submission as the whole body. It waits apart from every conversation's files until the button's request is saved."""
+        def say(value, status=200):
+            return JSONResponse(value, status, HEADERS)
+
+        if not self._logged_in(request):
+            return say({"message": "다시 로그인해 주세요."}, 401)
+        if not self._from_here(request, "application/octet-stream"):
+            return say({"message": "이 화면에서 보낸 요청이 아닙니다."}, 403)
+        size = request.headers.get("content-length", "")
+        if not re.fullmatch(r"\d{1,12}", size):
+            return say({"message": "파일 크기를 알 수 없어 받지 않았습니다."}, 411)
+        name, drafts = unquote(request.headers.get("x-file-name", ""), errors="replace"), ReviewUploads(self.chats)
+        try:
+            review = json.loads(unquote(request.headers.get("x-review-draft", "")))
+            held = await run_in_threadpool(drafts.reserve, review, name, int(size))
+        except Refused as e:
+            return say({"message": str(e)}, 409)
+        except (ValueError, TypeError):
+            return say({"message": "첨부할 검수 대상을 확인해 주세요."}, 400)
+        except OSError:
+            return say({"message": "파일을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요."}, 507)
+        done = False
+        try:
+            got = 0
+            with open(os.open(drafts.part_path(held), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as part:
+                async for chunk in request.stream():
+                    got += len(chunk)
+                    if got > held["size"]:
+                        raise Refused("알린 크기보다 큰 파일입니다.")
+                    part.write(chunk)
+            out = await run_in_threadpool(drafts.stage, held)
+            done = True
+            return say(out)
+        except Refused as e:
+            return say({"message": str(e)}, 409)
+        except ClientDisconnect:
+            return say({"message": "파일을 끝까지 받지 못했습니다."}, 400)
+        except OSError:
+            return say({"message": "파일을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요."}, 507)
+        finally:
+            if not done:
+                drafts.release(held)  # not awaited: it has to happen when the request is cut off too
+
+    async def review_thumbnail(self, request: Request):
+        """The small picture the screen made of a picture it just uploaded for a review."""
+        def say(value, status=200):
+            return JSONResponse(value, status, HEADERS)
+
+        if not self._logged_in(request):
+            return say({"message": "다시 로그인해 주세요."}, 401)
+        if not self._from_here(request, "image/jpeg"):
+            return say({"message": "이 화면에서 보낸 요청이 아닙니다."}, 403)
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > THUMB:
+                return say({"message": "작은 그림이 너무 큽니다."}, 413)
+        try:
+            await run_in_threadpool(ReviewUploads(self.chats).set_thumbnail, request.path_params["batch"], request.path_params["slot"], body)
         except Refused as e:
             return say({"message": str(e)}, 409)
         except OSError:
@@ -934,6 +1005,9 @@ class Web:
                                                     self._list(data["despite"]) if data.get("despite") is not None else None,
                                                     text("scope"), text("basis"), data.get("seen"), data.get("consent"), text("card"),
                                                     text("term"), data.get("reverts"), text("title")),
+            ("POST", "review-submit", 2): lambda: ReviewUploads(c).submit(what[1], text("action"), data.get("turn"), text("text"), text("card"),
+                                                                          data.get("batch"), data.get("files")),
+            ("POST", "review-discard", 2): lambda: ReviewUploads(c).discard(what[1]),
         }
         call = calls.get((request.method, what[0], len(what)))
         if not call and request.method == "GET" and what == ["version", "history"]:

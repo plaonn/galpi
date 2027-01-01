@@ -580,6 +580,7 @@ naming    chat.py:preview  call:subject*1
 naming    chat.py:subject  call:first_line*1 call:means*1 re.split*1
 same      chat.py:Chats._written  compare*1 str.startswith*1
 same      chat.py:Chats.start.begin  compare*1
+same      review_uploads.py:ReviewUploads.submit.work  compare*1
 same      contracts.py:Contracts._proof  sql*1
 same      look_back.py:_unread  sql*2
 same      purpose.py:Purposes._set_purpose  compare*1
@@ -607,6 +608,7 @@ syntax    files.py:Files.append_upload  STORED.fullmatch*1
 syntax    files.py:Files.prepare_upload  SHA.fullmatch*1
 syntax    files.py:open_file  STORED.fullmatch*1
 syntax    files.py:remove_file  STORED.fullmatch*1
+syntax    review_uploads.py:batch_name  STORED.fullmatch*1
 syntax    store.py:<module>  re.compile*3
 syntax    store.py:Store.succeed  SUCCESSION_BASIS.fullmatch*1 SUCCESSION_ONCE.fullmatch*1
 syntax    store.py:clean  SECRET.search*1
@@ -615,6 +617,7 @@ syntax    web.py:Web._logged_in  re.fullmatch*1
 syntax    web.py:Web._numbered  re.fullmatch*1
 syntax    web.py:Web._version_history  re.fullmatch*2
 syntax    web.py:Web.upload  re.fullmatch*1
+syntax    web.py:Web.review_upload  re.fullmatch*1
 syntax    view_marks.py:<module>  re.compile*1
 syntax    view_marks.py:shown  _NAMED.fullmatch*2
 syntax    work_view.py:<module>  re.compile*1
