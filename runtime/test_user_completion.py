@@ -2,6 +2,8 @@
 
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
 from threading import Barrier
 
 from store import Refused, USER
@@ -27,6 +29,10 @@ class UserCompletion(ChatCase):
         self.assertTrue(first["completed"])
         self.assertGreater(first["version"], 0)
         self.assertIsNotNone(first["at"])
+        with closing(self.s._connect()) as db:
+            event = db.execute("SELECT actor,action,at,data FROM events WHERE id=?", (first["version"],)).fetchone()
+        self.assertEqual((event["actor"], event["action"], event["at"], json.loads(event["data"])["previous"]),
+                         (USER, "사용자 갈래 완료", first["at"], 0))
         resumed = self.c.set_completion(USER, self.branch, False, first["version"])
         second = self.c.set_completion(USER, self.branch, True, resumed["version"])
         self.refused("바뀌", self.c.set_completion, USER, self.branch, False, first["version"])
@@ -205,3 +211,39 @@ class UserCompletion(ChatCase):
         self.assertFalse(self.c.show(branch)["chat"]["archived"])
         self.c.set_completion(USER, branch, False, done["version"])
         self.assertIn(branch, project_view()["open"])
+
+    def test_completed_branch_below_is_not_counted_as_open(self):
+        child = self.c.start("elm", "하위 합성 요청", parent=self.branch)["id"]
+        self.assertEqual(self.c.completion_preview(self.branch)["below"], 1)
+        self.c.set_completion(USER, child, True, 0)
+        self.assertEqual(self.c.completion_preview(self.branch)["below"], 0)
+
+    def test_open_branch_under_a_completed_one_still_counts(self):
+        child = self.c.start("elm", "하위 합성 요청", parent=self.branch)["id"]
+        self.c.start("elm", "손자 합성 요청", parent=child)
+        self.c.set_completion(USER, child, True, 0)
+        self.assertEqual(self.c.completion_preview(self.branch)["below"], 1)
+
+    def test_nothing_new_is_placed_below_or_into_a_completed_branch(self):
+        task = self.work()
+        other = self.c.start("elm", "다른 합성 요청")["id"]
+        done = self.c.set_completion(USER, other, True, 0)
+        mine = next(c for c in self.c.state()["chats"] if c["id"] == self.branch)
+        self.refused("완료한", self.c.move, self.branch, other, mine["parent"], 0)
+        self.refused("완료한", self.c.shift, task, other, self.branch, 1, 0)
+        self.refused("완료한", self.c.start, "elm", "아래 합성 요청", parent=other)
+        self.assertEqual(self.state()["completed"], False)
+        self.assertEqual(self.c.completion_state(other), done)
+
+    def test_result_of_a_task_without_a_conversation_can_still_be_handed_in(self):
+        task = self.s.create_task("lark", "미배치 합성 작업", "끝", "결과", "elm", review=True)["task"]["id"]
+        with closing(self.s._connect()) as db:  # a record from before tasks had a conversation
+            db.execute("UPDATE tasks SET requester=? WHERE id=?", (USER, int(task[2:])))
+            db.commit()
+        out = self.c.done("elm", task, 1, "completed", "합성 결과", ["합성 근거"])["task"]
+        self.assertEqual((out["holder"], out["state"]), (USER, "open"))
+
+    def test_screen_script_still_starts_in_strict_mode(self):
+        lines = (Path(__file__).parent / "ui" / "ui.js").read_text().splitlines()
+        first = next(line for line in lines if line.strip() and not line.startswith("//"))
+        self.assertEqual(first, '"use strict";')

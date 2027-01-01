@@ -1,5 +1,3 @@
-const isAway = (c) => !!(c && (c.archived || c.completion?.completed));
-const awayLabel = (c) => c?.archived ? "보관됨" : "완료됨";
 "use strict";
 // Screens: #chats (unified workspace: compact My Turn navigation helper + branch tree + collapsed diagnostics), #chat/H-1[/message[/T-1]], #task/T-1,
 // #new/H-1 or #new/P-1: a branch below that conversation, or from that project, which is not there before its first words are sent.
@@ -8,6 +6,10 @@ const awayLabel = (c) => c?.archived ? "보관됨" : "완료됨";
 // The tasks of a conversation are beside it (#panel) where there is room; where there is not, they drop down (#drop) from #strip: the line on top of it, or in a branch with steps the button in its header.
 // Every screen is drawn from the server's answer; drafts and the focus survive the redraw that follows each refresh.
 // The text box that has the keyboard is never replaced by such a redraw: the new screen is put around it (putAround).
+
+// Away from the list in use: completed by the user, or put away before there was completion.
+const isAway = (c) => !!(c && (c.archived || c.completion?.completed));
+const awayLabel = (c) => c?.archived ? "보관됨" : "완료됨";
 
 const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits for an answer
 const $ = (id) => document.getElementById(id);

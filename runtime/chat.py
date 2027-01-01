@@ -765,6 +765,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
     def _reopen(self, db, chat):
         """Something for the user arrived in it. Notes, taking over and looking at a task are not that."""
+        if chat is None:  # a task from before tasks had a conversation
+            return
         c = self._chat(db, f"H-{chat}")
         db.execute("UPDATE chats SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL", (chat,))
         if c["archived_at"]:
@@ -823,7 +825,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         """The branches still open below one. Those below a branch that was put away count too."""
         out = []
         for c in db.execute("SELECT * FROM chats WHERE parent=? ORDER BY id", (chat,)).fetchall():
-            out += [c] if not c["archived_at"] else self._below(db, c["id"])
+            away = c["archived_at"] or self._completion_state(db, c)["completed"]
+            out += self._below(db, c["id"]) if away else [c]
         return out
 
     def _unanswered(self, db, chat):
@@ -3276,6 +3279,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             self._unmoved(db, c, was, seen)
             if up["archived_at"]:
                 raise Refused("보관한 대화 아래로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화 아래로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
             before = self._anchor(db, c)
             link = self._post(db, now, up, SYSTEM, ("" if me == USER else "비서가 ") + f"‘{c['title']}’ 갈래를 여기에 옮겼어요.")
             before = before and before["id"] != self._birth(db, c["id"]) and before["id"] or None  # that one is known without being kept here, see _anchor
@@ -3354,6 +3359,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("그 사이 작업의 차례나 자리가 바뀌어 옮기지 않았습니다. 확인하고 다시 골라 주세요.")
             if up["archived_at"]:
                 raise Refused("보관한 대화로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
             name = f"T-{t['id']}"
             if any(d["status"] in WAITS for d in self._decisions(db, t["id"])):
                 raise Refused("아직 정하지 않은 결정이 있는 작업은 옮길 수 없습니다. 정하거나 거둔 뒤 옮겨 주세요.")
@@ -4372,6 +4379,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused(f"‘{name}’ 프로젝트의 갈래가 이미 열려 있습니다. 이 글은 보내지 않았습니다.", {"chat": here[0]})
             if up["archived_at"]:
                 raise Refused("보관한 대화 아래에서는 시작할 수 없습니다. 다른 자리에서 시작해 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화 아래에서는 시작할 수 없습니다. 다른 자리에서 시작해 주세요.")
             line = self._post(db, now, up, SYSTEM, BEGAN)
             c = self._open(db, now, who, name, None, int(not name), [text], up["id"], excerpt=bool(naming))
             db.execute("INSERT INTO begun(chat,once,project,message) VALUES(?,?,?,?)", (c["id"], once or None, p and p["id"], line))
