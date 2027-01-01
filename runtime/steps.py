@@ -148,16 +148,24 @@ class Steps:
     def _stepped(self, db, row):
         """steps: default homes already have task badges, so they are not counted a second time.
         walk: the one state of the whole list, over every live step; a step that only stopped still remains. No live step, no walk.
-        Each step's state is _progress's, as in the list of steps. So for a step still following its task, an acknowledged task
-        reads as doing, which does not show that the work has started. A later change to that rule belongs in _progress."""
+        Recorded doing with every linked task closed is a remaining step in the sidebar.
+        Stored status and scheduling projections are unchanged."""
         chat = number(row["id"], "H")
         if not self._list_version(db, chat):
             return {}
-        rows = []
-        for s in db.execute("SELECT * FROM steps WHERE chat=? AND removed_at IS NULL AND mode<>'auto'", (chat,)):
-            progress, awaits = self._progress(db, s)
-            rows.append({"progress": progress, "awaits": awaits})
-        found = {s["progress"] for s in self._progress_list(db, chat)}
+        rows = self._progress_list(db, chat)
+        # A recorded doing step with only closed linked tasks is left, not
+        # active. Project that distinction for the sidebar without changing records.
+        closed = {r["id"] for r in db.execute("""SELECT t.id FROM
+            (SELECT h.task FROM steps s JOIN step_homes h ON h.step=s.id WHERE s.chat=? AND s.removed_at IS NULL
+             UNION SELECT s.task FROM steps s WHERE s.chat=? AND s.removed_at IS NULL AND s.task IS NOT NULL) linked
+            JOIN tasks t ON t.id=linked.task WHERE t.state='closed'""", (chat, chat))}
+        for s in rows:
+            linked = set(s["owned"]) | ({s["task"]} if s["task"] is not None else set())
+            if s["progress"] == "doing" and linked and linked <= closed:
+                s["progress"] = "todo"
+        found = {s["progress"] for s in rows}
+        rows = [s for s in rows if s["mode"] != "auto"]
         walk = "doing" if "doing" in found else "todo" if found - {"done", "dropped"} else "done" if found else None
         return {"steps": self._steps_sum(rows)} | ({"walk": walk} if walk else {})
 
@@ -195,6 +203,11 @@ class Steps:
         brief = self.s._brief(t, now)
         out |= {"task": brief["id"], "reference": True, "derived": s["mode"] == "plain",
                 "task_now": {k: brief[k] for k in ("title", "state", "worker", "holder", "role", "acked", "stalled", "result") if k in brief}}
+        if brief.get("result") == "cancelled":  # replacing and turning into a standing role close a task the same way as stopping it
+            closed = self._spoken(db, t, "끝냄")
+            data = json.loads(closed["data"]) if closed else {}
+            if data.get("replacement") or data.get("standing"):
+                out["task_now"]["closed_as"] = "replaced" if data.get("replacement") else "standing"
         if t["chat"] and t["chat"] != chat:
             out["task_chat"] = f"H-{t['chat']}"
         if s["linked_chat"] and s["linked_chat"] != t["chat"]:

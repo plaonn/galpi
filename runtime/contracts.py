@@ -84,16 +84,29 @@ class Naming(V1):
     source: Literal["excerpt", "assistant"]
 
 
+FIELDS = frozenset(name for model in (Plan, Reply, Notice, Attestation, Result, Settlement, Naming) for name in model.model_fields)
+
+
 def parse(model, value):
     if value is None:
         return None
     try:
         return model.model_validate(value)
-    except ValidationError:
-        raise Refused("contract의 버전, 필수 항목과 값의 형식을 확인하세요.") from None
+    except ValidationError as error:
+        wrong = {}
+        for e in error.errors(include_url=False, include_input=False):
+            path = ".".join(x for x in e["loc"] if x in FIELDS)  # only names of the public schema
+            path = f"contract.{path}" if path else "contract"
+            wrong[path] = (f" (허용 값: {e['ctx']['expected']})" if e["type"] == "literal_error" else
+                           " (필수)" if e["type"] == "missing" else
+                           " (지원하지 않는 필드가 있음)" if e["type"] == "extra_forbidden" else "")
+        raise Refused("contract의 버전, 필수 항목과 값의 형식을 확인하세요. 확인할 필드: "
+                      + ", ".join(k + v for k, v in sorted(wrong.items()))) from None
 
 
 def require(ok, why="업무 계약과 실제 기록이 다릅니다. 다시 확인해 주세요."):
+    """Say `why` when it rests only on what the caller sent, or on work already shown to be the caller's own. Where the check is
+    whether something is theirs at all, leave it out: the plain sentence tells nothing about what they may not see."""
     if not ok:
         raise Refused(why)
 
@@ -120,6 +133,12 @@ def archive_event(db, chat):
     return db.execute("SELECT * FROM events WHERE ref=? AND action='갈래 보관' ORDER BY id DESC LIMIT 1", (f"H-{chat}",)).fetchone()
 
 
+REPORT_MODE = 'contract.review와 report_only가 다릅니다. review="report"이면 report_only=true, "required"나 "unknown"이면 report_only를 빼거나 false로 적으세요.'
+FUTURE = "next_check는 지금보다 뒤의 시각으로 적어 주세요."
+# One sentence for every way a proof does not hold, so that it says nothing about whose a named record is or how it stands.
+REPROOF = ("이 근거로는 경고를 정리할 수 없습니다. my_warnings의 revision·event를 다시 읽고, 연결할 내 작업은 get_record로 확인한 뒤 "
+           "how, work, said, contract.event를 맞춰 주세요.")
+
 # Why a moved task is not closed without review. Each names what did not hold; none of them is mended by making a record up.
 UNPROVEN = "대화를 옮긴 기록이 처음 계약한 대화부터 지금 자리까지 빠짐없이 확인되지 않아 검수하세요."
 UNASKED = "누가 옮기게 했는지 남지 않은 이동이 있어 검수하세요."
@@ -138,8 +157,10 @@ BLOCKING_WARNING = """(m.loose AND (m.id<=(SELECT through_message FROM review_ep
 class Contracts:
     def _plan(self, db, now, me, ident, asked, plan, report_only):
         t = self.s._task(db, ident)
-        require(plan and report_only == (plan.review == "report"))
-        require(not plan.objective or plan.scope == "external")
+        require(plan and report_only == (plan.review == "report"), REPORT_MODE)
+        require(not plan.objective or plan.scope == "external",
+                'contract.objective는 contract.scope="external"에서만 씁니다. 외부 조사·측정·검증·구현이면 scope를 "external"로, '
+                '여기서 답만 전달하는 "delivery"면 objective를 빼세요.')
         require(not report_only or plan.scope == "delivery" or plan.objective,
                 "보고로 끝낼 외부 조사·측정·검증·구현은 맡을 때 objective를 명시하세요.")
         # Words said elsewhere count only through the placement validated in this same transaction.
@@ -148,14 +169,19 @@ class Contracts:
                 and self._chat(db, f"H-{origin['chat']}")["who"] == me == self._chat(db, f"H-{t['chat']}")["who"])
         require(asked and len(asked) <= 20 and all(m["sender"] == USER
                 and (m["chat"] == t["chat"] or origin and m["id"] in origin["messages"])
-                and not self._written(db, m) for m in asked))
+                and not self._written(db, m) for m in asked),
+                "업무 계약의 원문은 작업이 속할 대화(또는 destination으로 보낸 말의 원래 대화)에서 사용자가 직접 한 말 1~20개여야 합니다. "
+                "read_chat에서 번호와 대화를 확인하세요. 다른 대화의 말은 나눠 등록하세요.")
         if plan.warning:
             original = self._warning(db, me, plan.warning)
             rec = original and receipt(db, original["id"])
+            require(plan.scope == "delivery", 'contract.warning으로 경고를 맡는 작업은 contract.scope="delivery"여야 합니다.')
             require(original and original["loose"] and original["chat"] == t["chat"] and rec
-                    and rec["contract"]["responsibility"] == "deliver" and plan.scope == "delivery"
+                    and rec["contract"]["responsibility"] == "deliver"
                     and any(db.execute("SELECT 1 FROM reply_edges WHERE message=? AND parent=? AND owner=?",
-                                       (plan.warning, m["id"], me)).fetchone() for m in asked))
+                                       (plan.warning, m["id"], me)).fetchone() for m in asked),
+                    "contract.warning은 my_warnings에 남아 있는 같은 대화의 전달(deliver) 약속이어야 하고, user_messages에는 그 답의 원문을 적어야 합니다. "
+                    "my_warnings와 read_chat을 다시 확인하세요.")
         if report_only:
             self._plan_report(db, now, me, ident, asked)
         self.s._log(db, now, me, f"T-{ident}", "업무 범위", 1, plan=plan.model_dump(),
@@ -186,32 +212,49 @@ class Contracts:
     def _held_task(self, db, now, me, chat, ref, turn, words=(), beside=None):
         """words: the messages a reply answers. A task put into a branch, or moved from where it was taken on, is held there only
         towards that request. beside: a task whose result names this one as its follow-up; a move may have set the two apart."""
-        require(ref and turn)
+        require(ref and turn, "맡은 작업은 T-번호와 그 작업의 현재 turn을 함께 적어야 합니다. get_record로 확인하세요.")
         t = self.s._row(db, "tasks", ref, "T")
         self.s._my_turn(t, me, turn)
         origin = words and self._origin_of(db, t, self._asked(db, t["id"]))
-        require((t["chat"] == chat or origin and origin["chat"] == chat and set(words) <= set(origin["messages"])
-                 or words and self._asked_here(db, t, me, chat, words) or beside and self._moved_apart(db, t, beside, me))
-                and t["worker"] == me and t["acked_at"] is not None
-                and (t["next_check"] or 0) > now, "지금 이 대화에서 맡고 있는 작업과 차례를 확인하세요.")
+        here = (t["chat"] == chat or origin and origin["chat"] == chat and set(words) <= set(origin["messages"])
+                or words and self._asked_here(db, t, me, chat, words) or beside and self._moved_apart(db, t, beside, me))
+        why = "지금 이 대화에서 맡고 있는 작업과 차례를 확인하세요."
+        require(t["worker"] == me, why)
+        ref = f"T-{t['id']}"
+        require(t["acked_at"] is not None, f"{why} {ref}은(는) 아직 받지 않았습니다. get_record로 읽고 ack한 뒤 다시 호출하세요.")
+        require((t["next_check"] or 0) > now,
+                f"{why} {ref}의 다음 확인 시각이 없거나 지났습니다. add_note의 next_check를 지금보다 뒤로 고친 뒤 다시 호출하세요.")
+        where = f" {ref}의 대화는 H-{t['chat']}입니다." if t["chat"] and self._chat(db, f"H-{t['chat']}")["who"] == me else ""
+        require(here, f"{why}{where} get_record({ref})의 chat과 asked를 확인하세요.")
         return t
 
     def _check_reply(self, db, now, me, c, asked, r, result, task, nothing_left, action, check, next_action):
         self.s._member(me)
         kind = r.responsibility
-        require(not nothing_left and (kind == "take") == (result == "taking") == bool(r.plan))
+        require(not nothing_left, "contract를 쓰는 답에는 nothing_left를 쓰지 않습니다. 남은 일이 있는지는 contract.responsibility로 적습니다.")
+        require((kind == "take") == (result == "taking"),
+                f'새로 맡을 때만 result="taking"과 contract.responsibility="take"를 함께 씁니다. 지금은 result="{result}", responsibility="{kind}"입니다.')
+        require((result == "taking") == bool(r.plan), 'contract.plan은 responsibility="take"일 때 필수이고, 그 밖에는 빼야 합니다.')
         if action:
-            require(kind == ("resume" if action in ("verify", "revise") else "none") and r.turn is None)
+            expected = "resume" if action in ("verify", "revise") else "none"
+            require(kind == expected and r.turn is None,
+                    f'review_action="{action}"에는 contract.responsibility="{expected}"를 쓰고 contract.turn은 빼세요. 차례는 review_turn에 적습니다.')
             return
-        require(kind != "resume" and (kind == "held") == bool(task) == bool(r.turn))
-        require(kind == "take" or not (check or next_action))
-        require(result != "noted" or kind == "none")
-        require(kind != "archive" or not c["base"])
+        require(kind != "resume", 'contract.responsibility="resume"은 review_action이 verify나 revise일 때만 씁니다.')
+        require((kind == "held") == bool(task) == bool(r.turn),
+                '맡은 작업에 관한 답은 task, contract.responsibility="held", contract.turn 세 가지를 함께 적고, 아니면 셋 다 쓰지 않습니다. '
+                f'지금은 task {"있음" if task else "없음"}, responsibility="{kind}", contract.turn {"있음" if r.turn else "없음"}입니다. '
+                "turn은 get_record(task)에서 확인하세요.")
+        require(kind == "take" or not (check or next_action),
+                "reply의 next_check와 next_action은 taking이나 verify·revise에만 씁니다. 맡은 작업의 것은 add_note로 고치세요.")
+        require(result != "noted" or kind == "none", 'result="noted"에는 contract.responsibility="none"만 씁니다.')
+        require(kind != "archive" or not c["base"], "기본 대화는 보관할 수 없어 archive 약속을 둘 수 없습니다.")
         if task:
             t = self._held_task(db, now, me, c["id"], task, r.turn, [m["id"] for m in asked])
-            require(all(not m["task"] or m["task"] == t["id"] for m in asked))
+            require(all(not m["task"] or m["task"] == t["id"] for m in asked),
+                    "messages에 task와 다른 작업에 대해 한 말이 있습니다. read_chat에서 각 말의 task를 확인해 작업별로 답하세요.")
         if kind == "take":
-            require(check > now)
+            require(check > now, FUTURE)
         if kind in ("deliver", "archive"):
             require(not any(m["task"] or m["contact"] or m["about"] for m in asked),
                     "기존 일에 관한 약속은 해당 작업에 연결하세요.")
@@ -222,9 +265,12 @@ class Contracts:
         data = dict(contract=contract.model_dump(), chat=chat, message=message)
         if isinstance(contract, Notice) and contract.warning:
             m = self._warning(db, me, contract.warning)
-            require(m and m["loose"] and self._destination(db, m, chat))
+            require(m and m["loose"], "contract.warning은 my_warnings에 남아 있는 내 메시지 번호여야 합니다. my_warnings를 다시 읽으세요.")
+            require(self._destination(db, m, chat),
+                    f"이 경고의 결과는 원래 대화 H-{m['chat']}나 그 말에서 직접 나뉜 갈래에 알려야 합니다.")
             origin = receipt(db, m["id"])
-            require(origin and origin["contract"]["responsibility"] == "deliver")
+            require(origin and origin["contract"]["responsibility"] == "deliver",
+                    'contract.responsibility="delivered"는 전달(deliver) 약속으로 남긴 경고에만 씁니다. my_warnings를 다시 확인하세요.')
             data.update(revision=revision(db, m["id"]), seen=self._heard(db, m["chat"]))
         self.s._log(db, now, me, f"message-{message}", "메시지 계약", **data)
         return {"message": message, "event": receipt(db, message)["event"]}
@@ -413,39 +459,51 @@ class Contracts:
             require(not late, "이미 업무 계약이 있는 작업에는 late 결과를 쓰지 마세요.")
         else:
             require(r.late is True, "이 작업에는 초기 업무 계약이 없습니다. 구조화된 후행 결과를 내려면 late=true를 명시하세요.")
+        between = (["비서끼리의 작업에는 done의 contract를 쓰지 않습니다. contract를 빼고 호출하세요."]
+                   if t["worker"] == me and t["requester"] != USER else [])  # said of my own work only
         require(t["worker"] == me and t["requester"] == USER and t["role"] == "worker"
-                and t["review"] and t["chat"] is not None and self._chat(db, f"H-{t['chat']}")["who"] == me)
+                and t["review"] and t["chat"] is not None and self._chat(db, f"H-{t['chat']}")["who"] == me, *between)
         if plan:
-            require(r.scope == plan["plan"]["scope"] and r.outside == plan["plan"]["outside"])
+            require(r.scope == plan["plan"]["scope"] and r.outside == plan["plan"]["outside"],
+                    f'contract.scope와 outside는 맡을 때와 같아야 합니다: scope="{plan["plan"]["scope"]}", outside="{plan["plan"]["outside"]}". '
+                    "get_record의 work_contract.plan을 확인하세요.")
         asked = self._asked(db, t["id"])
         if plan:
-            require(sorted(r.sources) == plan["sources"] == [m["id"] for m in asked])
+            require(sorted(r.sources) == plan["sources"],
+                    f'contract.sources는 get_record의 work_contract.sources와 같아야 합니다: {plan["sources"]}.')
+            require(plan["sources"] == [m["id"] for m in asked],
+                    "맡은 뒤 작업의 원문 연결이 달라져 이 계약으로는 끝낼 수 없습니다. get_record의 asked와 work_contract.sources를 확인하세요.")
             require(plan.get("origin") == self._origin_of(db, t, asked), "부탁받은 대화와 원문을 확인하세요.")
         else:
             require(asked and sorted(r.sources) == [m["id"] for m in asked], "작업의 원문 메시지 번호(sources)를 확인하세요.")
-        require(not r.attestation or (reporting and r.scope == "external"))
+        require(not r.attestation or (reporting and r.scope == "external"),
+                'contract.attestation은 done(report_only=true)에서 scope="external"일 때만 씁니다. 검수로 넘길 때는 빼세요.')
         complete = r.status == "completed"
-        require(outcome == ("completed" if complete else "not_completed"))
+        require(outcome == ("completed" if complete else "not_completed"),
+                'outcome과 contract.status가 다릅니다. status="completed"는 outcome="completed", "incomplete"나 "failed"는 outcome="not_completed"입니다.')
         for item in r.pending:
             clean("미결 항목", item, limit=500)
         if r.findings is not None:
             for item in r.findings:
                 clean("조사 결과", item, limit=2000)
         if complete:
-            require(not r.pending and r.follow_up != "review")
+            require(not r.pending and r.follow_up != "review",
+                    'status="completed"이면 contract.pending=[]이고 follow_up은 "none"이나 T-번호여야 합니다.')
         else:
             require(r.pending and r.follow_up == "review", "남은 항목을 적고 사용자 검수로 넘기세요.")
-        require(r.follow_up.startswith("T-") == bool(r.follow_turn))
+        require(r.follow_up.startswith("T-") == bool(r.follow_turn),
+                "contract.follow_up이 T-번호이면 follow_turn을 함께 적고, 아니면 follow_turn을 빼세요.")
         if r.follow_turn:
             other = self._held_task(db, now, me, t["chat"], r.follow_up, r.follow_turn, beside=t)
             require(other["id"] != t["id"] and other["requester"] == USER and
-                    set(r.sources).intersection(m["id"] for m in self._asked(db, other["id"])))
+                    set(r.sources).intersection(m["id"] for m in self._asked(db, other["id"])),
+                    "contract.follow_up에는 이 작업과 다르고 같은 원문(sources)에서 맡은 사용자 요청 작업을 적어야 합니다. get_record의 asked를 확인하세요.")
         if complete:
             require(evidence, "완료 근거를 적어 주세요.")
             but = (grant["message"] if grant else 0) if notice is None else notice
             require(not self._pending(db, t, but), "미답 메시지, 질문, 결정 또는 하위 작업이 남았습니다.")
         if not reporting:
-            require(not r.consent and not r.prior_event)
+            require(not r.consent and not r.prior_event, "contract.consent와 prior_event는 done(report_only=true) 보고에만 씁니다.")
             return
         require(complete and r.follow_up == "none", "현재 일과 후속 책임을 확인하세요.")
         path = self._task_path(db, t)
@@ -453,7 +511,7 @@ class Contracts:
         homes = self._moved_report(db, t, me, plan, path) if path else set(self._homes(db, t))
         require(not path or not grant, "대화를 옮긴 작업에는 앞선 보고 동의를 쓰지 않습니다. 검수하세요.")
         if r.scope == "external":
-            require(not grant)
+            require(not grant, 'scope="external" 결과는 앞선 보고 동의로 닫지 않습니다. report_only 없이 done으로 검수에 넘기세요.')
             if not plan:
                 require(self._review_released(db, t, summary, evidence, r),
                         "초기 계약이 없는 외부 조회 보고는 현재 범위에 대한 사용자의 명시적 검수 해제 또는 화면 버튼이 필요합니다.")
@@ -464,7 +522,8 @@ class Contracts:
                         and not self._words_in(db, t, homes, note["messages_through"]),
                         "옮긴 뒤에, 그리고 사용자의 마지막 말 뒤에 확인한 결과를 add_note로 다시 남기세요.")
         if plan:
-            require(plan["worker"] == me and (path or t["chat"] == plan["chat"]))
+            require(plan["worker"] == me and (path or t["chat"] == plan["chat"]),
+                    "맡을 때 계약한 담당이나 대화와 지금이 달라 보고로 닫지 않습니다. get_record를 확인하고 report_only 없이 검수에 넘기세요.")
         homes = tuple(homes)
         marks = ",".join("?" * len(homes))
         require(not db.execute(f"SELECT 1 FROM contacts q JOIN messages m ON m.contact=q.id WHERE m.chat IN ({marks}) "
@@ -502,45 +561,48 @@ class Contracts:
             "SELECT 1 FROM reply_edges WHERE message=? AND parent=? AND owner=?", (m["id"], c["anchor"], m["sender"])).fetchone()))
 
     def _proof(self, db, now, me, m, origin, proof, how, ref, later):
-        require(origin and proof and proof.revision == revision(db, m["id"]) and how in ("done", "tracked"),
-                "현재 경고와 일치하는 계약 근거가 필요합니다.")
+        why = "현재 경고와 일치하는 계약 근거가 필요합니다."
+        require(how in ("done", "tracked"), f'{why} 업무 계약이 있는 경고는 how="done"이나 "tracked"로만 정리합니다.')
+        require(origin and proof and proof.revision == revision(db, m["id"]),
+                f"{why} contract.revision은 my_warnings의 현재 값이어야 합니다. 다시 읽어 주세요.")
         kind = origin["contract"]["responsibility"]
-        require(origin["chat"] == m["chat"] and kind in ("deliver", "archive"))
+        require(origin["chat"] == m["chat"] and kind in ("deliver", "archive"), REPROOF)
         if how == "tracked" or (ref or "").startswith("T-"):
-            require(kind == "deliver" and ref and ref.startswith("T-"))
+            require(kind == "deliver" and ref and ref.startswith("T-"),
+                    'how="tracked"나 작업 근거는 전달(deliver) 약속에만 쓰며 work에 T-번호를 적어야 합니다. 보관 약속은 how="done"과 work=H-번호입니다.')
             t = self.s._row(db, "tasks", ref, "T")
             plan = plan_for(db, t["id"])
             require(plan and plan["plan"]["warning"] == m["id"] and plan["worker"] == me and t["chat"] == plan["chat"] == m["chat"] and not self._shift(db, t["id"])
                     and t["worker"] == me and t["requester"] == USER and any(db.execute(
-                        "SELECT 1 FROM reply_edges WHERE message=? AND parent=? AND owner=?", (m["id"], i, me)).fetchone() for i in plan["sources"]))
+                        "SELECT 1 FROM reply_edges WHERE message=? AND parent=? AND owner=?", (m["id"], i, me)).fetchone() for i in plan["sources"]), REPROOF)
             e = db.execute("SELECT * FROM events WHERE id=? AND ref=?", (proof.event, ref)).fetchone()
-            require(e and proof.event > origin["event"] and not proof.revision)
+            require(e and proof.event > origin["event"] and not proof.revision, REPROOF)
             if how == "tracked":
-                require(e["action"] == "업무 범위" and e["turn"] == t["turn"])
+                require(e["action"] == "업무 범위" and e["turn"] == t["turn"], REPROOF)
                 self._held_task(db, now, me, m["chat"], ref, e["turn"])
             else:
                 prior = self._since_review(db, t)[0]
-                require(prior and prior["event"] > origin["event"] and prior["by"] == me and prior["outcome"] == "completed")
+                require(prior and prior["event"] > origin["event"] and prior["by"] == me and prior["outcome"] == "completed", REPROOF)
                 require(e["action"] == "끝냄" and e["turn"] == t["turn"] and t["state"] == "closed"
-                        and t["result"] == "accepted" and e["actor"] == USER and json.loads(e["data"])["outcome"] == "accepted")
+                        and t["result"] == "accepted" and e["actor"] == USER and json.loads(e["data"])["outcome"] == "accepted", REPROOF)
             return
         require(not self._unanswered(db, m["chat"]) and not db.execute(
-            "SELECT 1 FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL", (m["chat"], USER)).fetchone())
+            "SELECT 1 FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL", (m["chat"], USER)).fetchone(), REPROOF)
         if kind == "archive":
             e = archive_event(db, m["chat"])
             require(ref == f"H-{m['chat']}" and e and e["id"] == proof.event > origin["event"]
                     and e["actor"] in (me, USER) and self._chat(db, ref)["archived_at"] == e["at"]
                     and json.loads(e["data"])["through"] >= proof.revision
-                    and not any(t["state"] == "open" for t in self._in(db, m["chat"])))
+                    and not any(t["state"] == "open" for t in self._in(db, m["chat"])), REPROOF)
             return
         require(later and self._destination(db, m, later["chat"]) and not later["task"] and not later["loose"]
-                and not self._said_loose(db, later["id"]) and not self._unanswered(db, later["chat"]))
+                and not self._said_loose(db, later["id"]) and not self._unanswered(db, later["chat"]), REPROOF)
         rec = receipt(db, later["id"])
         require(rec and rec["event"] == proof.event > origin["event"] and rec["chat"] == later["chat"]
                 and rec["contract"]["responsibility"] == "delivered" and rec["contract"]["warning"] == m["id"]
-                and rec["revision"] == proof.revision and rec["seen"] == self._heard(db, m["chat"]))
+                and rec["revision"] == proof.revision and rec["seen"] == self._heard(db, m["chat"]), REPROOF)
         require(db.execute("SELECT 1 FROM contacts WHERE id=? AND actor=? AND kind='notice' AND status='sent' AND text=? AND ref IS NULL",
-                           (later["contact"], me, later["text"])).fetchone())
+                           (later["contact"], me, later["text"])).fetchone(), REPROOF)
         require(not db.execute(f"SELECT 1 FROM messages m WHERE chat=? AND (id>? OR ({BLOCKING_WARNING} AND id<>?) OR (sender=? AND handled_at IS NULL))",
-                               (later["chat"], later["id"], m["id"], USER)).fetchone())
-        require(not db.execute("SELECT 1 FROM tasks WHERE chat IN (?,?) AND state='open'", (m["chat"], later["chat"])).fetchone())
+                               (later["chat"], later["id"], m["id"], USER)).fetchone(), REPROOF)
+        require(not db.execute("SELECT 1 FROM tasks WHERE chat IN (?,?) AND state='open'", (m["chat"], later["chat"])).fetchone(), REPROOF)

@@ -540,6 +540,13 @@ class Rows(Page):
                 row("elm").locator(".chat-row").focus()
                 page.keyboard.press("Enter")
                 page.locator(".messages").get_by_text("몇 시에 도착해요?").first.wait_for()
+                # The two widths use independent browser contexts. Wait for the
+                # visible root's receipt to be stored before leaving that root;
+                # otherwise the next context can legitimately see both notices.
+                deadline = time.monotonic() + 8
+                while next(c for c in self.c.state()["chats"] if c["id"] == "H-1")["unread"]:
+                    self.assertLess(time.monotonic(), deadline, "root read receipt did not reach the server")
+                    page.wait_for_timeout(20)
                 if width > 500:
                     self.assertEqual(row("elm").locator(".chat-row").get_attribute("aria-current"), "page")
                     self.assertEqual([r for r in page.evaluate(LINES) if r["wrong"]], [])
@@ -2244,7 +2251,7 @@ class Work(Page):
             "고르기": ("입력 필요", "1개를 골라 주세요", [], [move, stop]),
             "답하기": ("입력 필요", "질문 1개에 답해 주세요", ["답하기"], [move, stop]),
             "검수": ("검수 대기", "", ["수락하고 끝내기", "고쳐 달라고 하기"], []),
-            "실패": ("검수 대기", "비서가 끝내지 못했어요. 어떻게 할지 정해 주세요", ["다시 맡기기"], [stop]),
+            "실패": ("검수 대기", "비서가 끝내지 못했어요. 어떻게 할지 정해 주세요", ["다시 맡기기", stop], [stop]),
             "수락함": ("완료", "할 일이 없어요. 끝난 작업이에요", ["다시 고쳐 달라고 하기"], []),
             "그만둠": ("완료 · 그만둠", "할 일이 없어요. 끝난 작업이에요", [], []),
             "스스로": ("진행 중", "지금 할 일은 없어요", ["보내기"], ["내가 맡긴 작업으로 바꾸기"]),
