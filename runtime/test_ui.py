@@ -402,7 +402,7 @@ class Tree(Page):
                 self.assertEqual(names(), sorted(["elm", "이사", "짐", "운동"]))
                 self.assertIn("보관됨", row("이사").inner_text())
                 keep = page.locator(".keep input:visible")
-                self.assertIn("보관한 갈래도 보기 (3)", page.locator(".keep:visible").inner_text())
+                self.assertIn("완료·보관한 갈래도 보기 (3)", page.locator(".keep:visible").inner_text())
                 self.assertFalse(keep.is_checked())
                 top = keep.bounding_box()["y"]
                 keep.click()
@@ -425,10 +425,11 @@ class Tree(Page):
         page.locator(".composer").wait_for()
         self.assertFalse(next(c for c in self.c.state()["chats"] if c["id"] == ids["선물"])["archived"])
         page.get_by_role("button", name="갈래 메뉴").click()
-        page.get_by_role("button", name="이 갈래 보관하기").click()
+        page.get_by_role("button", name="이 갈래 완료하기").click()
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.locator(".went", has_text="‘선물’").wait_for()
         row = next(c for c in self.c.state()["chats"] if c["id"] == ids["선물"])
-        self.assertEqual((row["archived"], row["parent"]), (True, "H-1"))
+        self.assertEqual((row["archived"], row["completion"]["completed"], row["parent"]), (False, True, "H-1"))
 
     def test_what_waits_in_a_hidden_one_is_not_lost(self):
         ids = self.grow("선물")
@@ -500,7 +501,7 @@ class Rows(Page):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
-                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False))
+                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "완료하기", "Pin 하기"], False))
                 page.close()
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
@@ -1474,7 +1475,7 @@ class Points(Page):
                 for keys in ((False,) if width < 500 else (False, True)):
                     page.goto(self.url + "#chats")
                     self.from_row(page, row, "제주", keys)
-                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", "Pin 하기", self.NOW])
+                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "완료하기", "Pin 하기", self.NOW])
                     self.assertEqual(page.get_by_role("menuitem", name=self.NOW).get_attribute("title"), "elm · 올해")
                     page.get_by_role("menuitem", name=self.NOW).click()
                     self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
@@ -1571,7 +1572,7 @@ class Points(Page):
                 self.assertEqual([row(n).locator(".row-more").count() for n in ("elm", "lark")], [0, 0])
                 for name in ("제주", "바로", "나래 것"):  # no order, no other parent, no first words: the two things for every branch
                     self.from_row(page, row, name)
-                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False), name)
+                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "완료하기", "Pin 하기"], False), name)
                     page.keyboard.press("Escape")
                 page.goto(self.url + f"#chat/{bare}")
                 page.locator(".head h1", has_text="바로").wait_for()
@@ -1632,7 +1633,7 @@ class Points(Page):
                 row(names[-1]).scroll_into_view_if_needed()
                 self.assertGreater(row(names[-1]).locator("strong").evaluate("(e) => e.getBoundingClientRect().width"), 40)
                 self.from_row(page, row, names[-1])
-                self.assertEqual(self.offered(page), ["보관하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "보관하기", "Pin 하기"])
+                self.assertEqual(self.offered(page), ["완료하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "완료하기", "Pin 하기"])
                 self.assertLessEqual(page.locator(".row-menu").evaluate("(e) => { const b = e.getBoundingClientRect(); return Math.max(b.right - innerWidth, b.bottom - innerHeight, -b.left, -b.top); }"), 0)
                 page.keyboard.press("Escape")
                 # At every depth the middle of a row opens it, each button is under its own middle, and no button covers what is read.

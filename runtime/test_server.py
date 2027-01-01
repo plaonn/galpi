@@ -436,6 +436,9 @@ class Live(unittest.TestCase):
             self.assertIn("사용자만", result.content[0].text)
         self.assertEqual(self.ok("elm", "change_chat", chat=branch, title="합성 이름")["title"], "합성 이름")
         preview = client.get("/api/completion/" + branch).json()
+        no_user_session = httpx.post(self.url + "/api/completion/" + branch, headers={"Origin": self.url, "Authorization": f"Bearer {TEST_TOKENS['elm']}"},
+                                     json={"completed": True, "version": preview["completion"]["version"], "witness": preview["witness"]})
+        self.assertEqual(no_user_session.status_code, 401)
         result = client.post("/api/completion/" + branch, headers={"Origin": self.url},
                              json={"completed": True, "version": preview["completion"]["version"], "witness": preview["witness"]})
         self.assertEqual(result.status_code, 200, result.text)
