@@ -541,6 +541,13 @@ class Rows(Page):
                 row("elm").locator(".chat-row").focus()
                 page.keyboard.press("Enter")
                 page.locator(".messages").get_by_text("몇 시에 도착해요?").first.wait_for()
+                # The two widths use independent browser contexts. Wait for the
+                # visible root's receipt to be stored before leaving that root;
+                # otherwise the next context can legitimately see both notices.
+                deadline = time.monotonic() + 8
+                while next(c for c in self.c.state()["chats"] if c["id"] == "H-1")["unread"]:
+                    self.assertLess(time.monotonic(), deadline, "root read receipt did not reach the server")
+                    page.wait_for_timeout(20)
                 if width > 500:
                     self.assertEqual(row("elm").locator(".chat-row").get_attribute("aria-current"), "page")
                     self.assertEqual([r for r in page.evaluate(LINES) if r["wrong"]], [])
