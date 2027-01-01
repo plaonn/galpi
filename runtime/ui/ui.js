@@ -2911,6 +2911,7 @@ function fate(m, tasks, isLast, here, shownResult) {
     ].filter(Boolean);
     if (m.attested) return [h("p", { class: "fate" }, attestedReport, " ", link("근거 보기", taskHash(m.task))), ...extra];
     if (m.settled) return [settledLine(m), ...extra];
+    if (m.legacy_warning) return [h("details", { class: "fate settled" }, h("summary", {}, "이전 표시 · 출처 미확인"), h("p", {}, "이전 표시의 명시적 책임 기록을 확인할 수 없어요. 실제로 남은 일이면 다시 표시할 수 있어요."), h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`flag/${m.id}`, {}), () => toast("‘지연·진단’에 다시 표시했어요.")) }, "아직 할 일이에요 (다시 표시)")), ...extra];
     if (!m.loose) return extra.length ? extra : null;
     return [h("div", { class: "fate bad" }, h("span", {}, "맡은 기록 없음"), h("button", { class: "link", type: "button", onclick: (e) => send(e.currentTarget, () => api(`take/${m.id}`, { naming: 1 })) }, "작업으로 맡기기")), ...extra];
   }

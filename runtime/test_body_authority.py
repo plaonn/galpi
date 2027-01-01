@@ -49,6 +49,14 @@ class Two(ChatCase):
         self.c.reply("elm", self.here, [message] if isinstance(message, int) else message, text, "answered", **more)
         return self.one("SELECT MAX(id) FROM messages WHERE sender='elm'")
 
+    def legacy_answer(self, message, text):
+        """Construct an old untyped loose row after sending, without inferring it anew."""
+        ident = self.answer(message, text)
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET task=NULL, loose=1 WHERE id=?", (ident,))
+            db.commit()
+        return ident
+
     def work(self, title):
         message = self.words(f"{title} 해 줘")
         task = self.c.reply("elm", self.here, [message], "맡겠습니다.", "taking", title, "끝", self.at(400))["task"]["id"]
@@ -304,7 +312,7 @@ class Order(Two):
                      next_action="수정", next_check=self.at(400))
         self.c.change("elm", self.here, "표")
         more = self.words("언제 돼?", task=self.first)
-        loose = self.answer(more, "내일 알려드릴게요.")
+        loose = self.legacy_answer(more, "내일 알려드릴게요.")
         shown = self.c.show(self.here)
         self.assertEqual(shown["chat"]["title"], "표")
         self.assertEqual({x["id"]: x.get("said_under") for x in shown["messages"]}[loose], self.first)
@@ -358,20 +366,20 @@ class SaidUnder(Two):
 
     def test_all_the_words_on_one_task(self):
         a, b = self.words("언제 돼?", task=self.first), self.words("표는?", task=self.first)
-        loose = self.answer([a, b], self.LOOSE)
+        loose = self.legacy_answer([a, b], self.LOOSE)
         self.assertEqual((self.under(loose), self.stored(loose)), (self.first, None))
 
     def test_nothing_is_written_and_the_warning_stays(self):
-        loose = self.answer(self.words("언제 돼?", task=self.first), self.LOOSE)
+        loose = self.legacy_answer(self.words("언제 돼?", task=self.first), self.LOOSE)
         before, asked = self.rows(), self.pending(self.first)
         self.under(loose)
         self.assertEqual((self.rows(), self.pending(self.first)), (before, asked))
-        self.assertIn(loose, [w["message"] for w in self.c.warnings("elm")["warnings"]])
+        self.assertNotIn(loose, [w["message"] for w in self.c.warnings("elm")["warnings"]])
         read = self.c.read(self.here, me="elm")
         self.assertNotIn("said_under", str(read))
 
     def test_one_already_settled_keeps_its_label(self):
-        loose = self.answer(self.words("언제 돼?", task=self.first), self.LOOSE)
+        loose = self.legacy_answer(self.words("언제 돼?", task=self.first), self.LOOSE)
         self.c.dismiss(loose)
         self.assertEqual(self.under(loose), self.first)
 
@@ -398,8 +406,17 @@ class SaidUnder(Two):
 
     def test_one_that_promises_nothing_has_its_task_already(self):
         m = self.words("언제 돼?", task=self.first)
-        said = self.answer(m, "네, 맞아요.")
+        said = self.answer(m, "네, 맞아요.", task=self.first)
         self.assertEqual((self.under(said), self.stored(said)), (None, int(self.first[2:])))
+
+    def test_untyped_reply_has_no_implicit_stored_task_for_any_wording(self):
+        for text in ("네, 맞아요.", "이미 결과를 알려드렸어요.", "다른 일을 끝내고 알려드릴게요."):
+            with self.subTest(text=text):
+                message = self.words("언제 돼?", task=self.first)
+                said = self.answer(message, text)
+                self.assertEqual(self.stored(said), None)
+                self.assertEqual(self.under(said), self.first)
+                self.assertEqual(self.c.task(self.first)["worker"], "elm")
 
 
 # The same outcome whatever the user wrote.
@@ -440,7 +457,12 @@ class NameAsProof(ChatCase):
         source = self.c.open("elm", "합성 질의")["id"]
         m = self.asked(source, "확인해 줘")
         self.c.reply("elm", source, [m], f"‘{name}’ 갈래에서 결과를 알려드릴게요.", "answered", nothing_left=True)
-        warning = self.c.warnings("elm")["warnings"][0]
+        ident = self.c.show(source)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (ident,))
+            db.commit()
+        self.c.flag(ident)  # explicit user restoration makes it active and protected
+        warning = next(w for w in self.c.warnings("elm")["warnings"] if w["message"] == ident)
         naming = dict(contract=dict(v=1, source="assistant")) if contract else {}
         child = self.c.open("elm", opened, message=warning["message"], **naming)["id"]
         if then:
@@ -468,7 +490,8 @@ class NameAsProof(ChatCase):
         for name, cleared, how in self.CASES:
             with self.subTest(name, **how):
                 self.setUp()
-                self.assertIs(self.clears(name, **how), cleared)
+                # Neither old positive nor negative name cases can prove a restored warning.
+                self.assertFalse(self.clears(name, **how))
                 self.doCleanups()
 
     def test_the_name_shown_is_the_one_given(self):
@@ -494,7 +517,7 @@ class Invariance(Two):
             with self.subTest(body=body[:40]):
                 self.setUp()
                 m = self.words(body, task=self.first)
-                loose = self.answer(m, "내일 알려드릴게요.")
+                loose = self.legacy_answer(m, "내일 알려드릴게요.")
                 shown = {x["id"]: x for x in self.c.show(self.here)["messages"]}
                 self.assertEqual(shown[loose]["said_under"], self.first)
                 self.assertEqual((shown[m]["task"], shown[loose].get("task")), (self.first, None))
@@ -549,9 +572,7 @@ warning   chat.py:Chats.open.work  call:means*1
 warning   chat.py:Chats._child_result  call:child_delivery*1 compare*1 re.search*1
 warning   chat.py:Chats._legacy_proof  call:owed*3 call:puts_away*1
 warning   chat.py:Chats._put_away  call:puts_away*1
-warning   chat.py:Chats.contact.send  call:promises*1
-warning   chat.py:Chats.reply.work  call:means*1 call:owed*1 call:promises*2
-warning   chat.py:Chats.warnings.work  call:_promised*1
+warning   chat.py:Chats.reply.work  call:means*1
 warning   chat.py:_promised  GUESS.sub*1 MANNER.sub*1 QUOTED.sub*1 re.finditer*1 re.search*1 re.split*1
 warning   chat.py:child_delivery  QUOTED.sub*1 call:owed*1 call:promises*2 compare*2 re.findall*1 re.search*5 re.split*2
 warning   chat.py:owed  NEVER.search*1 OFFER.search*1 WHEN.search*1 WORK.search*1 call:_promised*1

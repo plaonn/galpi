@@ -379,7 +379,7 @@ def build(store, hooks, chats, looks=None):
         next_check: Annotated[AwareDatetime | None, Field(description="taking일 때 결과나 상황을 알릴 시각. 지나면 사용자에게 멈춘 일로 보입니다")] = None,
         next_action: str = "",
         task: Annotated[str, Field(description="이미 맡아 둔 작업에 관한 답이면 T-번호")] = "",
-        nothing_left: Annotated[bool, Field(description="약속처럼 들리지만 남은 일이 정말 없을 때만 true. 사용자에게 '맡은 기록 없음'으로 보입니다")] = False,
+        nothing_left: Annotated[bool, Field(description="구형 클라이언트 호환 입력. 문장으로 경고를 만들거나 작업을 완료하지 않습니다")] = False,
         destination: Annotated[str, Field(description="taking일 때만. 작업이 속할 내 갈래의 H-번호(비우면 이 대화). 그 갈래가 처음 갈라진 말이 messages의 말이거나 그 말에 답장한 말이어야 합니다. 답장(text)은 이 대화에 남습니다")] = "",
         report_only: Annotated[bool, Field(strict=True, description="끝까지 확인한 뒤 검수 없이 보고할 일로 맡을 때만. 결과는 done(report_only=true)로 냅니다. 사용자가 검수하거나 정하겠다고 했거나 주관 판단이 필요하면 금지")] = False,
         review_action: Annotated[Literal["explain", "verify", "revise", "request"] | None, Field(description="검수 중 answered + task. explain은 결과를 유지하고 설명(화면은 '이야기 중' 유지). request는 이야기가 끝나 사용자의 판단이 다시 필요할 때 검수를 다시 요청. verify(이의·재확인)와 revise(보완)는 검수 철회 후 내 차례로 전환하며 next_action과 next_check 필수. 끝난 작업에는 revise만(read_chat의 can_go_on). 수락이나 실행 승인 아님")] = None,
@@ -488,18 +488,18 @@ def build(store, hooks, chats, looks=None):
     def my_warnings(
         ctx: Context, before: Annotated[int | None, Field(description="더 오래된 것을 볼 때만, 앞선 답의 before 값")] = None,
     ) -> dict:
-        """내가 한 말 중 나중에 하겠다는 말로 보이는데 맡은 기록이 없어 사용자 화면에 '맡은 기록 없음'으로 떠 있는 것만 봅니다. 한 번에 10개씩, 새것부터 나옵니다.
-        내 말의 본문과 시각, 대화 번호, 약속으로 읽힌 문장(sounds_like), 그 대화에 있는 내 열린 작업만 나오고 사용자나 다른 비서의 말은 나오지 않습니다."""
+        """명시된 전달·보관 책임이나 사용자가 되살린 내 경고를 새것부터 10개씩 봅니다. 이전 문장 추정만으로 만든 표시는 포함하지 않습니다.
+        sounds_like는 구형 클라이언트 호환을 위해 빈 목록으로 유지합니다. 다른 비서의 말은 나오지 않습니다."""
         return chats.warnings(me(ctx), before)
 
     @mcp.tool(annotations=ENDS_ONCE)
     def settle_warning(
         ctx: Context, message: Annotated[int, Field(strict=True, description="my_warnings에서 본 내 메시지 번호. 하나씩만")],
         seen: Annotated[int, Field(strict=True, description="my_warnings에서 본 seen 값. 그 사이 사용자가 말했으면 거절됩니다")],
-        how: Annotated[Literal["tracked", "done", "not_a_promise"], Field(description="tracked: 지금 맡고 있는 작업이나 추적이 그 일임. done: 이미 끝냈거나 결과를 알림. not_a_promise: 설명이나 의견일 뿐 할 일이 아님")],
+        how: Annotated[Literal["tracked", "done", "not_a_promise"], Field(description="tracked 또는 done에 실제 작업·추적이나 계약 근거가 필요합니다. not_a_promise는 구형 입력으로 남지만 활성 경고를 정리하는 근거가 아닙니다")],
         reason: Annotated[str, Field(description="그렇게 본 까닭. 사용자에게 보입니다")],
         work: Annotated[str, Field(description="tracked면 내가 맡은 T-번호나 돌리는 W-번호, done이면 끝난 내 T-번호")] = "",
-        said: Annotated[ct.ID | None, Field(description="그 대화에서 그 뒤에 결과를 알리거나 바로잡은 내 메시지 번호. done만 예외로 원문 또는 바로 답한 사용자 말에서 시작한 내 직속 갈래의 후속 완료 메시지도 가능. v1은 원래 경고에 연결한 delivered 알림의 번호와 contract.event가 필요합니다. 구형은 원문의 갈래 제목(동명이면 H-번호도)과 완료 문장 제목을 대조합니다. 이동·미답·새 약속이 있으면 금지")] = None,
+        said: Annotated[ct.ID | None, Field(description="v1 전달 경고를 해소한 delivered 알림의 번호. contract.event도 필요합니다. 사용자 복원 구형 경고는 실제 작업이나 추적 기록이 필요합니다")] = None,
         contract: ct.Settlement = None,
     ) -> dict:
         """my_warnings의 표시 하나를 대화와 기록을 확인한 뒤 정리합니다. 아직 하지 않은 약속을 덮는 데 쓰지 마세요. 할 일이면 먼저 create_task로 맡고 tracked로 연결하세요. 확실하지 않으면 그대로 두고, 한꺼번에 정리하지 마세요.
