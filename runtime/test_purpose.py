@@ -292,10 +292,10 @@ class Kept(Aiming):
         self.c.change("elm", self.branch, title="모종판")
         self.c.change("user", self.branch, title="모종판 둘")
         self.put_away(self.branch)
-        self.c.change("elm", self.branch, archived=False)
+        self.c.change("user", self.branch, archived=False)
         for blank in (None, Purpose(), Purpose(text="", message=0, seen=0), Purpose(text="  ")):
             self.assertIsNone(wanted(blank))
-            self.assertNotIn("purpose", self.c.change("elm", self.branch, archived=False, purpose=blank))
+            self.assertNotIn("purpose", self.c.change("elm", self.branch, purpose=blank))
         self.assertEqual(self.mine()["seen"], made["seen"])
         self.assertEqual(len(self.records()), 1)
 
@@ -303,7 +303,7 @@ class Kept(Aiming):
         self.c.reply("elm", self.branch, [self.words], "네.", "answered")
         bad = Purpose(text="모종", message=10 ** 9, seen=0)
         self.unchanged(NOT_THE_USERS, self.c.change, "elm", self.branch, title="새 이름", purpose=bad)
-        self.unchanged(NOT_THE_USERS, self.c.change, "elm", self.branch, archived=True, purpose=bad)
+        self.unchanged("갈래 보관과 재개는 사용자만 할 수 있습니다.", self.c.change, "elm", self.branch, archived=True, purpose=bad)
         self.unchanged("이 대화는 elm의 대화입니다.", self.c.change, "spruce", self.branch, purpose=Purpose(text="모종", message=self.words, seen=0))
 
     def test_the_base_conversation_has_none(self):

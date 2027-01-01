@@ -16,6 +16,10 @@ class UserCompletion(ChatCase):
     def state(self):
         return self.c.completion_state(self.branch)
 
+    def work(self):
+        message = self.c.read(self.branch)["waiting"][0]["id"]
+        return self.c.reply("elm", self.branch, [message], "맡을게요", "taking", "합성 작업", "끝", self.at(3))["task"]["id"]
+
     def test_complete_resume_and_stale_undo(self):
         self.assertEqual(self.state(), {"completed": False, "version": 0, "at": None})
         first = self.c.set_completion(USER, self.branch, True, 0)
@@ -66,8 +70,115 @@ class UserCompletion(ChatCase):
                       unanswered=[m["id"] for m in self.c.read(self.branch)["waiting"]])
         with closing(self.s._connect()) as db:
             before = {t: list(map(tuple, db.execute(f"SELECT * FROM {t}"))) for t in ("chats", "messages", "tasks", "contacts", "decisions")}
-        self.assertEqual(self.state(), {"completed": False, "version": 0, "at": None})
-        self.c.set_completion(USER, self.branch, True, 0)
+        legacy = self.state()
+        self.assertFalse(legacy["completed"])
+        self.assertIsNone(legacy["at"])
+        self.c.set_completion(USER, self.branch, True, legacy["version"])
         with closing(self.s._connect()) as db:
             after = {t: list(map(tuple, db.execute(f"SELECT * FROM {t}"))) for t in before}
         self.assertEqual(before, after)
+
+    def test_archive_from_an_older_store_is_not_a_user_completion(self):
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE chats SET archived_at=? WHERE id=?", (self.now, int(self.branch[2:])))
+            db.commit()
+        self.assertEqual(self.state(), {"completed": False, "version": 0, "at": None})
+        shown = self.c.show(self.branch)["chat"]
+        self.assertTrue(shown["archived"])
+        self.assertFalse(shown["completion"]["completed"])
+        self.assertEqual([m["text"] for m in self.c.completion_preview(self.branch)["waiting"]], ["합성 요청"])
+
+    def test_new_question_and_result_reopen_with_a_new_version(self):
+        task = self.work()
+        done = self.c.set_completion(USER, self.branch, True, 0)
+        question = self.c.contact("elm", "question", "공개 여부", "공개해도 될까요?", task, asks="permission")["contact"]
+        resumed = self.state()
+        self.assertFalse(resumed["completed"])
+        self.assertGreater(resumed["version"], done["version"])
+        self.assertEqual(self.s.get(question)["status"], "open")
+        self.refused("바뀌", self.c.set_completion, USER, self.branch, False, done["version"])
+
+    def test_result_reopens_and_pending_review_survives_later_completion(self):
+        task = self.work()
+        self.classify(task, "hold")
+        first = self.c.set_completion(USER, self.branch, True, 0)
+        self.c.done("elm", task, 1, "completed", "합성 결과", ["합성 근거"])
+        resumed = self.state()
+        self.assertFalse(resumed["completed"])
+        self.assertGreater(resumed["version"], first["version"])
+        before = self.c.task(task)
+        self.assertEqual(before["view"], "review")
+        self.c.set_completion(USER, self.branch, True, resumed["version"])
+        after = self.c.task(task)
+        self.assertEqual((after["view"], after["state"]), (before["view"], before["state"]))
+        self.assertTrue(any(x.get("task", {}).get("id") == task for x in self.c.state()["mine"]))
+
+    def test_completion_does_not_choose_a_permission_decision(self):
+        task = self.work()
+        decision = self.c.propose("elm", task, "합성 권한", ["허용", "거절"], "", "합성 확인", "permission", effects=["grant", "deny"])["decision"]["id"]
+        before = next(d for d in self.c.about(task)["decisions"] if d["id"] == decision)
+        self.assertEqual(before["status"], "open")
+        self.c.set_completion(USER, self.branch, True, 0)
+        after = next(d for d in self.c.about(task)["decisions"] if d["id"] == decision)
+        self.assertEqual(after, before)
+        self.assertTrue(any(item.get("kind") == "decision" for item in self.c.state()["mine"]))
+
+    def test_completion_does_not_reconcile_an_unrelated_task(self):
+        task = self.work()
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE tasks SET worker='lark' WHERE id=?", (int(task[2:]),))
+            db.commit()
+            before = tuple(db.execute("SELECT * FROM tasks WHERE id=?", (int(task[2:]),)).fetchone())
+        preview = self.c.completion_preview(self.branch)
+        self.c.set_completion(USER, self.branch, True, preview["completion"]["version"], preview["witness"])
+        with closing(self.s._connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM tasks WHERE id=?", (int(task[2:]),)).fetchone()), before)
+
+    def test_assistant_archive_denied_but_title_change_allowed(self):
+        self.refused("사용자만", self.c.change, "elm", self.branch, archived=True)
+        self.refused("사용자만", self.c.change, "elm", self.branch, archived=False)
+        self.assertEqual(self.c.change("elm", self.branch, title="합성 새 제목")["title"], "합성 새 제목")
+
+    def test_unrelated_activity_does_not_invalidate_preview(self):
+        preview = self.c.completion_preview(self.branch)
+        other = self.c.start("elm", "다른 합성 요청")["id"]
+        self.c.set_completion(USER, other, True, 0)
+        done = self.c.set_completion(USER, self.branch, True, preview["completion"]["version"], preview["witness"])
+        self.assertTrue(done["completed"])
+
+    def test_registration_change_invalidates_preview(self):
+        original = self.s.members
+        self.s.members = lambda: {"lark"}
+        preview = self.c.completion_preview(self.branch)
+        self.s.members = original
+        self.refused("새 소식", self.c.set_completion, USER, self.branch, True, preview["completion"]["version"], preview["witness"])
+
+    def test_completion_and_arrival_advance_conversation_signal(self):
+        ident = int(self.branch[2:])
+        self.c.show(self.branch)
+        before = self.c.view_signals([ident])[self.branch]
+        self.c.set_completion(USER, self.branch, True, 0)
+        after = self.c.view_signals([ident])[self.branch]
+        self.assertNotEqual(before, after)
+        self.c.show(self.branch)
+        self.c.say(self.branch, "합성 새 말")
+        self.assertNotEqual(after, self.c.view_signals([ident])[self.branch])
+
+    def test_legacy_archive_cycle_invalidates_stale_completion_undo(self):
+        message = self.c.read(self.branch)["waiting"][0]["id"]
+        done = self.c.set_completion(USER, self.branch, True, 0)
+        archive = self.c.change(USER, self.branch, archived=True, unanswered=[message], seen=message)
+        self.c.change(USER, self.branch, archived=False, put_away=archive["put_away"])
+        self.assertTrue(self.state()["completed"])
+        self.refused("바뀌", self.c.set_completion, USER, self.branch, False, done["version"])
+
+    def test_project_lists_completion_as_past_without_changing_archive(self):
+        project = self.c.project("elm", "합성 프로젝트")["id"]
+        branch = self.c.start("elm", "합성 일", project=project)["id"]
+        project_view = lambda: next(p for p in self.c.state()["projects"] if p["id"] == project)
+        self.assertIn(branch, project_view()["open"])
+        done = self.c.set_completion(USER, branch, True, 0)
+        self.assertIn(branch, project_view()["past"])
+        self.assertFalse(self.c.show(branch)["chat"]["archived"])
+        self.c.set_completion(USER, branch, False, done["version"])
+        self.assertIn(branch, project_view()["open"])

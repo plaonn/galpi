@@ -427,6 +427,22 @@ class Live(unittest.TestCase):
         client.post("/api/chats/" + chat, headers={"Origin": self.url}, json=add)  # the one way there is for a conversation changes its name and no steps
         self.assertEqual(self.ok("elm", "read_steps", chat=chat)["version"], 1)
 
+    def test_user_completion_and_assistant_archive_denial_over_wire(self):
+        client = self.browser()
+        branch = self.ok("elm", "open_chat", title="합성 완료 경계")["id"]
+        for value in (True, False):
+            result = self.call("elm", ("change_chat", {"chat": branch, "archived": value}))[0]
+            self.assertTrue(result.isError)
+            self.assertIn("사용자만", result.content[0].text)
+        self.assertEqual(self.ok("elm", "change_chat", chat=branch, title="합성 이름")["title"], "합성 이름")
+        preview = client.get("/api/completion/" + branch).json()
+        result = client.post("/api/completion/" + branch, headers={"Origin": self.url},
+                             json={"completed": True, "version": preview["completion"]["version"], "witness": preview["witness"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        row = next(row for row in self.ok("elm", "my_chats")["chats"] if row["chat"] == branch)
+        self.assertTrue(row["completion"]["completed"])
+        self.assertFalse(row["archived"])
+
     def test_what_may_be_put_away_is_read_before_it_is_tried(self):
         client = self.browser()
         chat = self.ok("elm", "open_chat", title="도면 질의")["id"]
@@ -434,19 +450,20 @@ class Live(unittest.TestCase):
         self.assertEqual(say("이 갈래 이제 치워 줘"), 200)
         read = self.ok("elm", "read_chat", chat=chat)
         m = read["waiting"][-1]["id"]
-        self.assertEqual(read["archive"], {"ok": False, "blockers": [{"why": "답하지 않은 메시지", "messages": [m]}], "user_confirms": ["답하지 않은 메시지"]})
+        self.assertEqual(read["archive"], {"ok": False, "blockers": [{"why": "갈래 보관과 완료는 사용자만 할 수 있습니다."}, {"why": "답하지 않은 메시지", "messages": [m]}], "user_confirms": ["답하지 않은 메시지"]})
         self.assertTrue(self.call("lark", ("read_chat", {"chat": chat}))[0].isError)
         self.assertNotIn(chat, [c["chat"] for c in self.ok("lark", "my_chats")["chats"]])
         self.ok("elm", "reply", chat=chat, messages=[m], text="보관할게요.", result="answered", nothing_left=True)
         child = self.ok("elm", "open_chat", title="하위 질의", message=m)["id"]
         listed = next(c for c in self.ok("elm", "my_chats")["chats"] if c["chat"] == chat)
-        self.assertEqual((listed["archive"], listed["archived"]), ({"ok": True, "user_confirms": []}, False))  # reading it put nothing away, and an open child does not block it
-        self.assertTrue(self.ok("elm", "change_chat", chat=chat, archived=True)["archived"])
+        self.assertEqual((listed["archive"], listed["archived"]), ({"ok": False, "blockers": [{"why": "갈래 보관과 완료는 사용자만 할 수 있습니다."}], "user_confirms": []}, False))
+        self.assertTrue(self.call("elm", ("change_chat", {"chat": chat, "archived": True}))[0].isError)
+        self.assertEqual(client.post("/api/chats/" + chat, headers={"Origin": self.url}, json={"archived": True}).status_code, 200)
         self.assertEqual(self.ok("elm", "read_chat", chat=chat)["archive"], {"archived": True})
         state_chats = {c["id"]: c for c in client.get("/api/state").json()["chats"]}
         self.assertEqual((state_chats[chat]["archived"], state_chats[child]["archived"], state_chats[child]["parent"]), (True, False, chat))
         said = self.rpc("elm", "initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name": "t", "version": "1"})["result"]["instructions"]
-        for line in ("taking으로 따로 맡지 말고", "갈피의 기록(작업, 대화)을 닫은 것은 따로입니다", "archive를 그때 확인하세요", "ok는 보관하라는 뜻이 아닙니다"):
+        for line in ("taking으로 따로 맡지 말고", "갈피의 기록(작업, 대화)을 닫은 것은 따로입니다", "비서는 change_chat으로 보관하거나 다시 열 수 없습니다"):
             self.assertIn(line, said)
 
     def test_warning_direct_child_over_mcp(self):
@@ -459,7 +476,8 @@ class Live(unittest.TestCase):
         child = self.ok("elm", "open_chat", title="청록 도면", message=warning)["id"]
         self.ok("elm", "contact_user", kind="notice", about="청록 도면", chat=child, text="청록 도면 검토 완료")
         proof = self.ok("elm", "read_chat", chat=child)["recent"][-1]["id"]
-        self.ok("elm", "change_chat", chat=child, archived=True)
+        self.assertTrue(self.call("elm", ("change_chat", {"chat": child, "archived": True}))[0].isError)
+        self.assertEqual(client.post("/api/chats/" + child, headers={"Origin": self.url}, json={"archived": True}).status_code, 200)
         args = dict(message=warning, seen=m, how="done", reason="검토 결과 전달", said=proof)
         self.assertTrue(self.call("lark", ("settle_warning", args))[0].isError)
         out = self.ok("elm", "settle_warning", **args)
@@ -933,7 +951,8 @@ class Live(unittest.TestCase):
             self.assertTrue(self.call(who, ("mark_tracking", {"task": task, "turn": 1, "tracking": True} | more))[0].isError, (who, more))
         self.assertTrue(self.ok("elm", "mark_tracking", task=task, turn=1, tracking=True)["changed"])
         self.assertTrue(self.ok("elm", "read_chat", chat=side)["tasks"][0]["tracking"])
-        self.assertTrue(self.ok("elm", "change_chat", chat=side, archived=True)["archived"])
+        self.assertTrue(self.call("elm", ("change_chat", {"chat": side, "archived": True}))[0].isError)
+        self.assertEqual(client.post("/api/chats/" + side, headers={"Origin": self.url}, json={"archived": True}).status_code, 200)
         self.assertEqual(client.get("/" + task).status_code, 200)
         self.assertEqual([send("track/" + task, **x).status_code for x in ({"turn": 1, "tracking": 1}, {"turn": "1", "tracking": False}, {"turn": 1}, {"turn": 2, "tracking": False})], [400, 400, 400, 409])
         out = {"Origin": self.url, "Authorization": f"Bearer {TEST_TOKENS['elm']}"}

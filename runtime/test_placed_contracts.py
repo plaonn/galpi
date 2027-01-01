@@ -125,7 +125,8 @@ class Mapping(PlacedCase):
         empty = self.c.open("elm", "시작한 말 없음")["id"]
         theirs = self.c.open("lark", "남의 갈래")["id"]
         put_away = self.branch(self.word, "보관")
-        self.c.change("elm", put_away, archived=True)
+        self.refused("사용자만", self.c.change, "elm", put_away, archived=True)
+        self.historical_assistant_archive(put_away)
         base = self.home["elm"]
         for destination in (sibling, nested, empty, theirs, put_away, base):
             for route in ROUTES:
@@ -162,13 +163,17 @@ class Mapping(PlacedCase):
 
     def test_where_it_was_asked_being_put_away_changes_no_binding(self):
         task = self.take("delivery")
-        for who in ("elm", USER):  # the open branch below, where the work is, keeps neither from putting it away
+        for who in ("elm", USER):  # older assistant archive and a current user archive
             with self.subTest(who=who):
-                self.c.change(who, self.above, archived=True)
+                if who == "elm":
+                    self.refused("사용자만", self.c.change, who, self.above, archived=True)
+                    self.historical_assistant_archive(self.above)
+                else:
+                    self.c.change(USER, self.above, archived=True)
                 self.nothing_written(self.c.say, self.above, "보관한 곳의 말")
                 self.assertEqual(self.c.about(task)["work_contract"]["origin"]["chat"], int(self.above[2:]))
                 self.assertEqual(self.chat_of(task), self.there)
-                self.c.change(who, self.above, archived=False)
+                self.c.change(USER, self.above, archived=False)
         self.ask(self.above, "다시 열고 한 말")
         self.held_back(task, result(self.word))
 
