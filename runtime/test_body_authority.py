@@ -584,6 +584,7 @@ display   web.py:<module>  re.compile*1
 display   web.py:disposition  re.sub*1
 display   web.py:rich  LINK.finditer*1
 syntax    chat.py:Chats.say  ONCE.fullmatch*1
+syntax    chat.py:Chats.reference_titles  re.fullmatch*2
 syntax    chat.py:Chats.sent.work  ONCE.fullmatch*1
 syntax    files.py:<module>  re.compile*3
 syntax    files.py:Files._send_files  REQUEST_KEY.fullmatch*1

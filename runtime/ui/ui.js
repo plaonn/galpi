@@ -541,7 +541,15 @@ function rankPrefetch() {
 /** Registration or visibility changes can invalidate old authorization. Done as soon as a list says so: the conversation asked beside it may be long in coming. */
 function revokeOnChange(next) {
   const identity = JSON.stringify([next.assistants, next.hidden, next.assistant_order?.seen]);
-  if (prefetchIdentity && prefetchIdentity !== identity) clearAnswers();
+  const changed = prefetchIdentity && prefetchIdentity !== identity;
+  const owner = current?.chat?.who, id = current?.chat?.id;
+  const lost = owner && (!next.assistants.includes(owner) || next.hidden?.includes(owner) || !next.chats.some((c) => c.id === id && c.who === owner));
+  if (changed) clearAnswers();
+  if (changed || lost) {
+    writtenStop?.abort(); writtenStop = writtenLookup = null;
+    for (const a of [...main.querySelectorAll('a[data-written-ref]'), ...dialog.querySelectorAll('a[data-written-ref]')])
+      a.replaceWith(document.createTextNode(a.dataset.writtenRef));
+  }
   prefetchIdentity = identity;
 }
 function scheduleBranches(next) {
@@ -2934,6 +2942,52 @@ const DEEP = 8, COLUMNS = 40, OPEN = 32; // nested lists or quotes, columns, and
 const MARKED = /[*_`\[|#$]|\\[>(]|~~~|https?:\/\/|^ {0,3}>|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
 const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
 
+// Only a confirmed conversation supplies a scope. Never use a cached preview or a
+// task belonging to another assistant to infer access. W records are not in this view.
+let writtenRefs = new Map(), writtenWanted = null, writtenLookup = null, writtenStop = null;
+function indexWrittenRefs(data) {
+  const refs = new Map(), owner = data?.chat?.who;
+  const here = state?.chats?.find((c) => c.id === data?.chat?.id);
+  if (!owner || here?.who !== owner || !state.assistants?.includes(owner) || state.hidden?.includes(owner)) return refs;
+  for (const c of state.chats) {
+    if (c.who === owner && /^H-[1-9]\d*$/.test(c.id) && typeof c.title === "string" && c.title)
+      refs.set(c.id, { title: c.title, href: chatHash(c.id) });
+  }
+  for (const [id, t] of Object.entries(data.tasks || {})) {
+    if (t.id === id && t.worker === owner && /^T-[1-9]\d*$/.test(id) && typeof t.title === "string" && t.title)
+      refs.set(id, { title: t.title, href: taskHash(id) });
+  }
+  if (writtenLookup?.data === data)
+    for (const [id, value] of writtenLookup.refs) refs.set(id, value);
+  return refs;
+}
+
+// One bounded request for the confirmed view. Anything that cannot be established stays raw.
+function requestWrittenRefs(data, wanted, refreshLookup = false) {
+  if (!wanted || !wanted.size || wanted.size > 32 || (!refreshLookup && writtenLookup?.data === data)) return;
+  const ids = [...wanted], key = route().key, owner = data.chat.who, gen = cacheGen, at = turn;
+  const previous = writtenLookup;
+  const retained = previous && previous.key === key && previous.owner === owner && previous.gen === gen ? previous.refs : new Map();
+  const lookup = writtenLookup = { data, turn: at, key, owner, gen, ids, refs: retained };
+  writtenStop?.abort();
+  const stop = writtenStop = new AbortController();
+  const valid = () => writtenLookup === lookup && current === data && turn === at && cacheGen === gen && route().key === key
+    && state?.chats?.some((c) => c.id === data.chat.id && c.who === owner) && state.assistants.includes(owner) && !state.hidden?.includes(owner);
+  fetch(`/api/refs/${data.chat.id}?ids=${encodeURIComponent(ids.join(","))}`, { cache: "no-store", signal: stop.signal })
+    .then((r) => r.ok ? r.json() : null).then((answer) => {
+      if (!valid() || !Array.isArray(answer?.refs)) return;
+      const asked = new Set(ids), refs = new Map();
+      for (const row of answer.refs) {
+        if (!asked.has(row?.id) || typeof row.title !== "string" || !row.title) continue;
+        const href = row.id.startsWith("T-") ? taskHash(row.id) : `/${row.id}`;
+        if (safeLink(href)) refs.set(row.id, { title: row.title, href });
+      }
+      const changed = JSON.stringify([...lookup.refs]) !== JSON.stringify([...refs]);
+      lookup.refs = refs;
+      if (changed) draw();
+    }).catch(() => {});
+}
+
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
 function safeLink(raw) {
   const own = /^(?:#(?:now|chats|task\/T-\d+|chat\/H-\d+(?:\/(?:\d+|[DCRP]-(?:T-)?\d+)?(?:\/T-\d+)?)?)|\/records(?:#[a-z]+)?|\/[TMWC]-\d+)$/;
@@ -2949,6 +3003,8 @@ const linkTo = (to, kids) => h("a", to.host ? { href: to.href, title: to.href, t
 
 const BARE = /https?:\/\/[^\s<>"'`\\|\u0080-\uffff]+/iy;
 const LINKED = /(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]{0,200}\]){0,500})\]\([ \t]{0,9}(<[^<>\n]{1,2000}>|(?:[^\s()<>]|\([^\s()<>]{0,500}\)){1,2000})(?:[ \t]{1,9}"([^"\n]{0,300})")?[ \t]{0,9}\)/y;
+const REFERENCE_LINK = /!?\[[^\[\]\n]{0,500}\]\[[^\[\]\n]{0,500}\]/y;
+const INTERNAL_REF = /#([HTW]-[1-9]\d*)(?![\p{L}\p{N}_-])/uy;
 const LETTER = /[\p{L}\p{N}_]/u;
 /** May this run open or close emphasis? Stricter than Markdown where words written without it have such marks (3*4, a_b, *.py), looser where Korean follows at once (**말**은). */
 const opens = (c, n, before, after) => after && !/\s/.test(after) && !(c === "*" && n === 1 ? /[.,/;:)!?]/ : /[/,;:)!?]/).test(after)
@@ -2956,16 +3012,32 @@ const opens = (c, n, before, after) => after && !/\s/.test(after) && !(c === "*"
 const closes = (c, n, before, after) => before && !/\s/.test(before) && !(c === "_" ? LETTER : n === 1 ? /[A-Za-z0-9]/ : /[]/).test(after);
 
 /** The marks within one paragraph -> strings and elements. Every character is looked at a bounded number of times, whatever is written. */
-function inline(text, linked = false) {
+function inline(text, linked = false, literalRefs = false) {
+  // Structured quotes propagate literalRefs, including nested headings, lists and tables.
+  // Unparsed quoted paragraphs (including lazy continuation) and indented code stay literal too.
+  const literalParagraph = /(?:^|\n)[ \t]*>/.test(text) || /(?:^|\n)(?: {4}|\t)/.test(text);
   const out = [], stack = [], ticks = new Map();
+  const otherUrls = new Map();
+  for (const m of text.matchAll(/(?:\bwww\.|:\/\/)[^\s<>"'`]+/g))
+    otherUrls.set(m.index, m.index + m[0].length);
+  const quotes = new Map(), ends = { '"': '"', "'": "'", '“': '”', '‘': '’', '「': '」', '『': '』' };
+  let quote = null;
+  for (let p = 0; p < text.length; p += 1) {
+    const ch = text[p];
+    if (quote && ch === quote.end && text[p - 1] !== "\\" && !(ch === "'" && LETTER.test(text[p + 1] || ""))) {
+      quotes.set(quote.at, p + 1); quote = null;
+    } else if (!quote && ends[ch] && text[p - 1] !== "\\" && !(ch === "'" && LETTER.test(text[p - 1] || ""))) quote = { at: p, end: ends[ch] };
+  }
   for (const m of text.matchAll(/`+/g)) { if (!ticks.has(m[0].length)) ticks.set(m[0].length, []); ticks.get(m[0].length).push(m.index); }
   for (const list of ticks.values()) list.reverse(); // the next one is at the end
   const put = (x) => { if (typeof x === "string" && typeof out.at(-1) === "string" && stack.at(-1)?.at !== out.length - 1) out[out.length - 1] += x; else out.push(x); };
-  let i = 0, plain = 0;
+  let i = 0, plain = 0, quotedUntil = 0, protectedUntil = 0;
   const flush = () => { if (i > plain) put(text.slice(plain, i)); };
   const skip = (to) => { i = plain = to; };
   while (i < text.length) {
     const c = text[i];
+    if (quotes.has(i)) quotedUntil = quotes.get(i);
+    if (otherUrls.has(i)) protectedUntil = Math.max(protectedUntil, otherUrls.get(i));
     if (c === "$" || (c === "\\" && text[i + 1] === "(")) {
       const { tex, to } = richTexAt(text, i), drawn = tex !== undefined && richMath(tex, false);
       if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
@@ -2997,6 +3069,9 @@ function inline(text, linked = false) {
         continue;
       }
       if (m) { i += m[0].length; continue; } // as it was written, all of it
+      REFERENCE_LINK.lastIndex = i;
+      const reference = REFERENCE_LINK.exec(text);
+      if (reference) protectedUntil = Math.max(protectedUntil, i + reference[0].length);
     }
     if (!linked && (c === "h" || c === "H") && !/[A-Za-z0-9]/.test(text[i - 1] || "")) {
       BARE.lastIndex = i;
@@ -3009,6 +3084,13 @@ function inline(text, linked = false) {
         if (to) { flush(); put(linkTo(to, m[0].slice(0, end))); skip(i + end); } else i += m[0].length;
         continue;
       }
+    }
+    if (!linked && !literalRefs && !literalParagraph && i >= quotedUntil && i >= protectedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
+      INTERNAL_REF.lastIndex = i;
+      const m = INTERNAL_REF.exec(text);
+      const ref = m && writtenRefs.get(m[1]);
+      if (ref) { flush(); put(h("a", { href: ref.href, "data-written-ref": m[0] }, ref.title)); skip(i + m[0].length); continue; }
+      if (m && writtenWanted && /^[TW]-[1-9]\d{0,11}$/.test(m[1]) && writtenWanted.size <= 32) writtenWanted.add(m[1]);
     }
     if (c === "*" || c === "_") {
       let n = 1;
@@ -3043,7 +3125,7 @@ function inline(text, linked = false) {
   return out;
 }
 /** Emphasis does not reach over an empty line; the empty lines themselves stay. */
-const words = (text) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part)));
+const words = (text, literalRefs = false) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part, false, literalRefs)));
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/, HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/, QUOTE = /^ {0,3}>[ \t]?/;
 const ITEM = /^( {0,3})([-*]|\d{1,3}[.)])([ \t]+)(\S.*)$/, DATE = /^\d{1,2}\.(?:\s|$)/; // "12. 24. 출시" is a day, not the twelfth of a list
@@ -3113,16 +3195,16 @@ async function copyCode(code, el) {
   }
 }
 
-function table(lines, i, sides) {
+function table(lines, i, sides, literalRefs) {
   const side = sides.map((x) => (/^:.*:$/.test(x) ? "middle" : x.endsWith(":") ? "right" : null)), all = [cells(lines[i])], rows = [];
   let to = i + 2;
   for (; to < lines.length && lines[to].includes("|") && lines[to].trim(); to += 1) all.push(cells(lines[to]));
-  const most = Math.max(...all.map((x) => x.length)), row = (line, tag) => h("tr", { class: line.length < most && "short" }, line.map((x, n) => h(tag, { class: `${side[n] || ""} ${x.length > 16 ? "long" : ""}`.trim() || null, scope: tag === "th" && "col" }, inline(x))));
+  const most = Math.max(...all.map((x) => x.length)), row = (line, tag) => h("tr", { class: line.length < most && "short" }, line.map((x, n) => h(tag, { class: `${side[n] || ""} ${x.length > 16 ? "long" : ""}`.trim() || null, scope: tag === "th" && "col" }, inline(x, false, literalRefs))));
   rows.push(...all.slice(1).map((x) => row(x, "td")));
   return [sideways("md-table", "표", h("table", {}, h("thead", {}, row(all[0], "th")), rows.length > 0 && h("tbody", {}, rows))), to];
 }
 
-function list(lines, i, depth) {
+function list(lines, i, depth, literalRefs) {
   const first = item(lines[i]), base = first[1].length, numbered = first[2].length > 1, rows = [];
   let loose = false;
   while (i < lines.length) {
@@ -3142,7 +3224,7 @@ function list(lines, i, depth) {
     }
     let gap = 0;
     while (inner.length && !inner.at(-1)) { inner.pop(); gap += 1; }
-    rows.push(h("li", {}, h("span", { class: "md-mark", "aria-hidden": !numbered && "true" }, `${numbered ? m[2] : "•"} `), blocks([m[4], ...inner], depth + 1).nodes));
+    rows.push(h("li", {}, h("span", { class: "md-mark", "aria-hidden": !numbered && "true" }, `${numbered ? m[2] : "•"} `), blocks([m[4], ...inner], depth + 1, literalRefs).nodes));
     const next = to < lines.length && item(lines[to]);
     if (!next || (next[2].length > 1) !== numbered) { i = to - gap; break; }
     loose ||= gap > 0;
@@ -3174,18 +3256,18 @@ function quote(lines, i, depth) {
     else lazy = Boolean(leaf.trim()) && !QUOTE.test(leaf) && !HEADING.test(leaf) && !item(leaf)
       && !/^ {0,3}\$\$/.test(leaf) && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(leaf);
   }
-  return [h("blockquote", { class: "md-quote" }, blocks(inner, depth + 1).nodes), i];
+  return [h("blockquote", { class: "md-quote" }, blocks(inner, depth + 1, true).nodes), i];
 }
 
 /** Lines -> what to draw, and whether there is more in it than running words. */
-function blocks(lines, depth = 0) {
+function blocks(lines, depth = 0, literalRefs = false) {
   const nodes = [];
   let text = [], some = false;
   const flush = (last) => {
     const whole = last && !some; // running words only: as they were written, to the last empty line
     let from = 0, to = text.length;
     if (!whole) { while (from < to && !text[from].trim()) from += 1; while (from < to && !text[to - 1].trim()) to -= 1; }
-    const said = from < to && words(text.slice(from, to).join("\n"));
+    const said = from < to && words(text.slice(from, to).join("\n"), literalRefs);
     if (said) nodes.push(whole || (depth && !nodes.length) ? said : h("div", { class: "md-text" }, said)); // the first words of a list item stay on the line of its mark
     text = [];
   };
@@ -3208,14 +3290,14 @@ function blocks(lines, depth = 0) {
       i = m[1];
     } else if ((m = HEADING.exec(line))) {
       const size = m[1].length; // the name of the conversation is the first heading of the page
-      add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]))));
+      add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]), false, literalRefs)));
       i += 1;
     } else if (line.includes("|") && (m = rule(lines[i + 1])) && m.length <= COLUMNS && m.length === cells(line).length) {
-      const [node, to] = table(lines, i, m);
+      const [node, to] = table(lines, i, m, literalRefs);
       add(node);
       i = to;
     } else if (depth < DEEP && item(line)) {
-      const [node, to] = list(lines, i, depth);
+      const [node, to] = list(lines, i, depth, literalRefs);
       add(node);
       i = to;
     } else {
@@ -3252,6 +3334,8 @@ document.addEventListener("copy", (e) => {
   const chosen = getSelection(), tight = (x) => x.replace(/\s+/g, "");
   if (!chosen.rangeCount || chosen.isCollapsed || e.target.closest?.("textarea, input")) return;
   const range = chosen.getRangeAt(0);
+  const node = range.commonAncestorContainer, ref = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest?.("a[data-written-ref]");
+  if (ref && String(chosen) === ref.textContent) { e.clipboardData.setData("text/plain", ref.dataset.writtenRef); e.preventDefault(); return; }
   if (range.startContainer === range.endContainer && range.startContainer.matches?.("pre code")) return; // chosen by copyCode: the code and not its marks
   const over = [...main.querySelectorAll(".bubble, .prose"), ...dialog.querySelectorAll(".prose")].filter((b) => range.intersectsNode(b));
   if (over.length !== 1 || !sources.has(over[0]) || tight(String(chosen)) !== tight(over[0].innerText)) return;
@@ -5712,6 +5796,8 @@ let newest = null; // the last one asked: one that was overtaken is done when th
 const refresh = (force = false) => (newest = ask(force));
 let lent = null; // the question for everything that was asked because the server told of a write, while it is on its way: { all, answered, at }
 async function ask(force, heard = false) {
+  writtenStop?.abort();
+  writtenStop = null;
   const mine = ++turn, r = route(), had = wrote;
   const began = Date.now(), mayStop = (takeBack = new AbortController());
   asking += 1;
@@ -5741,6 +5827,12 @@ async function ask(force, heard = false) {
     state = next;
     scheduleBranches(next);
     known = had;
+    const previousLookup = writtenLookup;
+    const canRetain = r.screen === "chat" && previousLookup && previousLookup.key === r.key && previousLookup.owner === detail?.chat?.who
+      && previousLookup.gen === cacheGen && next.assistants.includes(previousLookup.owner) && !next.hidden?.includes(previousLookup.owner)
+      && next.chats.some((c) => c.id === detail.chat.id && c.who === previousLookup.owner);
+    writtenLookup = canRetain ? { ...previousLookup, data: detail, turn: mine } : null;
+    const retainedLookup = writtenLookup;
     current = detail;
     keepShownAt(next, detail);
     for (const [id, at] of overCards) if (at < mine) { overCards.delete(id); drawn = ""; } // asked after they ended
@@ -5751,6 +5843,7 @@ async function ask(force, heard = false) {
       noteVisit(r.id);
     }
     draw(force);
+    if (retainedLookup && writtenLookup === retainedLookup) requestWrittenRefs(detail, new Set(retainedLookup.ids), true);
     if (unsure.size) lookUp();
   } catch (err) {
     if (mine !== turn) return newest;
@@ -6020,6 +6113,8 @@ function drawSidebar() {
 /** A folded list above the conversation keeps its scroll, and the keyboard its place in it, when the screen is drawn again. */
 function draw(force = false) {
   richScreen();
+  writtenWanted = null;
+  writtenRefs = new Map(); // a preview or another route must never inherit a previous conversation's scope
   queueMicrotask(dropRoads); // whatever this takes off the screen
   const r = route(), same = shown === r.key;
   if (projectionRoute !== r.key) { projectionOpen.clear(); projectionRoute = r.key; }
@@ -6117,7 +6212,7 @@ function draw(force = false) {
   const turnSig = JSON.stringify([turnItems.map(({ standalone, ...x }) => x), turnFolded, turnExpanded, isListStale()]);
   const look = phoneChats
     ? JSON.stringify([r.key, side, turnSig, diagSignature(), unsent, isListStale()])
-    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside]);
+    : JSON.stringify([r.key, r.message, r.from, facts, chats.map(quietChat), shownData, now.slice(0, 16), unsent, turnFolded, turnExpanded, beside, writtenLookup?.data === current && writtenLookup.refs.size ? [...writtenLookup.refs] : null]);
   if (!same || wide.matches) dropped = null;
   if (same && !force && look === drawn) { later = false; return; }
   const focused = document.activeElement, inBox = focused?.matches("textarea") && focused.selectionEnd > focused.selectionStart; // what is selected in a box stays with the box
@@ -6151,12 +6246,21 @@ function draw(force = false) {
   document.body.classList.toggle("beside", beside);
   $("panel").hidden = !beside;
   applySidebarWidths();
+  if (r.screen === "chat" && current?.chat?.id === r.id) writtenRefs = indexWrittenRefs(current);
+  if (r.screen === "chat" && current?.chat?.id === r.id && state.assistants.includes(current.chat.who) && !state.hidden?.includes(current.chat.who)) writtenWanted = new Set();
   const bodies = r.screen === "chat" && messageBodies(current);
   if (!same && !wasEarly) $("panel-body").replaceChildren();
   if (beside) keepPlace($("panel-body"), () => $("panel-body").replaceChildren(...panelBody(current, button("접기", () => setFolded(true), "small"))));
   else $("panel-body").replaceChildren();
 
   const view = r.screen === "chat" ? chatScreen(current, r, bodies) : r.screen === "new" ? newScreen(r) : r.screen === "task" ? taskScreen(current) : homeScreen(turnItems);
+  const wanted = writtenWanted;
+  writtenWanted = null;
+  if (wanted && r.screen === "chat") {
+    const prior = writtenLookup?.data === current ? writtenLookup.ids : [];
+    const combined = new Set([...prior, ...wanted]);
+    if (!prior.length || combined.size !== prior.length) requestWrittenRefs(current, combined, Boolean(prior.length));
+  }
   const scrolls = (drop) => drop?.querySelector(".by-step") || drop;
   const parts = view.flat().filter(Boolean), stayed = Boolean(held) && putAround(held, parts); // stayed: the box is where it was
   if (!stayed) {
