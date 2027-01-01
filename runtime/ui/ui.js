@@ -5732,9 +5732,18 @@ async function ask(force, heard = false) {
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
     const detailReq = r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null;
-    Promise.all([all, detailReq]).finally(() => {
-      if (mine === turn) { foregroundGrace = 0; void prefetchNext(); }
-    }).catch(() => {});
+    const releaseForeground = (reached) => {
+      if (mine !== turn) return;
+      foregroundGrace = 0;
+      // An early foreground answer releases the grace. Do not leave its
+      // delayed wake behind: after a subsequent network failure that timer
+      // would otherwise restart an offline prefetch queue without new state.
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+      prefetchDue = 0;
+      if (reached) void prefetchNext();
+    };
+    Promise.all([all, detailReq]).then(() => releaseForeground(true), () => releaseForeground(false));
     if (detailReq) {
       // Let /api/state refresh the list and clear stale-action guards independently of slow chat/task detail
       all.then((nextState) => {
