@@ -1022,6 +1022,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         review; what of it holds back an acceptance is `_about_result`.
         Words aimed at the work count, and so do words that write down its number alone. Words that name no task count only if nothing else waited for the
         user when they were said; otherwise nothing is guessed. So are words that ended other cards or write down only other numbers not taken to be about it.
+        Words that write down this number and no other may pass two things in the talk above them (`_same_line`). A reply to the one answer to a request that
+        made several works, writing down only another of them, is about that one.
         What was said before the review was asked for again is behind it."""
         if not t["chat"] or t["state"] != "open" or t["holder"] != USER or t["worker"] not in self.s.members():
             return []  # and nobody is left to wait for once the assistant is gone
@@ -1038,11 +1040,13 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         def about_it(m):
             aimed = self._aimed(db, m["id"]) or []
-            if any(c.startswith(f"R-{t['id']}.") for c in aimed) or self._targets(db, m, t["id"]):
+            if any(c.startswith(f"R-{t['id']}.") for c in aimed):
                 return True
-            if not self._same_line(db, t, m):  # an answer within the talk of other work, over or not, is about that work
-                return False
             named = _mentioned_task_ids(m["text"])
+            if self._targets(db, m, t["id"]):
+                return not self._meant_for_another(db, t, m, named)
+            if not self._same_line(db, t, m, named == {t["id"]}):  # an answer within the talk of other work, over or not, is about that work
+                return False
             if named and t["id"] not in named:
                 return False
             if t["id"] in {self._card_task(db, c) for c in aimed}:  # they took the place of this work's own question or decision
@@ -1489,14 +1493,41 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
     LINE = 100  # messages above some words that are looked at; what goes on for longer is not plain any more
 
-    def _same_line(self, db, t, m):
+    def _asked_together(self, db, t, answer):
+        """{request: the works it made}, where `answer` is what this work's assistant said as it took up a request of the user that made this work and others,
+        all of them made by then. A report of one of them answers the same request later and is not that."""
+        if answer["sender"] != t["worker"] or answer["contact"]:
+            return {}
+        out = {}
+        for r in db.execute("SELECT p.* FROM reply_edges e JOIN messages p ON p.id=e.parent WHERE e.message=? AND p.sender=?", (answer["id"], USER)).fetchall():
+            made = {x[0] for x in db.execute("SELECT task FROM asked WHERE message=?", (r["id"],))} | ({r["task"]} if r["how"] == "taken" else set())
+            made = {x for x in made if db.execute("SELECT 1 FROM events WHERE ref=? AND action='요청' AND json_extract(data,'$.messages_through')<?",
+                                                  (f"T-{x}", answer["id"])).fetchone()}
+            if t["id"] in made and len(made) > 1 and not any(db.execute(
+                    "SELECT 1 FROM events WHERE ref=? AND action='끝냄' AND json_extract(data,'$.report_message')=?", (f"T-{x}", answer["id"])).fetchone() for x in made):
+                out[r["id"]] = made
+        return out
+
+    def _meant_for_another(self, db, t, m, named):
+        """A reply to the answer that took up this work together with another, writing down that other number alone, with no work named beside it."""
+        if m["task"] or len(named) != 1 or t["id"] in named:
+            return False
+        parents = db.execute("SELECT p.* FROM reply_edges r JOIN messages p ON p.id=r.parent WHERE r.message=?", (m["id"],)).fetchall()
+        return any(named <= made for p in parents for made in self._asked_together(db, t, p).values())
+
+    def _same_line(self, db, t, m, explicit=False):
         """Is nothing above these words, answer by answer, about other work? Words the user put on this work themselves say it, whatever they answer; and above
-        the report of this work, or the request for it alone, nothing more is looked at. Anything that is not plain is no."""
+        the report of this work, or the request for it alone, nothing more is looked at. Anything that is not plain is no.
+        explicit: the words write down this number and no other, and all that is asked is whether a result that waits may be looked at again (`_over_result`;
+        never for opening ended work). Then two things above them do not stand in the way: the other works of a request that made this one too, in that request
+        and the answer to it; and another work's decision that a message of the user ended in passing: one that replied to nothing and writes down no other
+        number (one put on another work is stopped before that)."""
         own = lambda i: {r[0] for r in db.execute("SELECT task FROM own_tasks WHERE message=?", (i,))}
         if own(m["id"]) == {t["id"]}:
             return True
         reports = {r[0] for r in db.execute("SELECT json_extract(data,'$.report_message') FROM events WHERE ref=? AND action='끝냄'", (f"T-{t['id']}",))}
         seen, queue = {m["id"]}, [m]
+        together = {}  # a request that made several works, known from the answer to it -> those works
         for node in queue:
             for p in db.execute("SELECT p.*,r.owner FROM reply_edges r JOIN messages p ON p.id=r.parent WHERE r.message=?", (node["id"],)).fetchall():
                 if p["id"] in seen:
@@ -1504,12 +1535,19 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if len(seen) > self.LINE or p["id"] >= node["id"] or p["chat"] != t["chat"] or p["owner"] != t["worker"] or p["sender"] not in (USER, t["worker"]):
                     return False
                 seen.add(p["id"])
+                shared = self._asked_together(db, t, p) if explicit else {}
+                together |= shared
+                made = together.get(p["id"], set()).union(*shared.values())
                 asked = {r[0] for r in db.execute("SELECT task FROM asked WHERE message=?", (p["id"],))}
-                if p["task"] not in (None, t["id"]) or own(p["id"]) - {t["id"]} or asked - {t["id"]}:
+                if p["task"] not in (None, t["id"], *made) or own(p["id"]) - {t["id"]} or asked - {t["id"]} - made:
                     return False
-                if p["id"] in reports or asked == {t["id"]}:
+                if p["id"] in reports or asked == {t["id"]} and not made:
                     continue
-                if p["contact"] and not p["task"] or any(self._card_task(db, card) != t["id"] for card in self._aimed(db, p["id"]) or ()):
+                cards = self._aimed(db, p["id"]) or ()
+                if (explicit and p["sender"] == USER and not _mentioned_task_ids(p["text"]) - {t["id"]}
+                        and not db.execute("SELECT 1 FROM reply_edges WHERE message=?", (p["id"],)).fetchone()):
+                    cards = [card for card in cards if not card.startswith("D-")]
+                if p["contact"] and not p["task"] or any(self._card_task(db, card) != t["id"] for card in cards):
                     return False
                 queue.append(p)
         return True

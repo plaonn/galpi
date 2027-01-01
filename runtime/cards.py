@@ -112,7 +112,8 @@ class Cards:
 
     def _targets(self, db, message, task):
         """These words were aimed at this work by how they were sent, never by what they say: the work named beside the box or on its page, or a reply to a
-        message of it, a notice as well, that is no question: a reply to a question answers that."""
+        message of it, a notice as well, that is no question. A reply to a question is talk to that question, not aimed at a result; it is no answer to it
+        either, and may end it unanswered (`_aim`)."""
         if message["task"]:
             return message["task"] == task
         parent = db.execute("SELECT p.task,q.kind FROM reply_edges r JOIN messages p ON p.id=r.parent LEFT JOIN contacts q ON q.id=p.contact WHERE r.message=?",
