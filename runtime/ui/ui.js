@@ -611,7 +611,7 @@ function scheduleBranches(next) {
     }
     const paths = [standard, ...(window && answers.has(window) ? [window] : [])];
     const priority = previous !== undefined ? 0 : row.unread || row.turns || row.active ? 1 : visits.has(row.id) ? 2 : 3;
-    for (const path of paths) if (!foreground && !inFront(path)) {
+    for (const path of paths) if (!inFront(path)) {
       prefetchQueue.set(path, { id: row.id, signal, priority: Math.min(priority, prefetchQueue.get(path)?.priority ?? priority) });
     }
   }
@@ -631,8 +631,7 @@ async function prefetchNext() {
       if (!due) return prefetchLater(Math.min(...[...prefetchQueue].map(waits)));
       const [path, item] = due, { id, signal } = item;
       prefetchQueue.delete(path);
-      const here = route();
-      if (!eligibleBranch(chat(id)) || inFront(path) || (here.screen === "chat" && here.id === id && inFront(chatPath(here)))) continue;
+      if (!eligibleBranch(chat(id)) || inFront(path)) continue;
       const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController();
       controller.path = path;
       prefetching = controller;
