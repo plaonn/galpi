@@ -78,7 +78,7 @@ KEYS = {
 APART = {"sqlite_sequence", "memos", "watches", "runs", "said", "sibling_order", "pins", "hidden_assistants", "hidden_turns",
          "assistant_order", "file_log", "file_journal", "file_sends", "subs", "outbox", "reminders", "links", "counted", "seen",
          "recovery_state", "recovery_old", "recovery_runs", "recovery_notice", "recovery_subs", "recovery_counts",
-         "clients", "connections", "tokens", "generations", "rotations", "consented", "receipts"}
+         "clients", "connections", "tokens", "generations", "rotations", "consented", "receipts", "reply_sources"}
 
 
 def _row_cols(sources):
