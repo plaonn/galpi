@@ -2964,8 +2964,8 @@ function branches(m, tasks, here) {
 // Only drawing: what is kept, sent, searched and quoted is the text as it was written. An image at an address stays a link.
 // rich.js handles local formulas and SVG and requests the local Mermaid frame on a button press.
 // What is not one of the forms below, or is an address not to be trusted, stays on the screen exactly as it was written.
-const DEEP = 8, COLUMNS = 40, OPEN = 32; // lists in lists, columns of a table, and emphasis not closed yet: more than this is plain text
-const MARKED = /[*_`\[|#$]|\\\(|~~~|https?:\/\/|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
+const DEEP = 8, COLUMNS = 40, OPEN = 32; // nested lists or quotes, columns, and open emphasis: more than this is plain text
+const MARKED = /[*_`\[|#$]|\\[>(]|~~~|https?:\/\/|^ {0,3}>|^[ \t]*(?:-|\d{1,3}[.)])[ \t]/im;
 const sources = new WeakMap(); // bubble -> its message as it was written, where that differs from what is seen
 
 /** Where a link may lead: a page of 갈피 itself, or plain http(s) without a name, a password or hidden characters in it. Otherwise null. */
@@ -3005,7 +3005,7 @@ function inline(text, linked = false) {
       if (drawn) { flush(); put(drawn); skip(to); } else i = to; // not drawn: as it was written, all of it
       continue;
     }
-    if (c === "\\" && /[*_`\[\]#|]/.test(text[i + 1] || " ")) { flush(); put(text[i + 1]); skip(i + 2); continue; }
+    if (c === "\\" && /[*_`\[\]#|>]/.test(text[i + 1] || " ")) { flush(); put(text[i + 1]); skip(i + 2); continue; }
     if (c === "`") {
       let n = 1;
       while (text[i + n] === "`") n += 1;
@@ -3079,7 +3079,7 @@ function inline(text, linked = false) {
 /** Emphasis does not reach over an empty line; the empty lines themselves stay. */
 const words = (text) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part)));
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/, HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/, HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/, QUOTE = /^ {0,3}>[ \t]?/;
 const ITEM = /^( {0,3})([-*]|\d{1,3}[.)])([ \t]+)(\S.*)$/, DATE = /^\d{1,2}\.(?:\s|$)/; // "12. 24. 출시" is a day, not the twelfth of a list
 const item = (line) => { const m = ITEM.exec(line); return m && !(m[2].length > 1 && DATE.test(m[4])) && !/^([-*])(?:[ \t]*\1)+[ \t]*$/.test(m[2] + m[4]) ? m : null; };
 /** "제목 ##" -> "제목" */
@@ -3185,6 +3185,32 @@ function list(lines, i, depth) {
   return [h(numbered ? "ol" : "ul", { class: `md-list ${loose ? "loose" : ""}`, role: "list" }, rows), i];
 }
 
+/** Consecutive quote lines, including a lazy paragraph continuation. Code and
+    other block forms do not absorb an unmarked line. Nesting shares DEEP. */
+function quote(lines, i, depth) {
+  const inner = [];
+  let fence = null, lazy = false;
+  for (; i < lines.length; i += 1) {
+    const line = lines[i], mark = QUOTE.exec(line);
+    if (!mark && (!lazy || !line.trim() || FENCE.test(line) || HEADING.test(line) || item(line)
+        || /^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line) || /^ {0,3}\$\$/.test(line)
+        || (line.includes("|") && rule(lines[i + 1])))) break;
+    const text = mark ? line.slice(mark[0].length) : line;
+    inner.push(text);
+    let leaf = text, level = 0, prefix;
+    while (level < DEEP && (prefix = QUOTE.exec(leaf))) { leaf = leaf.slice(prefix[0].length); level += 1; }
+    if (fence && level < fence.level) fence = null; // a nested quoted fence ended with its container
+    const code = FENCE.exec(leaf)?.[1];
+    if (fence) {
+      if (level === fence.level && code && leaf.trim() === code && code[0] === fence.mark[0] && code.length >= fence.mark.length) fence = null;
+      lazy = false;
+    } else if (code) { fence = { mark: code, level }; lazy = false; }
+    else lazy = Boolean(leaf.trim()) && !QUOTE.test(leaf) && !HEADING.test(leaf) && !item(leaf)
+      && !/^ {0,3}\$\$/.test(leaf) && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(leaf);
+  }
+  return [h("blockquote", { class: "md-quote" }, blocks(inner, depth + 1).nodes), i];
+}
+
 /** Lines -> what to draw, and whether there is more in it than running words. */
 function blocks(lines, depth = 0) {
   const nodes = [];
@@ -3207,6 +3233,10 @@ function blocks(lines, depth = 0) {
       const closed = i < lines.length, kind = m[2].trim(), text = code.join("\n");
       i += 1;
       add((closed && richFigure(kind, text)) || fenced(kind, text));
+    } else if (depth < DEEP && QUOTE.test(line)) {
+      const [node, to] = quote(lines, i, depth);
+      add(node);
+      i = to;
     } else if ((m = richMathBlock(lines, i))) {
       add(m[0]);
       i = m[1];

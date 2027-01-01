@@ -112,6 +112,10 @@ class InstantRoute(Page):
                     self.assertEqual(errors, [])
 
     def test_unchanged_revalidation_does_not_rebuild_list_dom_and_no_disk_cache(self):
+        # `now` participates in the main screen signature at minute granularity.
+        # Freeze the synthetic server clock so this is truly unchanged data.
+        fixed = int(time.time())
+        self.s.clock = lambda: fixed
         ids, target = self.seed_branches(30)
         for engine, browser in self.engines():
             for width in SIZES:
@@ -121,16 +125,18 @@ class InstantRoute(Page):
                     page.locator(".chat-row:visible").first.wait_for()
                     page.evaluate(f"() => {{ location.hash = '#chat/{target}'; }}")
                     page.locator(".messages .bubble", has_text="상세 답변입니다").wait_for()
+                    page.wait_for_function("() => underway === 0")
 
                     page.evaluate(
                         """() => {
                           const real = window.fetch.bind(window);
+                          const gate = new Promise((open) => { window.__releaseState = open; });
                           window.__stateCalls = 0;
                           window.__stateDone = 0;
                           window.fetch = (u, opts) => {
                             if (typeof u === "string" && u.startsWith("/api/state")) {
                               window.__stateCalls += 1;
-                              return new Promise((res) => setTimeout(() => res(real(u, opts).then((r) => { window.__stateDone += 1; return r; })), 250));
+                              return gate.then(() => real(u, opts)).then((r) => { window.__stateDone += 1; return r; });
                             }
                             return real(u, opts);
                           };
@@ -140,20 +146,23 @@ class InstantRoute(Page):
                     if width < 500:
                         page.go_back()
                         page.locator("main .chats .chat-row").first.wait_for()
-                        # Capture exact DOM node identity right after instant paint (before 250ms /api/state returns)
                         page.evaluate("() => { window.__rowRef = document.querySelector('main .chats .chat-row'); }")
-                        self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
-                        page.wait_for_function("() => window.__stateDone === 1")
-                        page.wait_for_timeout(50)
-                        # Same DOM node preserved (no full tree re-render on unchanged data)
-                        self.assertTrue(page.evaluate("() => window.__rowRef.isConnected && document.querySelector('main .chats .chat-row') === window.__rowRef"))
                     else:
                         page.evaluate("() => { location.hash = '#chats'; }")
                         page.locator("main .home-empty").wait_for()
                         page.evaluate("() => { window.__sideRef = document.querySelector('#chats .chat-row'); window.__mainRef = document.querySelector('main .home-empty'); }")
-                        self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
-                        page.wait_for_function("() => window.__stateDone === 1")
-                        page.wait_for_timeout(50)
+
+                    # Capture the instant paint while revalidation is held, then
+                    # wait for the application's response processing, not a timer.
+                    page.wait_for_function("() => window.__stateCalls === 1")
+                    self.assertEqual(page.evaluate("() => window.__stateDone"), 0)
+                    page.evaluate("() => { window.__beforeNow = state.now; window.__beforeDrawn = drawn; window.__releaseState(); }")
+                    page.wait_for_function("() => window.__stateDone === 1")
+                    page.evaluate("async () => { await newest; }")
+                    self.assertTrue(page.evaluate("() => state.now === window.__beforeNow && drawn === window.__beforeDrawn"))
+                    if width < 500:
+                        self.assertTrue(page.evaluate("() => window.__rowRef.isConnected && document.querySelector('main .chats .chat-row') === window.__rowRef"))
+                    else:
                         self.assertTrue(page.evaluate("() => window.__sideRef.isConnected && document.querySelector('#chats .chat-row') === window.__sideRef"))
                         self.assertTrue(page.evaluate("() => window.__mainRef.isConnected && document.querySelector('main .home-empty') === window.__mainRef"))
 
