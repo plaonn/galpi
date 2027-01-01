@@ -270,6 +270,37 @@ class SidebarStatus(SidebarBase):
         self.assertEqual(errors, [])
         page.context.close()
 
+    def test_zero_unread_chip_has_a_neutral_visible_fill(self):
+        for width in (390, 1280):
+            page, errors, row = self.open_at(width)
+            page.evaluate("""() => { const c = state.chats.find(c => c.id === 'H-1');
+              c.unread = 0; deliveryLocal.delete(c.id); listed = ''; draw(true); }""")
+            zero = row('elm').locator('.unread-count')
+            got = zero.evaluate("""e => {
+              const p = document.createElement('i'); document.body.append(p);
+              const token = k => { p.style.color = 'var(' + k + ')'; return getComputedStyle(p).color; };
+              const out = {fill: getComputedStyle(e).backgroundColor, ink: getComputedStyle(e).color,
+                neutral: token('--line'), backdrops: [token('--soft'), token('--bg'), token('--surface'), 'rgb(240, 236, 227)'],
+                positive: token('--new-bg'), positiveInk: token('--new-ink'), height: e.getBoundingClientRect().height};
+              p.remove(); return out;
+            }""")
+            lum = lambda c: sum(w * (v / 3294.6 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4)
+                                for w, v in zip((.2126, .7152, .0722), map(float, re.findall(r'[\d.]+', c)[:3])))
+            ratio = lambda a, b: (max(lum(a), lum(b)) + .05) / (min(lum(a), lum(b)) + .05)
+            self.assertEqual(got['fill'], got['neutral'])
+            for behind in got['backdrops']:
+                with self.subTest(width=width, behind=behind):
+                    self.assertGreaterEqual(ratio(got['fill'], behind), 1.08, got)
+            self.assertGreaterEqual(ratio(got['ink'], got['fill']), 4.5, got)
+            page.evaluate("""() => { state.chats.find(c => c.id === 'H-1').unread = 1;
+              listed = ''; draw(true); }""")
+            one = row('elm').locator('.unread-count.has-unread')
+            self.assertEqual(one.inner_text(), '1')
+            self.assertEqual(one.evaluate("""e => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color, e.getBoundingClientRect().height]"""),
+                             [got['positive'], got['positiveInk'], got['height']])
+            self.assertEqual(errors, [])
+            page.context.close()
+
     def test_unread_display_boundaries(self):
         page, errors, row = self.open_at(390)
         for number, shown in ((0, '0'), (1, '1'), (9, '9'), (10, '9+')):
