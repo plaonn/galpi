@@ -2616,7 +2616,7 @@ function sameIn(box, el) {
 const rowOf = (id) => (phone.matches ? main : $("chats")).querySelector(`.chat-row[href="${CSS.escape(chatHash(id))}"]`);
 let away = [], putAt = 0; // away: the notices on the screen, the newest last; putAt: when a row last went from under the pointer
 
-function putAway(button, c) {
+function putAway(button, c, returnTo = null) {
   if (Date.now() - putAt < 500) return; // the next row has just moved under a second tap
   const keys = byKeys(), first = button.dataset.more ? ["more", "put"] : ["put", "more"]; // the menu button, when it was chosen there
   const back = () => keys && dialog.addEventListener("close", () => (inList(first[0], c.id)?.checkVisibility() ? inList(first[0], c.id) : inList(first[1], c.id))?.focus(), { once: true });
@@ -2628,7 +2628,7 @@ function putAway(button, c) {
       preview.below > 0 && h("p", { class: "dim" }, `하위 갈래 ${preview.below}개는 그대로 남아요.`),
       h("p", { class: "dim" }, "완료해도 답과 확인을 기다리는 항목은 그대로 남아요. 언제든 다시 이어갈 수 있어요.")],
     () => api(`completion/${c.id}`, { completed: true, version: preview.completion.version, witness: preview.witness }),
-    (out) => wentAway(c, out, keys, preview.waiting.length));
+    (out) => wentAway(c, out, keys, preview.waiting.length, returnTo));
     back();
   });
 }
@@ -2678,7 +2678,7 @@ function awayMenu(c) {
   dialog.showModal();
 }
 /** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
-function wentAway(c, out, keys = false, words = 0) { // words: how many without an answer went with it
+function wentAway(c, out, keys = false, words = 0, returnTo = null) { // words: how many without an answer went with it
   putAt = Date.now();
   if (!out.completed) return toast("완료 상태가 바뀌었어요.");
   const from = location.hash;
@@ -2687,7 +2687,7 @@ function wentAway(c, out, keys = false, words = 0) { // words: how many without 
   if (route().screen === "chat" && route().id === c.id) {
     let up = chat(c.parent);
     while (isAway(up)) up = chat(up.parent);
-    location.hash = to = chatHash(up.id);
+    location.hash = to = returnTo || chatHash(up.id);
   }
   const item = { id: c.id }, stay = () => clearTimeout(item.timer), leave = (ms) => { stay(); item.timer = setTimeout(() => dropAway(item), ms); };
   const undo = h("button", { type: "button", "aria-label": `‘${c.title}’ 완료 실행 취소`, onclick: (e) => {
@@ -3987,7 +3987,7 @@ function chatScreen(data, route, bodies) {
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
       !none && bubbles(data, route.message, bodies), endedRecord(data), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
-        unused && above && button("원래 대화에서 계속", (e) => putAway(e.currentTarget, c)))), foot];
+        unused && above && button("원래 대화에서 계속", (e) => putAway(e.currentTarget, c, origin)))), foot];
 }
 
 /* ---------- what becomes of what was sent ---------- */

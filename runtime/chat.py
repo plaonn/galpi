@@ -3167,7 +3167,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             if old["completed"] != completed:
                 self.s._log(db, now, USER, f"H-{c['id']}", "사용자 갈래 완료" if completed else "사용자 갈래 재개", previous=version)
             return self._completion_state(db, c)
-        return self.s._run(work)
+        return self.s._run(work, settle=False)
 
     def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
         """me: the assistant whose conversation it is, or the user. anyway: the user saw what is still going on in it and puts it away all the same.

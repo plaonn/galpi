@@ -6,6 +6,7 @@ from threading import Barrier
 
 from store import Refused, USER
 from test_chat import ChatCase
+from test_store import HOUR
 
 
 class UserCompletion(ChatCase):
@@ -133,6 +134,17 @@ class UserCompletion(ChatCase):
         self.c.set_completion(USER, self.branch, True, preview["completion"]["version"], preview["witness"])
         with closing(self.s._connect()) as db:
             self.assertEqual(tuple(db.execute("SELECT * FROM tasks WHERE id=?", (int(task[2:]),)).fetchone()), before)
+
+    def test_completion_does_not_settle_an_overdue_watch(self):
+        self.s.start_watch("elm", "합성 추적", "합성 대상", "변화", 60, self.at(1))
+        self.now += 2 * HOUR
+        def records(db, now):
+            return {t: list(map(tuple, db.execute(f"SELECT * FROM {t} ORDER BY id"))) for t in ("runs", "watches", "tasks")}
+        before = self.s._look(records)
+        self.c.set_completion(USER, self.branch, True, 0)
+        self.assertEqual(self.s._look(records), before)
+        self.s._run(lambda db, now: None)  # negative control: normal writes settle the overdue run
+        self.assertNotEqual(self.s._look(records), before)
 
     def test_assistant_archive_denied_but_title_change_allowed(self):
         self.refused("사용자만", self.c.change, "elm", self.branch, archived=True)

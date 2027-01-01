@@ -162,3 +162,15 @@ class CompletionWeb(Page):
         row.wait_for()
         self.assertGreater(self.c.completion_state(branch)["version"], old)
         page.locator(".went").wait_for(state="hidden")
+
+    def test_empty_branch_returns_to_its_original_message_and_undo_returns(self):
+        branch = self.grow("빈 갈래")["빈 갈래"]
+        start = self.c.show(branch)["start"]
+        page = self.browser.new_page(viewport={"width": 1200, "height": 850})
+        page.goto(self.url + "#chat/" + branch)
+        page.get_by_role("button", name="원래 대화에서 계속").click()
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
+        page.locator(".went").wait_for()
+        self.assertEqual(page.evaluate("location.hash"), f"#chat/{start['chat']}/{start['id']}")
+        page.locator(".went").get_by_role("button", name="실행 취소").click()
+        page.wait_for_function("id => location.hash === '#chat/' + id", arg=branch)
