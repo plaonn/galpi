@@ -341,6 +341,21 @@ class Boundary(CardCase):
             later, _ = self.words('그것도 검수할게', reply_to=answer, cards=[])
             self.answer(later)
             self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
+            self.refused("비서 처리 대기", self.report, b)
+
+    def test_mixed_untagged_or_other_task_sources_remain_ambiguous(self):
+        for other_tagged in (False, True):
+            a, b = self.work('첫 일'), self.work('둘째 일')
+            for task in (a, b):
+                self.classify(task)
+            first, _ = self.words('첫 일', task=a, cards=[])
+            second, _ = self.words('또 다른 말', cards=[], **({'task': b} if other_tagged else {}))
+            self.answer(first, second)
+            answer = self.c.show(self.h)['messages'][-1]['id']
+            later, _ = self.words('그것도 확인', reply_to=answer, cards=[])
+            self.answer(later)
+            self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
+            self.refused("비서 처리 대기", self.report, b)
 
     def test_reply_to_plain_answer_of_user_tagged_task_does_not_block_other_report(self):
         a, b = self.work('첫 일'), self.work('둘째 일')
