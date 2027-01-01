@@ -437,10 +437,10 @@ function compactWarm(text, data) {
   return { text: JSON.stringify({ ...data, messages: messages.slice(-low) }), compact: low < messages.length };
 }
 function keepAnswer(path, answer) {
-  answers.delete(path);
   // One very long history must not evict every other branch or exceed the budget.
   // It remains available from the server; only this in-memory preview is skipped.
   if (2 * answer.text.length > ROOM()) return;
+  answers.delete(path);
   answers.set(path, answer);
   trimAnswers(path);
 }
@@ -499,6 +499,8 @@ let underway = 0, wroteAt = 0, answeredWrites = 0, fetchSeq = 0, cacheGen = 0; /
 // screen, and never calls seen. An evicted branch is not warmed again until its
 // state changes; otherwise a cache smaller than the branch set would churn.
 const prefetchSignals = new Map(), prefetchQueue = new Map(), deniedBranches = new Set();
+const unsettledBranches = new Set();
+let foregroundGrace = 0;
 let prefetching = null, prefetchRunning = false, prefetchTimer = null, prefetchDue = 0, prefetchEpoch = 0, prefetchIdentity = "", prefetchIdentityPending = false;
 // A branch the server fails on waits longer each time and is left after so many; after as many failures in a row, whichever branches, all of them rest.
 const PREFETCH_TRIES = 3, backoff = (n) => Math.min(30_000, 1000 * 2 ** n);
@@ -517,6 +519,7 @@ function prefetchReset() {
   prefetchTimer = null;
   prefetchQueue.clear();
   prefetchSignals.clear();
+  unsettledBranches.clear();
   prefetchFailures.clear();
   failedInRow = prefetchRest = 0;
   deniedBranches.clear();
@@ -573,16 +576,22 @@ function scheduleBranches(next) {
     if (id && !kept.has(id)) answers.delete(path);
   }
   for (const id of prefetchSignals.keys()) if (!ids.has(id)) prefetchSignals.delete(id);
+  for (const id of unsettledBranches) if (!ids.has(id)) unsettledBranches.delete(id);
   for (const id of prefetchFailures.keys()) if (!ids.has(id)) prefetchFailures.delete(id);
   for (const [path, item] of prefetchQueue) if (!ids.has(item.id)) prefetchQueue.delete(path);
   const rows = next.chats.filter((row) => ids.has(row.id)), here = route();
   rows.sort((a, b) => Number(Boolean(b.unread || b.turns || b.active)) - Number(Boolean(a.unread || a.turns || a.active)));
   for (const row of rows) {
-    let signal = JSON.stringify(row);
+    const signal = JSON.stringify(row);
     // The open conversation is read beside this list, not after it. An older answer does not settle the change: it is read again once left.
-    if (here.screen === "chat" && here.id === row.id && inFront(chatPath(here)) && behind(answers.get(chatPath(here)), next)) signal += " behind";
+    const foreground = here.screen === "chat" && here.id === row.id && inFront(chatPath(here));
+    if (foreground) {
+      if (behind(answers.get(chatPath(here)), next)) unsettledBranches.add(row.id);
+      else unsettledBranches.delete(row.id);
+    }
     const previous = prefetchSignals.get(row.id);
-    if (previous === signal) continue;
+    if (previous === signal && (foreground || !unsettledBranches.has(row.id))) continue;
+    if (!foreground) unsettledBranches.delete(row.id);
     prefetchSignals.set(row.id, signal);
     deniedBranches.delete(row.id);
     const failure = prefetchFailures.get(row.id);
@@ -595,7 +604,7 @@ function scheduleBranches(next) {
     }
     const paths = [standard, ...(window && answers.has(window) ? [window] : [])];
     const priority = previous !== undefined ? 0 : row.unread || row.turns || row.active ? 1 : visits.has(row.id) ? 2 : 3;
-    for (const path of paths) if (!inFront(path)) {
+    for (const path of paths) if (!foreground && !inFront(path)) {
       prefetchQueue.set(path, { id: row.id, signal, priority: Math.min(priority, prefetchQueue.get(path)?.priority ?? priority) });
     }
   }
@@ -609,13 +618,14 @@ async function prefetchNext() {
     // Do not gate on navigator.onLine: loopback-only environments (e.g. Linux --network none) report false while HTTP works.
     // Actual reachability is bounded by successful /api/state, visibilityState, Retry-After busyUntil, and immediate stop on fetch/5xx errors.
     while (prefetchQueue.size && state && document.visibilityState === "visible") {
-      const at = Date.now(), rest = Math.max(busyUntil, prefetchRest); // looked at before every read: any answer meanwhile may have asked to be left alone
+      const at = Date.now(), rest = Math.max(busyUntil, prefetchRest, foregroundGrace); // foreground gets the link first, bounded by the grace
       if (at < rest) return prefetchLater(rest);
       const waits = ([, item]) => prefetchFailures.get(item.id)?.until ?? 0, due = [...prefetchQueue].find((entry) => waits(entry) <= at);
       if (!due) return prefetchLater(Math.min(...[...prefetchQueue].map(waits)));
       const [path, item] = due, { id, signal } = item;
       prefetchQueue.delete(path);
-      if (!eligibleBranch(chat(id)) || inFront(path)) continue;
+      const here = route();
+      if (!eligibleBranch(chat(id)) || inFront(path) || (here.screen === "chat" && here.id === id && inFront(chatPath(here)))) continue;
       const epoch = prefetchEpoch, who = chat(id).who, controller = new AbortController();
       controller.path = path;
       prefetching = controller;
@@ -744,7 +754,7 @@ async function answerApi(path, body, signal, background, seq, full = false) {
     const staleMark = prev?.mark && read && startOf(prev.mark) === startOf(read) && countOf(read) < countOf(prev.mark);
     const wroteDuring = by && writtenAt(by) !== before;
     if (!staleSeq && !staleMark && !wroteDuring) {
-      const preview = background && /^chats\/H-\d+$/.test(path) ? compactWarm(text, data) : { text, compact: false };
+      const preview = background && !visits.has(by) && /^chats\/H-\d+$/.test(path) ? compactWarm(text, data) : { text, compact: false };
       if (preview.text === null) answers.delete(path);
       else keepAnswer(path, { tag, ...preview, had: before, seq, mark: read || "" });
       if (by) deniedBranches.delete(by);
@@ -5141,7 +5151,9 @@ function earlyScreen(r, data, bodies) {
   const c = chat(r.id), here = state.assistants.includes(c.who), key = `say/${c.id}`, above = c.parent && chat(c.parent);
   const about = data.tasks?.[talkingOf.get(c.id)?.id], selected = replyingTo.get(c.id);
   const s = data.start, first = data.first || s, word = first && first.from !== "system" && first;
-  const items = unverified(bubbles({ ...data, read0: readTo(c.id, data.chat.read) }, r.message, bodies));
+  // A shortened window cannot locate where unread messages actually began.
+  const previewRead = answers.get(chatPath(r))?.compact ? Infinity : readTo(c.id, data.chat.read);
+  const items = unverified(bubbles({ ...data, read0: previewRead }, r.message, bodies));
   const none = !data.messages.length && !data.decisions.length && !data.results.length;
   const startStub = word && unverified(startCard(c, word, !none));
   const knownCards = firstShown.has(c.id), aimed = aimedCards(data, about, selected).filter((x) =>
@@ -5708,6 +5720,8 @@ let lent = null; // the question for everything that was asked because the serve
 async function ask(force, heard = false) {
   const mine = ++turn, r = route(), had = wrote;
   const began = Date.now(), mayStop = (takeBack = new AbortController());
+  foregroundGrace = began + 2500;
+  prefetching?.abort(); // release a shared link for the screen's request
   asking += 1;
   askedAt = began;
   try {
@@ -5718,6 +5732,9 @@ async function ask(force, heard = false) {
       all.finally(() => { if (lent?.all === all) lent = null; }).catch(() => {});
     }
     const detailReq = r.screen === "chat" ? api(chatPath(r), undefined, mayStop.signal) : r.screen === "task" ? api(`tasks/${r.id}`, undefined, mayStop.signal) : null;
+    Promise.all([all, detailReq]).finally(() => {
+      if (mine === turn) { foregroundGrace = 0; void prefetchNext(); }
+    }).catch(() => {});
     if (detailReq) {
       // Let /api/state refresh the list and clear stale-action guards independently of slow chat/task detail
       all.then((nextState) => {
