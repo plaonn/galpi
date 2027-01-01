@@ -1661,16 +1661,17 @@ class PutAway(Page):
     """From the list itself, and back again."""
 
     def away(self, ref):
-        return next(c for c in self.c.state()["chats"] if c["id"] == ref)["archived"]
+        row = next(c for c in self.c.state()["chats"] if c["id"] == ref)
+        return row["archived"] or row["completion"]["completed"]
 
     def put(self, page, row, name):
         if page.evaluate("matchMedia('(any-pointer: coarse)').matches"):
             row(name).locator(".row-more").tap()
-            page.get_by_role("menuitem", name="보관하기").tap()
+            page.get_by_role("menuitem", name="완료하기").tap()
         else:
             row(name).hover()
             row(name).locator(".row-more").click()
-            page.get_by_role("menuitem", name="보관하기").click()
+            page.get_by_role("menuitem", name="완료하기").click()
 
     def test_away_at_once_and_back_in_its_place(self):
         ids = self.grow("여행", ("숙소", "여행"), ("맛집", "여행"), ("렌터카", "여행"), "운동")
@@ -1689,6 +1690,7 @@ class PutAway(Page):
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "1", "0"))
                     self.assertEqual(round(more.bounding_box()["width"]), 24)
                     icon.click()  # the box itself, without the menu
+                    page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                     page.locator(".went").wait_for()
                     self.assertTrue(self.away(ids["맛집"]))
                     page.locator(".went").get_by_role("button", name="실행 취소").click()
@@ -1703,10 +1705,11 @@ class PutAway(Page):
                         return [box('strong').bottom <= box('.row-more').top + .5, !!at('.chat-row').closest('.chat-row'), e.querySelector('.row-more').contains(at('.row-more'))]; }"""), [True, True, True])
                 self.assertEqual(row("elm").locator(".put, .row-more").count(), 0)
                 self.put(page, row, "맛집")
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 notice = page.locator(".went")
                 notice.wait_for()
                 self.assertTrue(self.away(ids["맛집"]))
-                self.assertRegex(notice.inner_text(), r"‘맛집’\s*보관됨 ·\s*실행 취소")
+                self.assertRegex(notice.inner_text(), r"‘맛집’\s*완료됨 ·\s*실행 취소")
                 box = notice.bounding_box()
                 self.assertTrue(box["x"] >= 0 and box["x"] + box["width"] <= (width if width < 500 else 320) and box["y"] > 600, box)
                 self.until([n for n in was if n != "맛집"], order.all_inner_texts)
@@ -1723,6 +1726,7 @@ class PutAway(Page):
                 page, names, row = self.list_at(width)
                 for name in ("가", "나", "다"):
                     self.put(page, row, name)
+                    page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                     page.locator(".went", has_text=f"‘{name}’").wait_for()
                     page.wait_for_timeout(550)
                 self.assertEqual(names(), sorted(["elm", "라"]))
@@ -1734,7 +1738,8 @@ class PutAway(Page):
                 page.wait_for_timeout(7000)
                 self.assertEqual((page.locator(".went").count(), names()), (0, sorted(["elm", "나", "라"])))
                 for n in "가다":
-                    self.c.change("user", ids[n], archived=False)
+                    current = self.c.completion_state(ids[n])
+                    self.c.set_completion("user", ids[n], False, current["version"])
                 page.close()
 
     def test_one_with_only_branches_below_goes_without_asking_and_says_it_stays(self):
