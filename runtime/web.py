@@ -188,6 +188,34 @@ for mark, name, kind in (("UI_CSS", "ui.css", "text/css"), ("UI_JS", "ui.js", "t
                          ("MATH_CSS", "vendor/temml.css", "text/css"), ("MATH_JS", "vendor/temml.min.js", "text/javascript")):
     UI = UI.replace(mark, keep(f"/{name.removeprefix('vendor/')}", (HERE / "ui" / name).read_bytes(), kind))
 UI = UI.replace("APP_AT", APP_AT).replace("ICON_AT", ICON_AT).replace("DIAGRAM_AT", DIAGRAM_AT)
+# These public, versioned files contain no conversation data. Compress once at
+# startup, not per request; keep the identity bytes for clients that need them.
+for path in ("/ui.js", "/rich.js", "/temml.min.js", "/ui.css", "/temml.css"):
+    content = KEPT[path][0]
+    PACKED_ONCE[path] = (content, gzip.compress(content, 6, mtime=0))
+
+
+def accepts_gzip(header):
+    """Respect an explicit gzip refusal, including when a wildcard is present."""
+    choices = {}
+    for item in header.split(","):
+        name, *params = item.split(";")
+        name = name.strip().lower()
+        if name not in ("gzip", "*"):
+            continue
+        quality = 1.0
+        for param in params:
+            key, sep, value = param.strip().partition("=")
+            if key.lower() == "q" and sep:
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0
+                if not 0 <= quality <= 1:
+                    quality = 0
+        choices[name] = quality
+    return choices.get("gzip", choices.get("*", 0)) > 0
+
 # Product classes identify an assistant; unset appearance colours follow the page theme.
 # No company's mark is in the code: a picture is the owner's to add on the screen (looks.py).
 BRANDS = ContextVar("brands", default={})  # name -> product, for the record page being drawn
@@ -670,7 +698,7 @@ class Web:
         plain, packed = PACKED_ONCE.get(path, (None, None))
         if content is plain:
             headers["Vary"] = "Accept-Encoding"
-            if "gzip" in request.headers.get("accept-encoding", ""):
+            if accepts_gzip(request.headers.get("accept-encoding", "")):
                 content, headers["Content-Encoding"] = packed, "gzip"
         return Response(content, media_type=kind, headers=headers)
 
