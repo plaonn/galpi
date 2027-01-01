@@ -56,6 +56,8 @@ Percentiles are the top of the histogram step they fall in. At most 120 `slow` a
 
 ## Reading for the screens
 
+Message and card references can use a bounded, owner-session-only title lookup for at most 32 task or watch IDs in the confirmed conversation. It returns titles only for that conversation's registered, visible assistant: the task's worker, or both the watch requester and its latest run owner, must match. Other IDs get no entry. The screen keeps the original text, and a view change discards an outstanding answer. `runs_by_watch` is created on store initialization so the latest run can be found without scanning the runs table; the index adds initialization and write cost and does not change records or history.
+
 The first screen, a conversation and a task are read from a snapshot that never waits for a write and holds none up. A write that was answered before the request arrived is always in it; one that is still under way is not, and the screen asks again when it is told of it. What has to be settled first, such as a deadline that passed, is looked for in the same snapshot, and only then is a write made.
 
 One such read runs at a time, the others wait their turn: a conversation first, then a task, then the list, but whoever has waited 2 seconds goes before all who came later. Requests of the screens are answered 503 with `Retry-After` after 10 seconds of waiting, or at once when 16 are waiting already. MCP tools and everything that is written take no turn. The numbers are in `turns.py`.
