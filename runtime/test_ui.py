@@ -1337,7 +1337,21 @@ class Settled(Page):
     def insist(self, text):
         self.c.say("H-1", "어때?")
         self.c.reply("elm", "H-1", [self.c.read("H-1")["waiting"][-1]["id"]], text, "answered", nothing_left=True)
-        return self.c.show("H-1")["messages"][-1]["id"]
+        mid = self.c.show("H-1")["messages"][-1]["id"]
+        # Synthetic record from an older version, including its declared audit line.
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (mid,))
+            db.execute("INSERT INTO loose_log(message,actor,how,reason,at) VALUES(?,'elm','declared','',?)", (mid, int(time.time())))
+            db.commit()
+        self.c.flag(mid)
+        return mid
+
+    def old_settlement(self, mid, how, reason, ref=None):
+        # Preserve a settlement actually representable by the old audit format.
+        def write(db, now):
+            db.execute("UPDATE messages SET loose=0 WHERE id=?", (mid,))
+            db.execute("INSERT INTO loose_log(message,actor,how,reason,ref,at) VALUES(?,'elm',?,?,?,?)", (mid, how, reason, ref, now))
+        self.s._run(write)
 
     def test_child_result_link_and_restore(self):
         for width in (390, 1440):
@@ -1347,7 +1361,7 @@ class Settled(Page):
             self.c.contact("elm", "notice", title, f"{title} 검토 완료", chat=child)
             said = self.c.show(child)["messages"][-1]["id"]
             self.c.change("elm", child, archived=True)
-            self.c.settle_warning("elm", m, self.c.warnings("elm")["warnings"][0]["seen"], "done", "검토 결과", said=said)
+            self.old_settlement(m, "done", "검토 결과", str(said))
             page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500).new_page()
             page.set_default_timeout(7000)
             page.goto(self.url + f"#chat/H-1/{m}")
@@ -1375,7 +1389,7 @@ class Settled(Page):
             db.execute("UPDATE messages SET loose=1 WHERE id=?", (m,))
             db.commit()
         self.c.change("user", chat, archived=True, anyway=True)
-        self.c.settle_warning("elm", m, self.c.warnings("elm")["warnings"][0]["seen"], "done", "보관했어요", chat)
+        self.old_settlement(m, "done", "보관했어요", chat)
         page = self.browser.new_page()
         page.goto(self.url + f"#chat/{chat}")
         page.locator(".fate.settled summary").click()
@@ -1400,7 +1414,7 @@ class Settled(Page):
                 stuck.filter(has_text="저녁 6시").locator("summary").click()
                 stuck.get_by_text("비서는 남은 일이 없다고 했지만").first.wait_for()
                 reason = "<b>의견</b>이었어요 " + "가" * 200
-                self.c.settle_warning("elm", m, self.c.warnings("elm")["warnings"][0]["seen"], "not_a_promise", reason)
+                self.old_settlement(m, "not_a_promise", reason)
                 page.evaluate("refresh(true)")
                 self.until(1, stuck.count)
                 page.goto(self.url + f"#chat/H-1/{m}")
@@ -1415,6 +1429,7 @@ class Settled(Page):
                 self.until(True, lambda: any(w["message"] == m for w in self.c.warnings("elm")["warnings"]))
                 self.until(0, line.count)
                 said = self.insist("두 카드는 그대로 두겠습니다.")
+                self.old_settlement(said, "declared", "")
                 page.evaluate("refresh(true)")
                 page.get_by_text("맡은 기록 없음 · 비서가 남은 일이 없다고 했어요").last.wait_for()
                 for x in (kept, m):

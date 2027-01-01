@@ -85,6 +85,17 @@ def route(db, message, chat, task=None, parent=None, command=None, named=()):
     targets = parent and {r[0] for r in db.execute(
         "SELECT task FROM asked WHERE message=?1 UNION SELECT task FROM messages WHERE id=?1 AND task IS NOT NULL",
         (parent,))}
+    if parent and not targets:
+        # Only a single answer to one user-tagged message carries that exact
+        # target forward. A shared or ambiguous answer remains unassigned.
+        edges = db.execute("""SELECT o.task FROM messages a JOIN reply_edges r ON r.message=a.id
+                              JOIN messages u ON u.id=r.parent
+                              LEFT JOIN own_tasks o ON o.message=u.id
+                              WHERE a.id=? AND a.chat=? AND a.sender=r.owner AND u.sender=?""",
+                           (parent, chat, USER)).fetchall()
+        total = db.execute("SELECT count(*) FROM reply_edges WHERE message=?", (parent,)).fetchone()[0]
+        if total == 1 and len(edges) == 1 and edges[0][0] is not None:
+            targets = {edges[0][0]}
     # The exact command names its own task, also when it is written as a reply.
     commanded = command and db.execute(f"""SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id
                                            WHERE t.id=:task AND t.state='open' AND t.requester=:user AND {home(':chat')}""",

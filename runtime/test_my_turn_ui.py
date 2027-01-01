@@ -151,10 +151,10 @@ class MyTurnNavigation(Page):
         self.c.say("H-1", "아직 답이 없는 사용자 질문 원문입니다", cards=[])
         silence_id = self.c.read("H-1")["waiting"][-1]["id"]
         self.s._run(lambda db, now: db.execute("UPDATE messages SET at=? WHERE id=?", (now - 7200, silence_id)))
-        # 3) sentence-based loose-words promise warning (with declared=False or True)
+        # 3) Explicit delivery responsibility, preserving the original message text
         self.c.say("H-1", "확인해 줄 수 있어?", cards=[])
         ask_id = self.c.read("H-1")["waiting"][-1]["id"]
-        self.c.reply("elm", "H-1", [ask_id], "내일 오전까지 확인해서 알려드리겠습니다.", "answered")
+        self.c.reply("elm", "H-1", [ask_id], "내일 오전까지 확인해서 알려드리겠습니다.", "answered", contract={"v": 1, "responsibility": "deliver"})
         # Also an ordinary in-progress task so we verify it does not show in My Turn
         self.make_task("H-1", "정상 진행 작업", hours=5)
 

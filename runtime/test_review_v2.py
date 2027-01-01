@@ -325,6 +325,19 @@ class Boundary(CardCase):
             self.record(b, said, text, "hold")
             self.refused("허용 없이는", self.report, b)
 
+    def test_reply_to_plain_answer_of_user_tagged_task_does_not_block_other_report(self):
+        a, b = self.work('첫 일'), self.work('둘째 일')
+        for task in (a, b):
+            self.classify(task)
+        first, _ = self.words('첫 일 상황', task=a, cards=[])
+        self.answer(first)
+        answer = self.c.show(self.h)['messages'][-1]['id']
+        later, _ = self.words('고마워요', reply_to=answer, cards=[])
+        self.answer(later)
+        self.assertFalse(self.terms(b)['pending_inputs'])
+        self.report(b)
+        self.assertTrue(self.terms(a)['pending_inputs'])
+
     def test_a_target_the_user_named_is_not_widened_along_the_reply(self):
         m, a, answer = self.shared()
         b = self.second(m)

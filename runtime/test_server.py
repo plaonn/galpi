@@ -666,14 +666,14 @@ class Live(unittest.TestCase):
         self.assertEqual(hidden(), [])
 
     def test_an_assistant_that_only_promises_is_seen_through_the_whole_way(self):
-        """The reason this exists: over MCP, words alone are delivered with a warning the user sees, and a taken task that is not done shows as stuck."""
+        """An explicit delivery responsibility warns, and a taken task that is not done shows as stuck."""
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
         home = next(c["id"] for c in client.get("/api/state").json()["chats"] if c["who"] == "elm" and c["base"])
         self.assertEqual(send("say/" + home, text="정산 왜 늦는지 봐 줘").status_code, 200)
         self.assertIn(home, [c["chat"] for c in self.ok("elm", "inbox")["chats"]])
         m = self.ok("elm", "read_chat", chat=home)["waiting"][-1]["id"]
-        words = self.ok("elm", "reply", chat=home, messages=[m], result="answered", text="네, 확인해서 알려드릴게요.")
+        words = self.ok("elm", "reply", chat=home, messages=[m], result="answered", text="네, 확인해서 알려드릴게요.", contract={"v": 1, "responsibility": "deliver"})
         self.assertIn("flagged", words)
         self.assertIn("words", [i["kind"] for i in client.get("/api/state").json()["stalled"]])
         self.assertEqual(send("say/" + home, text="그럼 맡아서 봐 줘").status_code, 200)

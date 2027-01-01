@@ -67,6 +67,41 @@ class DiagnosticProvenance(ChatCase):
             self.c.settle_warning('lark', mid, self.c.warnings('elm')['warnings'][0]['seen'], 'done', '설명')
         self.assertEqual(self.c.warnings('lark')['total'], 0)
 
+    def test_legacy_declared_audit_and_duplicate_restore_are_preserved(self):
+        h, mid, _ = self.answer('원래 남긴 문장')
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (mid,))
+            db.execute("INSERT INTO loose_log(message,actor,how,reason,at) VALUES(?,'elm','declared','기존 감사',?)", (mid, self.now))
+            db.commit()
+        before = self.rows()
+        with self.assertRaises(Refused):
+            self.c.settle_warning('elm', mid, 0, 'not_a_promise', '정리')
+        self.assertEqual(before, self.rows())
+        self.c.flag(mid)
+        once = self.rows()
+        self.c.flag(mid)
+        self.assertEqual(once, self.rows())
+        with self.assertRaises(Refused):
+            self.c.settle_warning('elm', mid, self.c.warnings('elm')['warnings'][0]['seen'], 'not_a_promise', '정리')
+        self.assertEqual(once, self.rows())
+        self.assertEqual(next(m for m in self.c.show(h)['messages'] if m['id'] == mid)['text'], '원래 남긴 문장')
+        with closing(self.s._connect()) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT how,reason FROM loose_log WHERE message=? ORDER BY id", (mid,))], [('declared', '기존 감사'), ('again', '')])
+
+    def test_explicit_none_and_legacy_task_link_stay_distinct(self):
+        _, _, out = self.answer('약속처럼 들려도 계약 없음', contract={'v': 1, 'responsibility': 'none'})
+        self.assertNotIn('flagged', out)
+        task = self.take()['id']
+        h, user = self.say('작업 관련 메시지')
+        self.c.reply('elm', h, [user], '연결된 답', 'answered', task=task)
+        h, user = self.say('같은 작업의 명시 계약')
+        self.c.reply('elm', h, [user], '명시적으로 연결된 답', 'answered', task=task,
+                     contract={'v': 1, 'responsibility': 'held', 'turn': 1})
+        with closing(self.s._connect()) as db:
+            for text in ('연결된 답', '명시적으로 연결된 답'):
+                self.assertEqual(db.execute("SELECT task FROM messages WHERE text=?", (text,)).fetchone()[0], int(task[2:]))
+        self.assertEqual(self.c.warnings('elm')['total'], 0)
+
     def test_explicit_warning_and_real_late_task(self):
         _, mid, out = self.answer('완료.', contract={'v': 1, 'responsibility': 'deliver'})
         self.assertEqual(out['flagged']['message'], mid)

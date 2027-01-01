@@ -61,7 +61,13 @@ class World:
         self.command = "앞으로 이 갈래는 체크리스트 상시 검토 맡아 줘"
         self.chats.say(self.other, self.command, cards=[])
         self.source = self.chats.show(self.other)["messages"][-1]["id"]
-        self.words = self.call("contact_user", kind="notice", about="정리", text="그 부분은 정리하겠습니다.")["flagged"]["message"]
+        self.call("contact_user", kind="notice", about="정리", text="그 부분은 정리하겠습니다.")
+        self.words = self.chats.show("H-1")["messages"][-1]["id"]
+        # A pre-contract warning, restored by its user; no sentence is classified.
+        with closing(self.store._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (self.words,))
+            db.commit()
+        self.chats.flag(self.words)
         self.part = dict(chat="H-1", offset=0, data="YQ==", sha256=hashlib.sha256(b"a").hexdigest())
         self.drafts = [self.call("prepare_upload", chat="H-1", filename=n, size=1, sha256=self.part["sha256"])["file"] for n in ("a.txt", "b.txt")]
         self.call("append_upload", file=self.drafts[1], **self.part)
@@ -108,7 +114,7 @@ class World:
             "record_standing": [dict(action="create", chat=self.other, title="상시 역할", role="계속 보기", source_message=self.source, quote=self.command, quote_start=0, quote_end=len(self.command))],
             "read_context": [{"chat": self.branch}, {"chat": self.branch, "cursor": 1}, {"chat": self.branch, "message": 1}, {"chat": self.side}],
             "look_back": [{"chat": self.branch}, {"chat": "H-1", "query": "하나"}],
-            "settle_warning": [dict(message=self.words, seen=self.chats.warnings("elm")["warnings"][0]["seen"], how=how, reason="r", **more) for how, more in (("not_a_promise", {}), ("tracked", {"work": "W-1"}))],
+            "settle_warning": [dict(message=self.words, seen=self.chats.warnings("elm")["warnings"][0]["seen"], how=how, reason="r", **more) for how, more in (("tracked", {"work": self.mine}), ("tracked", {"work": "W-1"}))],
             "end_watch": [dict(watch="W-1", reason="r")], "succeed": [dict(retired="lark", successor="elm", user_quote="넘겨")],
             "withdraw_decision": [dict(decision="D-1", why="w"), dict(decision="D-1", why="w", options=["다", "라"])],
             "withdraw_request": [dict(ref=self.asked, why="w"), dict(ref=self.shown, why="w", turn=2, next_action="a", next_check=at(3))],
