@@ -8,6 +8,8 @@ import os
 import secrets
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -20,6 +22,8 @@ import backup_files
 from chat import Chats
 import files
 import hooks
+from journal import EXERCISE
+import recovery
 import review_uploads
 from review_uploads import ReviewUploads
 from store import Refused
@@ -453,13 +457,14 @@ class ReviewUpkeep(unittest.TestCase):
         self.assertEqual(len(self.said(task, "합성 고칠 점")), 1)
 
     def test_what_no_record_names_goes_and_live_drafts_and_everything_else_stay(self):
+        earlier = self.result("합성 먼저 저장")
+        self.send(earlier, [self.review_put(earlier, data=b"saved before")], "합성 먼저")  # a saved original, which has to stay
         task = self.result("합성 찌꺼기")
         live = self.review_put(task, data=png(), name="a.png", batch="0a" * 16)
         self.r.set_thumbnail(live["batch"], 0, test_files.test_images.BASE)
         coming = self.r.reserve(self.asked(task, live["batch"], 1), "오는 중.txt", 4)
         self.r.part_path(coming).write_bytes(b"ha")
         good = self.on_drafts()
-        sent = self.put("ordinary.txt", b"ordinary")
         target = next(p for p in self.c.files_at.rglob("*") if p.is_file())
         folder = self.r.root / live["batch"]
         for name in ("0.json.0000.tmp", "scope.json.0000.tmp", "f" * 32, "f" * 32 + ".part", "f" * 32 + ".thumb", "e" * 32 + ".0000.tmp"):
@@ -482,7 +487,6 @@ class ReviewUpkeep(unittest.TestCase):
         self.restarted().sweep()
         self.assertEqual(self.on_drafts(), sorted(good + ["0e" * 16, "not-a-batch", "not-a-batch/kept.txt"]))
         self.assertEqual(others(), before)
-        self.assertEqual(self.c.show(task["chat"])["staged"][0]["id"], sent["id"])
 
     def test_a_record_that_cannot_be_read_leaves_its_batch_alone(self):
         task = self.result("합성 읽기 실패")
@@ -543,6 +547,272 @@ class ReviewUpkeep(unittest.TestCase):
                 time.sleep(0.02)
             loop.stop()
         self.assertEqual(self.on_drafts(), [])
+
+
+# One submission in a process of its own, which ends on the spot at the named point: no handler, no finally, no rollback of ours.
+DIES = """
+import json, os, sys
+from pathlib import Path
+from chat import Chats
+from store import Store
+import review_uploads
+where, path, now, names, now_as, request = json.loads(sys.argv[1])
+s = Store(Path(path), lambda: set(names), lambda: now)
+c = Chats(s, lambda who: now_as.get(who))
+r = review_uploads.ReviewUploads(c)
+stop = lambda *a, **k: os._exit(9)
+real, placed = review_uploads._place_bytes, []
+def place(source, target):
+    if where == "cut_copy":  # stands for the copy made across filesystems, cut off
+        with open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as to:
+            to.write(source.read_bytes()[:3])
+        os._exit(9)
+    real(source, target)
+    placed.append(target)
+    if len(placed) == {"first_placed": 1, "picture_placed": 2}.get(where):
+        os._exit(9)
+review_uploads._place_bytes = place
+if where == "rows_written": c._attach = stop
+if where == "before_commit": s._done = stop
+if where == "after_commit": r._close = stop
+r.submit(*request)
+"""
+BEFORE_COMMIT = ("first_placed", "picture_placed", "cut_copy", "rows_written", "before_commit")
+MONTH = 30 * 24 * 3600
+
+
+class ReviewLeftovers(unittest.TestCase):
+    """A submission that placed files under DATA/files and was never saved: what is taken back, and what must stay. Only review uploads are used."""
+    result, asked, review_put, send, drafts, rows, said, readable = (ReviewFiles.result, ReviewFiles.asked, ReviewFiles.review_put, ReviewFiles.send,
+                                                                     ReviewFiles.drafts, ReviewFiles.rows, ReviewFiles.said, ReviewFiles.readable)
+    setUp, on_drafts, restarted = ReviewFiles.setUp, ReviewUpkeep.on_drafts, ReviewUpkeep.restarted
+
+    def chosen(self, title):
+        """A result with a picture, its small one, and a text file waiting to be sent back with it."""
+        task = self.result(title)
+        batch = secrets.token_hex(16)
+        made = [self.review_put(task, data=png(), name="a.png", batch=batch), self.review_put(task, batch=batch, slot=1)]
+        self.r.set_thumbnail(batch, 0, test_files.test_images.BASE)
+        return task, made
+
+    def die(self, where, task, made, words="합성 고칠 점"):
+        request = [task["id"], "return", task["turn"], words, task["review_card"], made[0]["batch"], [f["slot"] for f in made]]
+        got = subprocess.run([sys.executable, "-c", DIES, json.dumps([where, str(self.s.path), self.now, sorted(self.names), self.now_as, request])],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 9, got.stderr)
+        self.restarted()
+
+    def names_of(self, made):
+        records = [json.loads((self.r.root / f["batch"] / f"{f['slot']}.json").read_text()) for f in made]
+        return [r["stored"] for r in records]
+
+    def shared(self, names):
+        """Which of these names lie under DATA/files, and as what."""
+        return sorted((p.parent.parent.name, p.name) for p in self.c.files_at.rglob("*") if p.name in names)
+
+    def batch_left(self, made):
+        return (self.r.root / made[0]["batch"]).exists()
+
+    def test_a_stop_anywhere_before_the_commit_leaves_nothing_once_expired(self):
+        for where in BEFORE_COMMIT:
+            with self.subTest(where=where):
+                task, made = self.chosen(f"합성 {where}")
+                names = self.names_of(made)
+                self.die(where, task, made)
+                self.assertTrue(self.shared(names))  # left behind, and no row names it
+                self.assertEqual(self.rows(), [])
+                self.now += MONTH
+                self.r.sweep()
+                self.assertEqual((self.shared(names), self.batch_left(made)), ([], False))
+
+    def test_leftovers_go_before_expiry_and_the_same_request_then_saves_once(self):
+        for where in BEFORE_COMMIT:
+            with self.subTest(where=where):
+                words = f"합성 {where} 뒤"
+                task, made = self.chosen(words + " 작업")
+                names = self.names_of(made)
+                self.die(where, task, made, words)
+                waiting = self.drafts()
+                self.r.sweep()
+                self.assertEqual((self.shared(names), self.drafts()), ([], waiting))  # the drafts wait on, to be asked again
+                self.assertEqual((self.send(task, made, words), self.send(task, made, words)), ({}, {}))
+                self.assertEqual(len(self.said(task, words)), 1)
+                kept = self.shared(names)
+                self.assertEqual([kind for kind, _ in kept], ["objects", "objects", "thumbs"])
+                self.now += MONTH
+                self.restarted().sweep()
+                self.assertEqual((self.shared(names), self.batch_left(made)), (kept, False))  # what was saved stays
+                ident = self.said(task, words)[0]["files"][1]["id"]
+                self.assertEqual(self.readable("elm", ident)[1], "synthetic")
+
+    def test_asking_again_before_any_upkeep_saves_once(self):
+        for where in BEFORE_COMMIT:
+            with self.subTest(where=where):
+                words = f"합성 {where} 바로"
+                task, made = self.chosen(words + " 작업")
+                names = self.names_of(made)
+                self.die(where, task, made, words)
+                self.assertEqual((self.send(task, made, words), self.send(task, made, words)), ({}, {}))
+                self.assertEqual((len(self.said(task, words)), len(self.shared(names))), (1, 3))
+
+    def test_saved_before_the_stop_keeps_its_originals_with_the_journal_behind(self):
+        task, made = self.chosen("합성 저장 뒤")
+        names = self.names_of(made)
+        self.die("after_commit", task, made)
+        self.assertTrue(self.s._look(lambda db, now: db.execute("SELECT 1 FROM file_events").fetchone()))  # not in the journal yet
+        kept = self.shared(names)
+        self.r.sweep()
+        self.assertEqual((self.shared(names), len(kept), self.drafts()), (kept, 3, set()))
+        self.assertEqual(self.send(task, made), {})
+        self.assertEqual(len(self.said(task, "합성 고칠 점")), 1)
+
+    def test_a_name_any_record_or_the_journal_holds_stays(self):
+        for held_by in ("file_removals", "file_events", "journal"):
+            with self.subTest(held_by=held_by):
+                task, made = self.chosen(f"합성 참조 {held_by}")
+                names = self.names_of(made)
+                if held_by == "journal":
+                    self.die("after_commit", task, made)
+                    self.assertTrue(self.c.sync())
+                    drop = ",".join("?" * len(names))
+                    self.s._run(lambda db, now: (  # synthetic: records from before the commit put in place by hand, the journal left as it was
+                        db.execute(f"DELETE FROM file_grants WHERE file IN (SELECT id FROM files WHERE stored IN ({drop}))", names),
+                        db.execute(f"DELETE FROM files WHERE stored IN ({drop})", names)))
+                else:
+                    self.die("rows_written", task, made)
+                    for n, name in enumerate(names):
+                        if held_by == "file_removals":
+                            self.s._run(lambda db, now: db.execute("INSERT INTO file_removals(stored,file,size) VALUES(?,?,1)", (name, 900 + n)))
+                        else:
+                            self.s._run(lambda db, now: db.execute("INSERT INTO file_events(uid,at,kind,stored,who,registration) VALUES(?,?,'grant',?,'elm','x')",
+                                                                   (secrets.token_hex(16), now, name)))
+                kept = self.shared(names)
+                self.assertTrue(kept)
+                self.now += MONTH
+                with mock.patch.object(Chats, "_ready", lambda c: bool(c.trusted)):  # the synthetic rows are not to be carried to the journal first
+                    self.c.trusted = True
+                    self.r.sweep()
+                self.assertEqual((self.shared(names), self.batch_left(made)), (kept, False))
+
+    def test_records_put_back_keep_what_was_placed_before(self):
+        task, made = self.chosen("합성 복원")
+        names = self.names_of(made)
+        self.die("rows_written", task, made)
+        kept = self.shared(names)
+        recovery.prepare_restore(self.s.path, now=self.now, real_recovery=True)
+        self.restarted()
+        self.now += MONTH
+        self.r.sweep()  # awaiting the owner's confirmation: nothing is judged, and the draft is kept
+        self.assertEqual((self.shared(names), self.batch_left(made)), (kept, True))
+        recovery.confirm_restore(self.s.path, now=self.now)
+        self.restarted().sweep()
+        self.assertEqual((self.shared(names), self.batch_left(made)), (kept, False))
+
+    def test_while_the_journal_cannot_be_trusted_nothing_is_taken_back(self):
+        first, sent = self.chosen("합성 이력")
+        self.send(first, sent, "합성 먼저")
+        for trouble in ("gone", "readable_but_not_these_records"):
+            with self.subTest(trouble=trouble):
+                task, made = self.chosen(f"합성 저널 {trouble}")
+                names = self.names_of(made)
+                self.die("rows_written", task, made)
+                kept = self.shared(names)
+                journal = self.c.journal.folder
+                aside, mark = journal.with_name("synthetic-aside"), journal / EXERCISE
+                if trouble == "gone":
+                    journal.rename(aside)
+                else:
+                    mark.write_text("synthetic")  # a journal of a restore exercise, which these records are not
+                self.now += MONTH
+                self.restarted().sweep()
+                self.r.discard(made[0]["batch"])
+                self.assertEqual((self.shared(names), self.batch_left(made)), (kept, True))
+                if trouble == "gone":
+                    aside.rename(journal)
+                else:
+                    mark.unlink()
+                self.restarted().sweep()
+                self.assertEqual((self.shared(names), self.batch_left(made)), ([], False))
+                self.now -= MONTH
+
+    def test_what_is_not_provably_the_drafts_own_stays(self):
+        first, sent = self.chosen("합성 남의 원본")
+        self.send(first, sent, "합성 먼저")
+        other = next(p for p in (self.c.files_at / "objects").rglob("*") if p.is_file())
+        original = other.read_bytes()
+        for case in ("other_bytes", "link_to_another", "a_folder", "draft_bytes_gone", "never_said_placed"):
+            with self.subTest(case=case):
+                task, made = self.chosen(f"합성 {case}")
+                name = self.names_of(made)[0]
+                self.die("first_placed", task, made)
+                target, folder = self.c.object_path(name), self.r.root / made[0]["batch"]
+                if case == "other_bytes":
+                    target.unlink()
+                    target.write_bytes(b"synthetic, not the draft's")
+                elif case == "link_to_another":
+                    target.unlink()
+                    target.symlink_to(other)
+                elif case == "a_folder":
+                    target.unlink()
+                    target.mkdir()
+                elif case == "draft_bytes_gone":
+                    (folder / name).unlink()
+                else:
+                    record = json.loads((folder / "0.json").read_text())
+                    del record["placed"]
+                    (folder / "0.json").write_text(json.dumps(record))
+                before = (target.is_symlink(), target.is_dir(), None if target.is_dir() else target.read_bytes())
+                with self.assertRaises(Refused):  # nor is it overwritten by asking again
+                    self.send(task, made, f"합성 {case} 다시")
+                self.now += MONTH
+                self.r.sweep()
+                self.assertEqual((target.is_symlink(), target.is_dir(), None if target.is_dir() else target.read_bytes()), before)
+                self.assertEqual((other.read_bytes(), self.batch_left(made)), (original, False))
+                self.now -= MONTH
+
+    def test_one_batch_is_taken_back_and_the_others_are_untouched(self):
+        saved_task, saved = self.chosen("합성 저장된 것")
+        saved_names = self.names_of(saved)
+        self.send(saved_task, saved, "합성 먼저")
+        waiting_task, waiting = self.chosen("합성 기다리는 것")
+        task, made = self.chosen("합성 죽은 것")
+        names = self.names_of(made)
+        self.die("before_commit", task, made)
+        others = (self.shared(saved_names), sorted((p.name, p.read_bytes()) for p in (self.r.root / waiting[0]["batch"]).iterdir()), self.rows())
+        self.r.sweep()
+        self.assertEqual(self.shared(names), [])
+        self.assertEqual((self.shared(saved_names), sorted((p.name, p.read_bytes()) for p in (self.r.root / waiting[0]["batch"]).iterdir()), self.rows()), others)
+        self.send(waiting_task, waiting, "합성 나중")
+        self.assertEqual(len(self.said(waiting_task, "합성 나중")), 1)
+
+    def test_giving_up_or_replacing_a_draft_takes_its_leftovers_with_it(self):
+        for act in ("discard", "upload_again", "small_picture_again"):
+            with self.subTest(act=act):
+                task, made = self.chosen(f"합성 {act}")
+                name, batch = self.names_of(made)[0], made[0]["batch"]
+                self.die("rows_written", task, made)
+                self.assertEqual(len(self.shared([name])), 2)
+                if act == "discard":
+                    self.r.discard(batch)
+                    self.assertFalse(self.batch_left(made))
+                elif act == "upload_again":
+                    self.review_put(task, data=png(), name="a.png", batch=batch)
+                else:
+                    self.r.set_thumbnail(batch, 0, test_files.test_images.BASE)
+                self.assertEqual(self.shared([name]), [])
+
+    def test_a_failed_request_tidying_late_leaves_what_a_retry_saved(self):
+        task, made = self.chosen("합성 늦은 정리")
+        names = self.names_of(made)
+        records = []
+        real = ReviewUploads._take_back
+        with mock.patch.object(ReviewUploads, "_take_back", lambda r, folder, placed: records.append((folder, list(placed)))), \
+                mock.patch.object(self.s, "_done", side_effect=Refused("합성 거절")), self.assertRaises(Refused):
+            self.send(task, made)
+        self.send(task, made)  # the retry is saved before the failed request gets to tidying
+        kept = self.shared(names)
+        real(self.r, *records[0])
+        self.assertEqual((self.shared(names), len(kept)), (kept, 3))
 
 
 class ReviewServed(unittest.TestCase):

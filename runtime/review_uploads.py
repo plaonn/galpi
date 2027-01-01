@@ -9,7 +9,10 @@ Saving hands the whole submission to the records in one transaction, through the
 (Files._attach), which looks once more at the conversation, its assistant and the registration each file was uploaded for.
 
 Everything that counts or changes the drafts runs inside the store's write transaction, which also serialises it between requests and with the
-upkeep (sweep). The server's one-minute loop runs that, so what expired, and what a stop or a failure left behind, goes without anyone reviewing."""
+upkeep (sweep). The server's one-minute loop runs that, so what expired, and what a stop or a failure left behind, goes without anyone reviewing.
+
+Saving puts a file under DATA/files before its row is committed. Its draft says so first ("placed"), and a name placed that way which neither the
+records nor their journal know is taken back (_reclaim): only that name, only what is provably the draft's own, and nothing when in doubt."""
 import hashlib
 import json
 import os
@@ -17,9 +20,12 @@ from pathlib import Path
 import secrets
 import shutil
 import sqlite3
+import stat
 
 import files
 import images
+from journal import Broken
+import recovery
 import review as rv
 from store import USER, Refused, clean
 
@@ -56,6 +62,33 @@ def _write(path, value):
         to.flush()
         os.fsync(to.fileno())
     os.replace(part, path)
+    _sync_folder(path.parent)
+
+
+def _sync_folder(path):
+    opened = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(opened)
+    finally:
+        os.close(opened)
+
+
+def _leftover(folder_fd, name, draft, record):
+    """Whether what lies under `name` is this draft's own bytes: the very file, or a copy of them, whole or cut off. record: the size and
+    SHA-256 the draft's bytes have to have for a copy to be compared with them."""
+    found = os.stat(name, dir_fd=folder_fd, follow_symlinks=False)
+    if not stat.S_ISREG(found.st_mode):
+        return False
+    try:
+        if os.path.samestat(found, os.lstat(draft)):
+            return True
+        data = draft.read_bytes()
+    except FileNotFoundError:
+        return False  # nothing left to compare with
+    if found.st_nlink != 1 or record and (len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record["sha256"]):
+        return False
+    with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd), "rb") as there:
+        return data.startswith(there.read(len(data) + 1))
 
 
 def _place_bytes(source, target):
@@ -110,13 +143,15 @@ class ReviewUploads:
         """For the server's one-minute loop. Never raises: the loop has other work. Nothing is opened while there are no drafts."""
         try:
             if self._names():
+                self.c._ready()  # outside a transaction: nothing placed is taken back while the records and their journal are not level
                 self.c.s._run(self._sweep)
         except Exception as e:  # noqa: BLE001
             print(f"review drafts not tidied: {type(e).__name__}", flush=True)
 
     def _sweep(self, db, now):
-        """In a write transaction: bring the drafts to what the records and the clock say. Only this module's own folders are touched, never an
-        original or a record. What cannot be removed or read stays, still counted, and is tried again."""
+        """In a write transaction: bring the drafts to what the records and the clock say. Outside this module's own folders only what a draft placed
+        and the records never took is removed (_reclaim); no record is touched. What cannot be removed, read or judged stays, still counted, and is
+        tried again."""
         for batch in self._names():
             try:
                 self._tidy(db, now, batch)
@@ -135,7 +170,10 @@ class ReviewUploads:
             try:
                 if "size" in record and record["stored"] in sent:  # saved, and the drafts were not closed after it
                     held[slot] = self._receipt(folder, slot, record, now)
-                elif record["expires"] <= now:
+                    continue
+                # Also before it expires: no submission is being saved now, so what is placed and unknown was left behind.
+                done = "size" not in record or self._reclaim(db, folder, record)
+                if record["expires"] <= now and done:
                     _remove(folder, record["stored"])
                     (folder / f"{slot}.json").unlink(missing_ok=True)
                     del held[slot]
@@ -189,6 +227,67 @@ class ReviewUploads:
             raise Refused("작업이 바뀌어 첨부하지 않았습니다.")
         return t, chat
 
+    # What was placed under DATA/files and never saved
+
+    def _referenced(self, db, stored):
+        """Whether the records or their journal name this file. None when they cannot be trusted to say."""
+        c = self.c
+        if recovery.is_quarantined(db) or recovery.files_quarantined(db) or not c.trusted:
+            return None
+        if db.execute("SELECT 1 FROM files WHERE stored=?1 UNION ALL SELECT 1 FROM file_removals WHERE stored=?1"
+                      " UNION ALL SELECT 1 FROM file_events WHERE stored=?1", (stored,)).fetchone():
+            return True
+        try:
+            read = c.journal.read()
+        except (Broken, OSError):
+            return None
+        head = db.execute("SELECT * FROM file_journal").fetchone()
+        if head and (head["ident"] != read.ident or not read.holds(head["n"], head["mac"])):
+            return None
+        return any(event["stored"] == stored for event in read.events)
+
+    def _reclaim(self, db, folder, record):
+        """Take back what a submission that was never saved placed under this draft's own name. Only inside a write transaction: none is being saved
+        then. True when the draft may be given up: nothing is there, or what is there is not provably a leftover and stays. False when that cannot be
+        told now: the draft is kept and this is asked again."""
+        c, stored = self.c, record["stored"]
+        if "placed" not in record or not batch_name(stored):  # a stored name has the same shape
+            return True
+        there = []
+        for kind, draft, expected in (("objects", folder / stored, record), ("thumbs", folder / f"{stored}.thumb", None)):
+            try:
+                fd = files._folder(c.files_at, kind, stored[:2])  # through no link
+                if fd is None:
+                    continue
+                try:
+                    os.stat(stored, dir_fd=fd, follow_symlinks=False)
+                finally:
+                    os.close(fd)
+            except FileNotFoundError:
+                continue
+            there.append((kind, draft, expected))
+        if not there:
+            return True
+        referenced = self._referenced(db, stored)
+        if referenced is None:
+            return False
+        if referenced or record["placed"] != recovery.restore_key(db):  # saved once, or placed beside records that were since put back
+            print("review drafts: a file under DATA/files was left where it is", flush=True)
+            return True
+        for kind, draft, expected in there:
+            fd = files._folder(c.files_at, kind, stored[:2])
+            if fd is None:  # never work from the current directory instead
+                continue
+            try:
+                if _leftover(fd, stored, draft, expected):
+                    os.unlink(stored, dir_fd=fd)
+                    os.fsync(fd)
+                else:
+                    print("review drafts: a file under DATA/files was left where it is", flush=True)
+            finally:
+                os.close(fd)
+        return True
+
     # Uploading
 
     def reserve(self, review, name, size):
@@ -238,6 +337,8 @@ class ReviewUploads:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             folder.mkdir(mode=0o700, exist_ok=True)
             if slot in held:
+                if "size" in held[slot] and not self._reclaim(db, folder, held[slot]):
+                    raise Refused(files.NOT_READY)
                 _remove(folder, held[slot]["stored"])
             _write(folder / "scope.json", scope)
             _write(folder / f"{slot}.json", {"stored": stored, "name": name, "size": size, "state": "uploading", "chat": chat["id"],
@@ -298,6 +399,8 @@ class ReviewUploads:
             if not record or "size" not in record or record["state"] != "staged" or record["kind"] != "image" or record["expires"] <= now:
                 raise Refused(files.GONE)
             folder = self.root / batch
+            if not self._reclaim(db, folder, record):  # the picture about to be replaced is what a placed one is compared with
+                raise Refused(files.NOT_READY)
             part = folder / f"{record['stored']}.{secrets.token_hex(4)}.tmp"
             with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as to:
                 to.write(small)
@@ -305,6 +408,7 @@ class ReviewUploads:
                 os.fsync(to.fileno())
             os.replace(part, folder / f"{record['stored']}.thumb")
 
+        self.c._ready()  # outside a transaction, as the upkeep does
         self.c._run(work)
         return {}
 
@@ -314,9 +418,14 @@ class ReviewUploads:
             raise Refused(OLD_PAGE)
 
         def work(db, now):
-            if not self._sent(db, self._batch(batch)[1]):
-                shutil.rmtree(self.root / batch, ignore_errors=True)
+            folder, held = self.root / batch, self._batch(batch)[1]
+            if self._sent(db, held):
+                return
+            done = [self._reclaim(db, folder, r) for r in held.values() if "size" in r]
+            if all(done):  # else the upkeep takes it up again
+                shutil.rmtree(folder, ignore_errors=True)
 
+        self.c._ready()
         self.c._run(work)
         return {}
 
@@ -332,7 +441,7 @@ class ReviewUploads:
         if not c._ready():
             raise Refused(files.NOT_READY + " 이 말은 보내지 않았습니다.")
         text = clean("고칠 점", text)
-        linked = []  # (path in DATA/files, stored) made for rows that have yet to be saved
+        placed = []  # the drafts put under DATA/files for rows that have yet to be saved
 
         def work(db, now):
             scope = self._asked(c.s._row(db, "tasks", ref, "T")["id"], turn, action, card)
@@ -350,7 +459,7 @@ class ReviewUploads:
                 raise Refused(LOST)
             message = c._post(db, now, chat, USER, text, t["id"])
             rv.route(db, message, chat["id"], t["id"])
-            refs = [self._keep(db, now, self.root / batch, held[slot], linked) for slot in sorted(held)]
+            refs = [self._keep(db, now, self.root / batch, slot, held[slot], placed) for slot in sorted(held)]
             c._attach(db, now, chat, message, refs)
             if db.execute("SELECT (SELECT COALESCE(SUM(size),0) FROM files)+(SELECT COALESCE(SUM(size),0) FROM file_removals)").fetchone()[0] > files.TOTAL:
                 raise Refused(FULL + " 이 말은 보내지 않았습니다.")
@@ -364,7 +473,7 @@ class ReviewUploads:
         try:
             held = c._run(work)
         except BaseException:
-            self._unlink_unsaved(linked)
+            self._take_back(self.root / batch, placed)
             raise
         try:
             c._run(lambda db, now: self._close(db, now, batch, held))
@@ -373,7 +482,7 @@ class ReviewUploads:
         c.sync()
         return {}
 
-    def _keep(self, db, now, folder, record, linked):
+    def _keep(self, db, now, folder, slot, record, placed):
         """In submit's transaction: one draft becomes a file of the owner's that waits to be sent, which _attach then sends."""
         c, stored = self.c, record["stored"]
         try:
@@ -382,17 +491,19 @@ class ReviewUploads:
             raise Refused(LOST) from None
         if len(data) != record["size"] or hashlib.sha256(data).hexdigest() != record["sha256"]:
             raise Refused(LOST)
+        if not self._reclaim(db, folder, record):  # an earlier try that stopped before its rows were saved
+            raise Refused(files.NOT_READY + " 이 말은 보내지 않았습니다.")
         thumb = (folder / f"{stored}.thumb").is_file()
-        for source, target in [(folder / stored, c.object_path(stored))] + ([(folder / f"{stored}.thumb", c.thumb_path(stored))] if thumb else []):
+        targets = [(folder / stored, c.object_path(stored))] + ([(folder / f"{stored}.thumb", c.thumb_path(stored))] if thumb else [])
+        if any(os.path.lexists(target) for _, target in targets):
+            raise Refused(LOST)  # not provably a leftover of this draft: it stays as it is
+        record = record | {"placed": recovery.restore_key(db)}
+        _write(folder / f"{slot}.json", record)  # said before it is done, so that a stop at any point from here leaves what can be told
+        placed.append(record)
+        for source, target in targets:
             c._folders(target.parent.parent, target.parent)
-            target.unlink(missing_ok=True)  # an earlier try that stopped before its rows were saved
-            linked.append((target, stored))
             _place_bytes(source, target)
-            opened = os.open(target.parent, os.O_RDONLY)
-            try:
-                os.fsync(opened)
-            finally:
-                os.close(opened)
+            _sync_folder(target.parent)
         ident = db.execute("INSERT INTO files(chat,who,registration,name,kind,mime,size,sha256,stored,state,created_at,expires_at,thumb)"
                            " VALUES(?,?,?,?,?,?,?,?,?,'staged',?,?,?)",
                            (record["chat"], record["who"], record["registration"], record["name"], record["kind"], record["mime"], record["size"],
@@ -400,14 +511,15 @@ class ReviewUploads:
         c._file_log(db, now, ident, "올리기 시작")
         return f"F-{ident}"
 
-    def _unlink_unsaved(self, linked):
-        """Take back the links of a request that was not saved. A name the records know is left alone, and so is everything when they cannot be read."""
-        for target, stored in linked:
-            try:
-                if not self.c.s._look(lambda db, now: db.execute("SELECT 1 FROM files WHERE stored=?", (stored,)).fetchone()):
-                    target.unlink(missing_ok=True)
-            except (OSError, sqlite3.Error):
-                pass
+    def _take_back(self, folder, placed):
+        """A request that placed files and was not saved. In a transaction of its own, so that no retry is placing them meanwhile. What cannot be
+        done now the upkeep does."""
+        if not placed:
+            return
+        try:
+            self.c.s._run(lambda db, now: [self._reclaim(db, folder, record) for record in placed])
+        except (OSError, sqlite3.Error):
+            pass
 
     def _close(self, db, now, batch, held):
         folder = self.root / batch
