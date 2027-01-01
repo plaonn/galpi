@@ -58,10 +58,22 @@ class InternalReferences(test_ui.Page):
         self.assertEqual(result[:2], [1, 0])
         self.assertIn(f'"#{target} 굵게"', result[2])
         self.assertIn('<strong>굵게</strong>', html)
-        self.assertIn(f'> 인용 #{target}', result[2])
+        self.assertIn(f'인용 #{target}', result[2])
+        self.assertIn('<blockquote class="md-quote">', html)
         self.assertIn(f'이어진 인용 #{target}', result[2])
         self.assertIn(f'#{target}abc', result[2])
         self.assertEqual(self.wrong, [])
+
+    def test_nested_quote_disallows_resolution_without_disabling_markup(self):
+        target = self.below("H-1", "내 제목")
+        page = self.screen()
+        text = (f"> ## 제목 #{target}\n> - **목록** #{target}\n> > 중첩 #{target}\n"
+                f"> | 제목 | 참조 |\n> | --- | --- |\n> | 값 | #{target} |\n\n바깥 #{target}")
+        result = page.evaluate("""t => { const b = bubble(t, () => {}); return [b.querySelectorAll('blockquote [data-written-ref]').length,
+            b.querySelectorAll('[data-written-ref]').length, b.querySelectorAll('blockquote strong').length,
+            b.querySelector('blockquote').textContent]; }""", text)
+        self.assertEqual(result[:3], [0, 1, 1])
+        self.assertGreaterEqual(result[3].count(f"#{target}"), 4)
 
     def test_scope_absent_foreign_and_watch_stay_raw(self):
         self.say("확인")

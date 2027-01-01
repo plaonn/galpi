@@ -3012,8 +3012,9 @@ const opens = (c, n, before, after) => after && !/\s/.test(after) && !(c === "*"
 const closes = (c, n, before, after) => before && !/\s/.test(before) && !(c === "_" ? LETTER : n === 1 ? /[A-Za-z0-9]/ : /[]/).test(after);
 
 /** The marks within one paragraph -> strings and elements. Every character is looked at a bounded number of times, whatever is written. */
-function inline(text, linked = false) {
-  // Suppress references in quoted paragraphs (including lazy continuation) and indented code.
+function inline(text, linked = false, literalRefs = false) {
+  // Structured quotes propagate literalRefs, including nested headings, lists and tables.
+  // Unparsed quoted paragraphs (including lazy continuation) and indented code stay literal too.
   const literalParagraph = /(?:^|\n)[ \t]*>/.test(text) || /(?:^|\n)(?: {4}|\t)/.test(text);
   const out = [], stack = [], ticks = new Map();
   const otherUrls = new Map();
@@ -3084,7 +3085,7 @@ function inline(text, linked = false) {
         continue;
       }
     }
-    if (!linked && !literalParagraph && i >= quotedUntil && i >= protectedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
+    if (!linked && !literalRefs && !literalParagraph && i >= quotedUntil && i >= protectedUntil && c === "#" && !/[\p{L}\p{N}_/#-]/u.test(text[i - 1] || "")) {
       INTERNAL_REF.lastIndex = i;
       const m = INTERNAL_REF.exec(text);
       const ref = m && writtenRefs.get(m[1]);
@@ -3124,7 +3125,7 @@ function inline(text, linked = false) {
   return out;
 }
 /** Emphasis does not reach over an empty line; the empty lines themselves stay. */
-const words = (text) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part)));
+const words = (text, literalRefs = false) => text.split(/(\n[ \t\r]*\n\s*)/).flatMap((part, i) => (i % 2 ? [part] : inline(part, false, literalRefs)));
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/, HEADING = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/, QUOTE = /^ {0,3}>[ \t]?/;
 const ITEM = /^( {0,3})([-*]|\d{1,3}[.)])([ \t]+)(\S.*)$/, DATE = /^\d{1,2}\.(?:\s|$)/; // "12. 24. 출시" is a day, not the twelfth of a list
@@ -3194,16 +3195,16 @@ async function copyCode(code, el) {
   }
 }
 
-function table(lines, i, sides) {
+function table(lines, i, sides, literalRefs) {
   const side = sides.map((x) => (/^:.*:$/.test(x) ? "middle" : x.endsWith(":") ? "right" : null)), all = [cells(lines[i])], rows = [];
   let to = i + 2;
   for (; to < lines.length && lines[to].includes("|") && lines[to].trim(); to += 1) all.push(cells(lines[to]));
-  const most = Math.max(...all.map((x) => x.length)), row = (line, tag) => h("tr", { class: line.length < most && "short" }, line.map((x, n) => h(tag, { class: `${side[n] || ""} ${x.length > 16 ? "long" : ""}`.trim() || null, scope: tag === "th" && "col" }, inline(x))));
+  const most = Math.max(...all.map((x) => x.length)), row = (line, tag) => h("tr", { class: line.length < most && "short" }, line.map((x, n) => h(tag, { class: `${side[n] || ""} ${x.length > 16 ? "long" : ""}`.trim() || null, scope: tag === "th" && "col" }, inline(x, false, literalRefs))));
   rows.push(...all.slice(1).map((x) => row(x, "td")));
   return [sideways("md-table", "표", h("table", {}, h("thead", {}, row(all[0], "th")), rows.length > 0 && h("tbody", {}, rows))), to];
 }
 
-function list(lines, i, depth) {
+function list(lines, i, depth, literalRefs) {
   const first = item(lines[i]), base = first[1].length, numbered = first[2].length > 1, rows = [];
   let loose = false;
   while (i < lines.length) {
@@ -3223,7 +3224,7 @@ function list(lines, i, depth) {
     }
     let gap = 0;
     while (inner.length && !inner.at(-1)) { inner.pop(); gap += 1; }
-    rows.push(h("li", {}, h("span", { class: "md-mark", "aria-hidden": !numbered && "true" }, `${numbered ? m[2] : "•"} `), blocks([m[4], ...inner], depth + 1).nodes));
+    rows.push(h("li", {}, h("span", { class: "md-mark", "aria-hidden": !numbered && "true" }, `${numbered ? m[2] : "•"} `), blocks([m[4], ...inner], depth + 1, literalRefs).nodes));
     const next = to < lines.length && item(lines[to]);
     if (!next || (next[2].length > 1) !== numbered) { i = to - gap; break; }
     loose ||= gap > 0;
@@ -3255,18 +3256,18 @@ function quote(lines, i, depth) {
     else lazy = Boolean(leaf.trim()) && !QUOTE.test(leaf) && !HEADING.test(leaf) && !item(leaf)
       && !/^ {0,3}\$\$/.test(leaf) && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(leaf);
   }
-  return [h("blockquote", { class: "md-quote" }, blocks(inner, depth + 1).nodes), i];
+  return [h("blockquote", { class: "md-quote" }, blocks(inner, depth + 1, true).nodes), i];
 }
 
 /** Lines -> what to draw, and whether there is more in it than running words. */
-function blocks(lines, depth = 0) {
+function blocks(lines, depth = 0, literalRefs = false) {
   const nodes = [];
   let text = [], some = false;
   const flush = (last) => {
     const whole = last && !some; // running words only: as they were written, to the last empty line
     let from = 0, to = text.length;
     if (!whole) { while (from < to && !text[from].trim()) from += 1; while (from < to && !text[to - 1].trim()) to -= 1; }
-    const said = from < to && words(text.slice(from, to).join("\n"));
+    const said = from < to && words(text.slice(from, to).join("\n"), literalRefs);
     if (said) nodes.push(whole || (depth && !nodes.length) ? said : h("div", { class: "md-text" }, said)); // the first words of a list item stay on the line of its mark
     text = [];
   };
@@ -3289,14 +3290,14 @@ function blocks(lines, depth = 0) {
       i = m[1];
     } else if ((m = HEADING.exec(line))) {
       const size = m[1].length; // the name of the conversation is the first heading of the page
-      add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]))));
+      add(h(`h${Math.min(size + 1, 6)}`, { class: `md-head size-${Math.min(size, 3)}` }, inline(untailed(m[2]), false, literalRefs)));
       i += 1;
     } else if (line.includes("|") && (m = rule(lines[i + 1])) && m.length <= COLUMNS && m.length === cells(line).length) {
-      const [node, to] = table(lines, i, m);
+      const [node, to] = table(lines, i, m, literalRefs);
       add(node);
       i = to;
     } else if (depth < DEEP && item(line)) {
-      const [node, to] = list(lines, i, depth);
+      const [node, to] = list(lines, i, depth, literalRefs);
       add(node);
       i = to;
     } else {
