@@ -292,6 +292,7 @@ def spread(fn, items):
 
 class Hooks:
     thread, stopping = None, False  # the loop, set going by start and told to end by stop
+    upkeep = None  # other housekeeping of the server, run after each round; it must not raise
 
     def __init__(self, store, base, post=post):
         self.store, self.base, self.post, self.bell = store, base, post, threading.Event()
@@ -850,6 +851,8 @@ class Hooks:
                 except Exception as e:
                     print(f"event loop failed: {type(e).__name__}", flush=True)
                     time.sleep(5)
+                if self.upkeep:  # not reached while records are quarantined
+                    self.upkeep()
         self.thread = threading.Thread(target=loop, daemon=True)
         self.thread.start()
 
