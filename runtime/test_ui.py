@@ -22,6 +22,7 @@ from chat import Chats
 import files
 from purpose import Purpose
 from store import Refused, Store
+from test_chat import ended_as_before
 from test_images import png as picture
 import web
 from web import Web
@@ -540,6 +541,13 @@ class Rows(Page):
                 row("elm").locator(".chat-row").focus()
                 page.keyboard.press("Enter")
                 page.locator(".messages").get_by_text("몇 시에 도착해요?").first.wait_for()
+                # The two widths use independent browser contexts. Wait for the
+                # visible root's receipt to be stored before leaving that root;
+                # otherwise the next context can legitimately see both notices.
+                deadline = time.monotonic() + 8
+                while next(c for c in self.c.state()["chats"] if c["id"] == "H-1")["unread"]:
+                    self.assertLess(time.monotonic(), deadline, "root read receipt did not reach the server")
+                    page.wait_for_timeout(20)
                 if width > 500:
                     self.assertEqual(row("elm").locator(".chat-row").get_attribute("aria-current"), "page")
                     self.assertEqual([r for r in page.evaluate(LINES) if r["wrong"]], [])
@@ -2244,7 +2252,7 @@ class Work(Page):
             "고르기": ("입력 필요", "1개를 골라 주세요", [], [move, stop]),
             "답하기": ("입력 필요", "질문 1개에 답해 주세요", ["답하기"], [move, stop]),
             "검수": ("검수 대기", "", ["수락하고 끝내기", "고쳐 달라고 하기"], []),
-            "실패": ("검수 대기", "비서가 끝내지 못했어요. 어떻게 할지 정해 주세요", ["다시 맡기기"], [stop]),
+            "실패": ("검수 대기", "비서가 끝내지 못했어요. 어떻게 할지 정해 주세요", ["다시 맡기기", stop], [stop]),
             "수락함": ("완료", "할 일이 없어요. 끝난 작업이에요", ["다시 고쳐 달라고 하기"], []),
             "그만둠": ("완료 · 그만둠", "할 일이 없어요. 끝난 작업이에요", [], []),
             "스스로": ("진행 중", "지금 할 일은 없어요", ["보내기"], ["내가 맡긴 작업으로 바꾸기"]),
@@ -2501,6 +2509,7 @@ class AskedAgain(Page):
                     time.sleep(1.1)  # words of the very second of the result are not about it
                     self.c.say("H-1", f"근거가 뭐야 {n}", task)
                     m = self.c.read("H-1")["waiting"][-1]["id"]
+                    ended_as_before(self.c, task, m)
                     page = self.at(browser, width, "#chat/H-1", errors)
                     card = page.locator(f"#ask-R-{task}")
                     card.get_by_text(OVER).wait_for()
@@ -3078,7 +3087,6 @@ class Talking(Page):
                 time.sleep(1.1)  # said after the result was seen
                 page = self.room(width)
                 words = f"ㅇㅋ 근데 더 짧게 {n}"
-                page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
                 self.write(page, words)
                 line = page.locator(".fate.review")
                 line.wait_for()
@@ -3106,6 +3114,8 @@ class Talking(Page):
                 there.get_by_role("button", name=go).wait_for()
                 other.route("**/api/chats/**", lambda r: r.abort())
                 self.write(page, f"이건 왜 이래 {n}")
+                ended_as_before(self.c, task)
+                page.evaluate("refresh(true)")
                 card.get_by_text(OVER).wait_for()
                 self.assertEqual((page.get_by_role("button", name=go).count(), card.get_by_text("검수 대기").count()), (0, 1))
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
@@ -3200,6 +3210,8 @@ class Talking(Page):
             self.assertEqual(stuck_titles(page), ["늦음"])
         for task in (choose, look, late):
             self.c.say(self.c.task(task)["chat"], "이건 왜?", task)
+            if task == look:
+                ended_as_before(self.c, look)
         self.c.say(self.c.task(mine)["chat"], "이건 왜?", mine)
         cards = {d["title"]: d["id"] for t in (half, asked) for d in self.c.task(t)["decisions"]}
         self.c.ask(cards["하나?"], "무슨 말?"), self.c.ask(cards["셋?"], "무슨 말?")
@@ -3261,20 +3273,22 @@ class Talking(Page):
             self.c.done("elm", t, 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(1440)
-        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
+        self.assertEqual(page.locator(".tag.ends").count(), 0)  # no words end a review
         self.write(page, "이건 왜?")
         page.wait_for_timeout(300)
         self.assertEqual(page.locator(".rests").count(), 0)
         page.locator(f"#own-{b} summary").click()
         page.locator(f"#own-{b}").get_by_role("button", name="이 작업에 대해 말하기").click()
-        page.locator(".tag.ends").get_by_role("button", name="끝내기").click()
         self.write(page, "둘은 왜?")
+        ended_as_before(self.c, b)
+        page.evaluate("refresh(true)")
         page.locator(f"#ask-R-{b}").get_by_text(OVER).wait_for()
         self.assertEqual(page.locator(".rests").count(), 1)
         box = page.locator(f"#ask-R-{a}")
         box.get_by_role("button", name="고쳐 달라고 하기").click()
         box.locator("textarea").fill("쓰던 글")
         self.c.say("H-1", "다른 기기에서", a)
+        ended_as_before(self.c, a)
         page.evaluate("refresh(true)")
         page.locator(".bubble", has_text="다른 기기에서").wait_for()
         page.locator(".unsent", has_text="쓰던 글").wait_for()  # its card ended elsewhere: what was being written is kept, and nothing is sent
@@ -3286,7 +3300,6 @@ class Talking(Page):
             self.s.done("elm", self.take(f"일 {n}"), 1, "completed", "요약")
         time.sleep(1.1)
         page = self.room(390)
-        page.locator(".tag.ends").get_by_role("button", name="그대로 두기").click()
         self.write(page, "ㅇㅋ")
         page.locator("a.fate", has_text="검수할 결과 2개").click()
         page.locator(".turn-assist:visible .turn-row").first.wait_for()

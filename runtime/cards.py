@@ -3,6 +3,9 @@
 A card is one asking and is used once. New words of the user in the very conversation of a card end the cards they are about (`_aim`): the asking is over without
 an answer. That chooses, permits, accepts, returns and cancels nothing, and the task, its result, turn, holder and steps stay as they are. A card that ended is
 never opened again. Whoever still needs the answer asks anew, and the new card names the one it came after.
+No words end or rest the card of a result: only the user's buttons on it, or its assistant taking the result back (`review_action` verify or revise), change
+a review. Words aimed at its work as they were sent (`_targets`) and not answered yet are shown beside it, and accepting over them is confirmed first. Cards of
+results that ended by words before stay as they are.
 What was asked and got no answer of the user stays unresolved until a new card is answered, or the assistant takes it back. Where it was a permission, or nobody
 said that it was none, taking it back is not enough: the assistant also has to state that the thing was not done (`no_action`). Nothing here gives a permission.
 All of it is written down in the events of the card itself (`D-`, `C-`), of the task for a result, and of the message. A version from before reads a card that
@@ -99,12 +102,23 @@ class Cards:
                 ends = [c for c in live if c["task"] == parent["task"]]
             else:
                 ends = live if len({c["task"] or c["id"] for c in live} | self._talked_of(db, message["chat"])) == 1 else []
+        ends = [c for c in ends if c["kind"] != "review"]  # words never end a result's card; it still counts as one of what waits
         mixed = not ends and not message["task"] and len({c["task"] or c["id"] for c in live}) > 1  # which of several was meant stays unsure, and a choice asks about it first
         if ends or cards is not None and not mixed:
             self.s._log(db, now, USER if cards is not None else SYSTEM, f"message-{message['id']}", AIMED, cards=[c["id"] for c in ends])
         for c in ends:
             self._end_card(db, now, c, message)
         return [c["id"] for c in ends]
+
+    def _targets(self, db, message, task):
+        """These words were aimed at this work by how they were sent, never by what they say: the work named beside the box or on its page, or a reply to a
+        message of it, a notice as well, that is no question. A reply to a question is talk to that question, not aimed at a result; it is no answer to it
+        either, and may end it unanswered (`_aim`)."""
+        if message["task"]:
+            return message["task"] == task
+        parent = db.execute("SELECT p.task,q.kind FROM reply_edges r JOIN messages p ON p.id=r.parent LEFT JOIN contacts q ON q.id=p.contact WHERE r.message=?",
+                            (message["id"],)).fetchone()
+        return bool(parent) and parent["kind"] != "question" and parent["task"] == task
 
     def _talked_of(self, db, chat):
         """The tasks with a card that ended there and with nothing asked since: what is said next may well be about them."""
@@ -132,8 +146,6 @@ class Cards:
             return
         t = self.s._task(db, card["task"])
         self.s._log(db, now, SYSTEM, f"T-{t['id']}", EXPIRED, t["turn"], **said, request=card["kind"], text=OVER)
-        if card["kind"] == "review":
-            self._rest(db, t)
 
     def _read_all(self, db, me, chat):
         """Asking anew what somebody ended by talking on: not past words the assistant did not fetch yet."""

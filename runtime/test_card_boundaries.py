@@ -3,6 +3,7 @@
 from store import Refused
 from test_cards import CardCase
 import test_contracts as ct
+from test_chat import ended_as_before
 
 
 class Boundaries(CardCase):
@@ -10,24 +11,58 @@ class Boundaries(CardCase):
         return self.c.propose("elm", t, "게시", ["yes", "no"], "", "범위", kind)["decision"]["id"]
 
     def test_h1_legacy_same_second(self):
-        for kind in ("decision", "question", "review"):
+        """A page that names no card, pressed in the second of the words. A result's card is in the two tests below: words no longer end it."""
+        for kind in ("decision", "question"):
             with self.subTest(kind):
                 h = self.c.open("elm", kind)["id"]
                 t = self.work(kind, h)
                 if kind == "decision":
                     d = self.decision(t, "permission")
                     press = lambda: self.c.decide(d, "yes")
-                elif kind == "question":
+                else:
                     q = self.c.contact("elm", "question", "방식", "어떻게?", t)["contact"]
                     press = lambda: self.c.answer(q, "이렇게")
-                else:
-                    self.c.done("elm", t, 1, "completed", "결과")
-                    press = lambda: self.c.act(t, 2, "accept")
                 before = self.facts(t)
                 self.c.say(h, "잠깐")
                 with self.assertRaises(Refused):
                     press()
                 self.assertEqual(self.facts(t), before)
+
+    def reviewed(self, title):
+        h = self.c.open("elm", title)["id"]
+        t = self.work(title, h)
+        self.c.done("elm", t, 1, "completed", "결과")
+        return h, t
+
+    def test_h1_legacy_same_second_words_put_on_a_result_are_confirmed_first(self):
+        for how in ("on the box", "a reply to the report", "ended as before"):
+            with self.subTest(how):
+                h, t = self.reviewed(how)
+                if how == "on the box":
+                    self.c.say(h, "잠깐", task=t)
+                elif how == "a reply to the report":
+                    self.c.say(h, "잠깐", reply_to=self.c.show(h)["messages"][-1]["id"])
+                else:
+                    self.c.say(h, "잠깐")
+                    ended_as_before(self.c, t)
+                before = self.facts(t)
+                with self.assertRaises(Refused):
+                    self.c.act(t, 2, "accept")
+                self.assertEqual(self.facts(t), before)
+
+    def test_h1_legacy_same_second_general_words_leave_the_result(self):
+        """Before, any words with one thing waiting ended its card, so this press was refused. Now only what the user put on the work is confirmed
+        first; other words are not judged by what they say, and the button works. A turn or a card that is past is still refused."""
+        h, t = self.reviewed("일반")
+        first = self.c.task(t)["review_card"]
+        self.c.say(h, "잠깐")
+        with self.assertRaises(Refused):
+            self.c.act(t, 1, "accept")  # the turn before the result
+        with self.assertRaises(Refused):
+            self.c.act(t, 2, "accept", card="R-1.0")
+        self.assertEqual((self.s.get(t)["state"], self.c.task(t)["review_card"]), ("open", first))
+        self.c.act(t, 2, "accept")
+        self.assertEqual(self.s.get(t)["result"], "accepted")
 
     def test_h2_unknown_decision(self):
         t = self.work()
@@ -219,24 +254,47 @@ class Narrowed(CardCase):
         self.assertEqual(self.s.get(t)["result"], "completed")
 
     def test_h7_a_reply_to_the_answer_about_another_result(self):
-        for deep in (0, 1, 3):
-            with self.subTest(deep):
-                h = self.c.open("elm", f"갈래 {deep}")["id"]
-                a = self.work("가", h)
-                self.tell(a, summary="결과", evidence=["근거"])
-                b = self.work("나", h)
-                self.c.done("elm", b, 1, "completed", "결과", ["근거"])
-                self.now += 60
-                m, ended = self.words("이건 왜?", h, cards=[self.cards(h)["review"]])
-                self.assertTrue(ended)
-                for i in range(deep + 1):
-                    self.answer(m, chat=h)
-                    said = self.c.show(h)["messages"][-1]["id"]
-                    m = self.words("그러면 고쳐 줘" if i == deep else "그래서?", h, reply_to=said, cards=[])[0]
-                self.assertNotIn(a, [x["task"] for x in self.c.read(h, me="elm").get("can_go_on", {}).get("tasks", [])])
-                with self.assertRaises(Refused):
-                    self.revised(a, m, h)
-                self.assertEqual(self.s.get(a)["state"], "closed")
+        """Talk about the result that waits never reopens the one before it. The card of that result stays (words no longer end it); in records from
+        before it had ended, and the thread must lead no further there either."""
+        for ended_before in (False, True):
+            for deep in (0, 1, 3):
+                with self.subTest(deep, ended_before=ended_before):
+                    h = self.c.open("elm", f"갈래 {deep} {ended_before}")["id"]
+                    a = self.work("가", h)
+                    self.tell(a, summary="결과", evidence=["근거"])
+                    b = self.work("나", h)
+                    self.c.done("elm", b, 1, "completed", "결과", ["근거"])
+                    self.now += 60
+                    card = self.cards(h)["review"]
+                    m, ended = self.words("이건 왜?", h, cards=[card])
+                    self.assertEqual((ended, self.cards(h).get("review")), ([], card))
+                    if ended_before:
+                        ended_as_before(self.c, b, m)
+                    for i in range(deep + 1):
+                        self.answer(m, chat=h)
+                        said = self.c.show(h)["messages"][-1]["id"]
+                        m = self.words("그러면 고쳐 줘" if i == deep else "그래서?", h, reply_to=said, cards=[])[0]
+                    self.assertNotIn(a, [x["task"] for x in self.c.read(h, me="elm").get("can_go_on", {}).get("tasks", [])])
+                    with self.assertRaises(Refused):
+                        self.revised(a, m, h)
+                    self.assertEqual(self.s.get(a)["state"], "closed")
+                    self.revised(b, m, h)  # the same words are about the result that waits, for its assistant to take up
+                    self.assertEqual((self.s.get(b)["holder"], self.s.get(a)["state"]), ("elm", "closed"))
+
+    def test_h7_an_objection_put_on_the_older_result_is_not_taken_for_the_one_that_waits(self):
+        h = self.c.open("elm", "명시한 이의")["id"]
+        a = self.work("가", h)
+        self.tell(a, summary="결과", evidence=["근거"])
+        b = self.work("나", h)
+        self.c.done("elm", b, 1, "completed", "결과", ["근거"])
+        self.now += 60
+        card = self.cards(h)["review"]
+        m = self.words("그러면 고쳐 줘", h, task=a, cards=[])[0]
+        with self.assertRaises(Refused):
+            self.revised(b, m, h)
+        self.assertEqual((self.cards(h)["review"], self.s.get(b)["turn"]), (card, 2))
+        self.assertTrue(self.revised(a, m, h)["reopened"])
+        self.assertEqual(self.cards(h)["review"], card)
 
     def test_a_page_that_names_no_cards_ends_them_as_before_and_one_that_names_none_ends_none(self):
         for cards, status in ((None, "expired"), ([], "open")):

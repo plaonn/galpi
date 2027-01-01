@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 from mcp.server.fastmcp import FastMCP
 
 from store import USER
+from test_chat import ended_as_before
 from test_inbox_order import Tool
 from test_steps import ADD
 from test_store import HOUR
@@ -115,6 +116,8 @@ class Acts(ViewCase):
         self.assertEqual(([(i["ref"], i["on"]) for i in self.items("wait")], self.items("do")), ([(task, "user")], []))
         _, talk = self.say("이 부분은 왜 이래?", chat=self.branch)
         self.c.reply("elm", self.branch, [talk], "이래서요.", "answered")
+        self.assertEqual(self.items("do"), [])  # a question leaves the card: nothing is asked again
+        ended_as_before(self.c, task, talk)
         self.assertEqual(self.acts(), [(task, "ask_again")])
 
     def test_tracking_and_watches_wait_until_their_time_and_are_then_looked_at(self):

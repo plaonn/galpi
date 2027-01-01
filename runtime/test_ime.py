@@ -5,6 +5,7 @@ it is only the box, its selection and what a key with the code 229 does. Needs w
 """
 
 import unittest
+from test_chat import ended_as_before
 
 from test_ui import Page, sync_playwright
 
@@ -172,6 +173,7 @@ class Composing(Writing):
         page.evaluate(HOLD, card.locator("textarea").get_attribute("data-key"))
         compose("ㄷ")
         self.c.say("H-1", "잠깐", cards=[old])
+        ended_as_before(self.c, task)
         self.c.act(task, 2, "review_again")
         self.assertNotEqual(old, self.c.task(task)["review_card"])
         page.evaluate("() => refresh(true)")
