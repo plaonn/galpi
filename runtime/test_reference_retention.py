@@ -49,3 +49,31 @@ class Retention(test_reference_lookup.References):
         self.c.hide("elm", False)
         page.evaluate("() => refresh()")
         page.locator(f'a[href="/{self.watch}"]').first.wait_for()
+
+    def test_reply_during_pending_refresh_keeps_resolved_title(self):
+        self.say(f"새로 읽는 중 참조 #{self.watch}")
+        chrome = self.browser
+        for kind in ("chromium", "webkit"):
+            self.browser = chrome if kind == "chromium" else self.play.webkit.launch()
+            if kind == "webkit": self.addCleanup(self.browser.close)
+            page = self.screen(344, 800)
+            link = page.locator(f'.bubble a[href="/{self.watch}"]').last
+            link.wait_for()
+            page.wait_for_function("() => underway === 0")
+            page.evaluate("""() => { const real = window.fetch.bind(window);
+              const gate = new Promise(resolve => { window.releaseReferenceRefresh = resolve; });
+              window.beforeReferenceTurn = turn;
+              window.fetch = (path, opts) => typeof path === 'string' &&
+                (path.startsWith('/api/state') || path.startsWith('/api/chats/H-1'))
+                ? gate.then(() => real(path, opts)) : real(path, opts);
+              refresh(true); }""")
+            page.wait_for_function("() => turn > beforeReferenceTurn && writtenLookup?.turn < turn")
+            page.evaluate("""() => { const m = current.messages.find(x => x.text.includes('새로 읽는 중 참조'));
+              selectReply(current.chat.id, m); }""")
+            self.assertEqual(link.count(), 1, kind)
+            page.get_by_role("button", name="답장 취소").click()
+            self.assertEqual(link.count(), 1, kind)
+            page.evaluate("async () => { releaseReferenceRefresh(); await newest; }")
+            self.assertEqual(link.inner_text(), "같은 비서 추적", kind)
+            page.context.close()
+        self.browser = chrome

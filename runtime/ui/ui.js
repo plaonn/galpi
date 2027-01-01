@@ -2957,7 +2957,7 @@ function indexWrittenRefs(data) {
     if (t.id === id && t.worker === owner && /^T-[1-9]\d*$/.test(id) && typeof t.title === "string" && t.title)
       refs.set(id, { title: t.title, href: taskHash(id) });
   }
-  if (writtenLookup?.data === data && writtenLookup.turn === turn)
+  if (writtenLookup?.data === data)
     for (const [id, value] of writtenLookup.refs) refs.set(id, value);
   return refs;
 }
