@@ -7,7 +7,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from chat import Chats, promises
+from chat import Chats
 from store import Refused
 from test_chat import ChatCase
 import test_ui
@@ -520,17 +520,21 @@ class Warnings(ChatCase):
 
     def test_shadow_language_cannot_authorize_or_block(self):
         for text in ("I'll send it.", "내일 전달"):
-            self.assertFalse(promises(text))
             self.promise(text=text)
         self.assertEqual(self.c.warnings("elm")["total"], 2)
         h, m = self.say("문법")
         out = self.c.reply("elm", h, [m], "저녁에 알려드릴게요.", "answered", contract=NONE)
-        self.assertIn("hint", out)
+        self.assertNotIn("hint", out)
         self.assertEqual(self.c.warnings("elm")["total"], 2)
 
     def test_legacy_warning_cannot_borrow_typed_evidence(self):
         h, original = self.say("설명")
         self.c.reply("elm", h, [original], "저녁에 알려드릴게요.", "answered", nothing_left=True)
+        ident = self.c.show(h)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (ident,))
+            db.commit()
+        self.c.flag(ident)
         w = self.c.warnings("elm")["warnings"][0]["message"]
         _, m = self.say("별도 요청")
         t = self.c.register("elm", [m], "다른 일", "별도", "기준", "elm", next_check=self.at(2),

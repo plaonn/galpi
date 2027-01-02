@@ -469,19 +469,44 @@ class Live(unittest.TestCase):
         for line in ("taking으로 따로 맡지 말고", "갈피의 기록(작업, 대화)을 닫은 것은 따로입니다", "비서는 change_chat으로 보관하거나 다시 열 수 없습니다"):
             self.assertIn(line, said)
 
+    def test_diagnostic_responsibility_over_mcp(self):
+        client = self.browser()
+        before = self.ok("elm", "my_warnings")["total"]
+        other_before = self.ok("lark", "my_warnings")["total"]
+        source = self.ok("elm", "open_chat", title="합성 경고 진입점")["id"]
+        for text, extra in (("운영 원칙을 지키겠습니다.", {}), ("다른 일 후에 알려드릴게요.", {"nothing_left": True}),
+                            ("이미 결과를 보냈습니다.", {"contract": {"v": 1, "responsibility": "none"}})):
+            response = client.post("/api/say/" + source, headers={"Origin": self.url}, json={"text": "확인"})
+            self.assertEqual(response.status_code, 200)
+            mid = self.ok("elm", "read_chat", chat=source)["waiting"][-1]["id"]
+            reply = self.ok("elm", "reply", chat=source, messages=[mid], text=text, result="answered", **extra)
+            self.assertNotIn("flagged", reply)
+            self.assertNotIn("hint", reply)
+        self.assertEqual(self.ok("elm", "my_warnings")["total"], before)
+        response = client.post("/api/say/" + source, headers={"Origin": self.url}, json={"text": "전달"})
+        self.assertEqual(response.status_code, 200)
+        mid = self.ok("elm", "read_chat", chat=source)["waiting"][-1]["id"]
+        reply = self.ok("elm", "reply", chat=source, messages=[mid], text="결과", result="answered", contract={"v": 1, "responsibility": "deliver"})
+        self.assertIn("flagged", reply)
+        self.assertEqual(self.ok("elm", "my_warnings")["total"], before + 1)
+        self.assertEqual(self.ok("lark", "my_warnings")["total"], other_before)
+        self.assertTrue(self.call("lark", ("read_chat", {"chat": source}))[0].isError)
+
     def test_warning_direct_child_over_mcp(self):
         client = self.browser()
         source = self.ok("elm", "open_chat", title="도면 질의")["id"]
         self.assertEqual(client.post("/api/say/" + source, headers={"Origin": self.url}, json={"text": "도면 확인"}).status_code, 200)
         m = self.ok("elm", "read_chat", chat=source)["waiting"][-1]["id"]
-        warning = self.ok("elm", "reply", chat=source, messages=[m], result="answered", nothing_left=True,
+        warning = self.ok("elm", "reply", chat=source, messages=[m], result="answered", contract={"v": 1, "responsibility": "deliver"},
                           text="‘청록 도면’ 갈래에서 결과를 알려드릴게요.")["flagged"]["message"]
         child = self.ok("elm", "open_chat", title="청록 도면", message=warning)["id"]
-        self.ok("elm", "contact_user", kind="notice", about="청록 도면", chat=child, text="청록 도면 검토 완료")
-        proof = self.ok("elm", "read_chat", chat=child)["recent"][-1]["id"]
+        delivery = self.ok("elm", "contact_user", kind="notice", about="청록 도면", chat=child, text="청록 도면 검토 완료",
+                           contract={"v": 1, "responsibility": "delivered", "warning": warning})
+        proof = delivery["message"]
         self.assertTrue(self.call("elm", ("change_chat", {"chat": child, "archived": True}))[0].isError)
         self.assertEqual(client.post("/api/chats/" + child, headers={"Origin": self.url}, json={"archived": True}).status_code, 200)
-        args = dict(message=warning, seen=m, how="done", reason="검토 결과 전달", said=proof)
+        args = dict(message=warning, seen=m, how="done", reason="검토 결과 전달", said=proof,
+                    contract={"v": 1, "revision": 0, "event": delivery["event"]})
         self.assertTrue(self.call("lark", ("settle_warning", args))[0].isError)
         out = self.ok("elm", "settle_warning", **args)
         self.assertEqual((out["chat"], out["message"], out["result_chat"], out["said"]), (source, warning, child, proof))
@@ -495,15 +520,15 @@ class Live(unittest.TestCase):
         source = self.ok("elm", "open_chat", title="이름 질의")["id"]
         self.assertEqual(client.post("/api/say/" + source, headers={"Origin": self.url}, json={"text": "확인해 줘"}).status_code, 200)
         m = self.ok("elm", "read_chat", chat=source)["waiting"][-1]["id"]
-        warning = self.ok("elm", "reply", chat=source, messages=[m], result="answered", nothing_left=True, text="‘좋아’ 갈래에서 결과를 알려드릴게요.")["flagged"]["message"]
-        for contract, cleared in ((None, False), ({"v": 1, "source": "assistant"}, True)):
+        warning = self.ok("elm", "reply", chat=source, messages=[m], result="answered", contract={"v": 1, "responsibility": "deliver"}, text="‘좋아’ 갈래에서 결과를 알려드릴게요.")["flagged"]["message"]
+        for contract in (None, {"v": 1, "source": "assistant"}):
             with self.subTest(contract=contract):
                 child = self.ok("elm", "open_chat", title="좋아", message=warning, **({"contract": contract} if contract else {}))["id"]
                 self.ok("elm", "contact_user", kind="notice", about="이름", chat=child, text="좋아 확인을 완료했습니다.", repeat_reason="새 근거")
                 proof = self.ok("elm", "read_chat", chat=child)["recent"][-1]["id"]
                 self.assertEqual(client.get("/api/chats/" + child).json()["chat"]["title"], "좋아")
                 args = dict(message=warning, seen=m, how="done", reason="전달", said=proof)
-                self.assertEqual(self.call("elm", ("settle_warning", args))[0].isError, not cleared)
+                self.assertTrue(self.call("elm", ("settle_warning", args))[0].isError)
 
     def test_record_history_keeps_the_old_conversation_from_a_successor(self):
         client = self.browser()
@@ -664,14 +689,14 @@ class Live(unittest.TestCase):
         self.assertEqual(hidden(), [])
 
     def test_an_assistant_that_only_promises_is_seen_through_the_whole_way(self):
-        """The reason this exists: over MCP, words alone are delivered with a warning the user sees, and a taken task that is not done shows as stuck."""
+        """An explicit delivery responsibility warns, and a taken task that is not done shows as stuck."""
         client = self.browser()
         send = lambda path, **data: client.post("/api/" + path, json=data, headers={"Origin": self.url})
         home = next(c["id"] for c in client.get("/api/state").json()["chats"] if c["who"] == "elm" and c["base"])
         self.assertEqual(send("say/" + home, text="정산 왜 늦는지 봐 줘").status_code, 200)
         self.assertIn(home, [c["chat"] for c in self.ok("elm", "inbox")["chats"]])
         m = self.ok("elm", "read_chat", chat=home)["waiting"][-1]["id"]
-        words = self.ok("elm", "reply", chat=home, messages=[m], result="answered", text="네, 확인해서 알려드릴게요.")
+        words = self.ok("elm", "reply", chat=home, messages=[m], result="answered", text="네, 확인해서 알려드릴게요.", contract={"v": 1, "responsibility": "deliver"})
         self.assertIn("flagged", words)
         self.assertIn("words", [i["kind"] for i in client.get("/api/state").json()["stalled"]])
         self.assertEqual(send("say/" + home, text="그럼 맡아서 봐 줘").status_code, 200)

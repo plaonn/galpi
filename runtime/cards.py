@@ -116,9 +116,22 @@ class Cards:
         either, and may end it unanswered (`_aim`)."""
         if message["task"]:
             return message["task"] == task
-        parent = db.execute("SELECT p.task,q.kind FROM reply_edges r JOIN messages p ON p.id=r.parent LEFT JOIN contacts q ON q.id=p.contact WHERE r.message=?",
+        parent = db.execute("SELECT p.id,p.chat,p.sender,p.task,q.kind FROM reply_edges r JOIN messages p ON p.id=r.parent LEFT JOIN contacts q ON q.id=p.contact WHERE r.message=?",
                             (message["id"],)).fetchone()
-        return bool(parent) and parent["kind"] != "question" and parent["task"] == task
+        if not parent or parent["kind"] == "question":
+            return False
+        if parent["task"] is not None:
+            return parent["task"] == task
+        # Legacy untagged answers may carry an explicit work association in their
+        # recorded sources. All sources, including button messages, must agree.
+        # Missing or mixed provenance never picks one work from the others.
+        if parent["sender"] in (USER, SYSTEM) or parent["chat"] != message["chat"]:
+            return False
+        sources = db.execute("""SELECT m.task,m.chat,m.sender FROM reply_sources r
+                              JOIN messages m ON m.id=r.parent WHERE r.message=?""",
+                             (parent["id"],)).fetchall()
+        return bool(sources) and all(s["task"] == task and s["chat"] == parent["chat"]
+                                     and s["sender"] == USER for s in sources)
 
     def _talked_of(self, db, chat):
         """The tasks with a card that ended there and with nothing asked since: what is said next may well be about them."""

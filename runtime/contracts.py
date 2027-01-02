@@ -147,11 +147,14 @@ MOVED_LATE = "대화를 옮긴 작업의 후행 결과는 검수하세요."
 # What changes who does a task, or whose it is, after it was taken on.
 HANDED = ("다시 맡김", "승계", "내 일로 바꿈", "이전 작업 대체")
 
-# Only structural obligations can affect a report. Legacy hints about new
-# wording do not participate, even indirectly via a typed delivery proof.
-BLOCKING_WARNING = """(m.loose AND (m.id<=(SELECT through_message FROM review_epoch) OR
-    EXISTS(SELECT 1 FROM events WHERE ref='message-'||m.id AND action='메시지 계약') OR
-    EXISTS(SELECT 1 FROM loose_log WHERE message=m.id AND how='again')))"""
+# A bare loose bit does not establish explicit responsibility. Use the same
+# structural classification for display and report protection, so an inferred
+# row cannot silently block a report while absent from the diagnostic view.
+ACTIVE_WARNING = """(m.loose AND (
+    EXISTS(SELECT 1 FROM events e WHERE e.ref='message-'||m.id AND e.action='메시지 계약'
+           AND json_extract(e.data,'$.contract.responsibility') IN ('deliver','archive')) OR
+    EXISTS(SELECT 1 FROM loose_log l WHERE l.message=m.id AND l.how='again' AND l.actor='user')))"""
+BLOCKING_WARNING = ACTIVE_WARNING
 
 
 class Contracts:

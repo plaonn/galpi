@@ -38,6 +38,61 @@ class Words(CardCase):
         self.stands(t, card)
         self.c.act(t, 2, "accept", card=card, despite=[])
 
+    def test_reply_to_legacy_untagged_answer_to_one_named_work_holds_review(self):
+        t, card = self.review("first")
+        other, two = self.review("second")
+        first = self.words("What is the evidence?", task=t)[0]
+        self.answer(first)
+        m = self.words("Please check the table again", reply_to=self.last(), cards=[])[0]
+        self.stands(t, card, [m])
+        self.stands(other, two)
+        self.refused("수락하지 않았습니다", self.c.act, t, 2, "accept", card=card, despite=[])
+        self.take_back(t, m)
+        self.assertEqual(self.facts(t)["holder"], "elm")
+        self.stands(other, two)
+
+    def test_untagged_answer_to_two_named_words_of_same_work_holds_review(self):
+        t, card = self.review("first")
+        other, two = self.review("second")
+        first = self.words("Evidence?", task=t)[0]
+        second = self.words("Source?", task=t)[0]
+        self.answer(first, second)
+        m = self.words("Please check again", reply_to=self.last(), cards=[])[0]
+        self.stands(t, card, [m])
+        self.stands(other, two)
+        self.refused("수락하지 않았습니다", self.c.act, t, 2, "accept", card=card, despite=[])
+        self.c.act(t, 2, "accept", card=card, despite=[m])
+
+    def test_untagged_answer_to_mixed_work_sources_is_not_a_single_target(self):
+        a, one = self.review("first")
+        b, two = self.review("second")
+        first = self.words("Evidence?", task=a)[0]
+        second = self.words("Source?", task=b)[0]
+        self.answer(first, second)
+        self.words("Please check again", reply_to=self.last(), cards=[])
+        self.stands(a, one)
+        self.stands(b, two)
+
+    def test_untagged_answer_to_decision_keeps_unrelated_review_unchanged(self):
+        t, card = self.review("first")
+        other = self.work("second")
+        d = self.c.propose("elm", other, "Color", ["Blue", "Green"], "", "Choice", "choice")["decision"]["id"]
+        self.c.decide(d, "Blue", 1 << 40)
+        self.answer(self.last())
+        m = self.words("Please check again", reply_to=self.last(), cards=[])[0]
+        self.not_about(t, card, m)
+
+    def test_untagged_answer_to_named_word_and_other_decision_stays_mixed(self):
+        t, card = self.review("first")
+        other = self.work("second")
+        d = self.c.propose("elm", other, "Color", ["Blue", "Green"], "", "Choice", "choice")["decision"]["id"]
+        self.c.decide(d, "Blue", 1 << 40)
+        button = self.last()
+        first = self.words("Evidence?", task=t, cards=[])[0]
+        self.answer(first, button)
+        self.words("Please check again", reply_to=self.last(), cards=[])
+        self.stands(t, card)
+
     def test_confirmed_acceptance_covers_only_the_words_that_were_shown(self):
         t, card = self.review()
         first = self.words("색은 왜 이래?", task=t)[0]

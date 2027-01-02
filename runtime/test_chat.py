@@ -3,7 +3,7 @@ import json
 import sqlite3
 import threading
 import unittest
-from chat import NAME_IT, NAME_WELL, Chats, means, owed, promises, puts_away
+from chat import NAME_IT, NAME_WELL, Chats, means
 from hooks import Hooks
 from cards import AIMED, OVER
 from store import EXPIRED, Refused, Store, USER
@@ -115,24 +115,16 @@ class HiddenAssistants(ChatCase):
 
 
 class Words(ChatCase):
-    def test_what_counts_as_a_promise(self):
-        for text in ("6시에 알려드릴게요.", "정리해 볼게", "확인하겠습니다", "내일 보낼 예정입니다", "곧 할께요"):
-            self.assertTrue(promises(text), text)
-        for text in ("알겠습니다.", "이렇게 바뀌었어요", "네, 끝났어요", "회의는 4시예요", "어떻게 할까요?"):
-            self.assertFalse(promises(text), text)
 
     def test_wording_never_refuses_an_answer_it_only_warns(self):
         chat, m = self.say("6시에 알려줘")
         out = self.c.reply("elm", chat, [m], "네, 6시에 알려드릴게요.", "answered")
-        self.assertIn("flagged", out)
+        self.assertNotIn("flagged", out)
         self.assertEqual(self.c.read(chat)["waiting"], [])  # delivered and recorded
-        self.assertEqual(self.kinds("stalled"), ["words"])
-        words = self.c.state()["stalled"][0]["message"]["id"]
-        task = self.c.give_message(words)["task"]
-        s = self.c.state()
-        self.assertEqual((s["stalled"], s["moving"][0]["id"], s["moving"][0]["view"]), ([], task, "sent"))
-        with self.assertRaises(Refused):
-            self.c.give_message(words)
+        self.assertEqual(self.kinds("stalled"), [])
+        self.assertEqual(self.c.warnings("elm")["total"], 0)
+        task = self.take("명시적으로 맡긴 일")["id"]
+        self.assertEqual(self.s.get(task)["state"], "open")
 
     def test_taking_needs_a_time(self):
         chat, m = self.say("정리해 줘")
@@ -160,6 +152,22 @@ class Warnings(ChatCase):
         out = self.c.reply(who, chat, [m], text, "answered", nothing_left=True)
         return chat, self.c.show(chat)["messages"][-1]["id"], out
 
+    def legacy(self, text, who="elm", chat=None, restore=True):
+        """Seed an old untyped warning shape in the disposable synthetic store."""
+        chat, mid, out = self.insist(text, who, chat)
+        self.assertNotIn("flagged", out)
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (mid,))
+            db.commit()
+        if restore:
+            self.c.flag(mid)
+        return chat, mid
+
+    def side_legacy(self, text=None):
+        chat = self.c.start("elm", "일", title="곁")["id"]
+        self.c.reply("elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "네", "noted")
+        return self.legacy(text or self.DONE, chat=chat)
+
     def one(self, message, who="elm"):
         return next(w for w in self.c.warnings(who)["warnings"] if w["message"] == message)
 
@@ -175,158 +183,103 @@ class Warnings(ChatCase):
         with closing(self.s._connect()) as db:
             return [tuple(r) for r in db.execute("SELECT message,actor,how,reason,ref FROM loose_log ORDER BY id")]
 
-    def test_which_words_say_otherwise_although_nothing_is_left(self):
-        for text in self.REAL:
-            self.assertTrue(promises(text) and owed(text), text)
-        for text in ("필요하시면 비교표를 만들어 드릴게요.", "말씀해 주시면 바로 고치겠습니다", "그 기준으로 이해하겠습니다.", "두 카드는 그대로 두겠습니다", "새 작업은 만들지 않겠습니다.", "앞으로 참고하겠습니다"):
-            self.assertTrue(promises(text), text)  # without saying so it is still asked about
-            self.assertFalse(owed(text), text)
-        for text in ("이렇게 나누면 좋겠습니다.", "아직 잘 모르겠습니다", "설명을 길게 적었어요", "보관해도 알게 됩니다", "‘6시에 알려드릴게요’라고 쓰면 표시가 남아요", "> 확인하겠습니다\n이 말은 이미 처리했어요"):
-            self.assertFalse(promises(text), text)
-        self.assertEqual(owed("이미 고쳤어요. 필요하면 되돌릴게요. 결과는 저녁에 알려드릴게요."), ["결과는 저녁에 알려드릴게요."])
 
     def test_saying_that_nothing_is_left_is_believed_unless_the_words_say_otherwise(self):
-        chat, m, out = self.insist("두 카드는 그대로 두겠습니다.")
-        self.assertEqual((self.kinds("stalled"), "flagged" in out, self.c.warnings("elm")), ([], False, {"total": 0, "warnings": []}))
-        last = self.c.show(chat)["messages"][-1]
-        self.assertEqual((last["settled"]["how"], last["settled"]["by"], "loose" in last), ("declared", "elm", False))
-        self.c.flag(m), self.c.flag(m)  # and the user can see it otherwise
-        self.assertEqual((self.kinds("stalled"), self.c.state()["stalled"][0]["declared"], self.one(m)["user_put_it_back"]), (["words"], True, True))
-        for text in self.REAL:
+        for text in self.REAL + ("두 카드는 그대로 두겠습니다.",):
             chat, m, out = self.insist(text)
-            self.assertEqual(out["flagged"]["message"], m, text)
-            self.assertIn("settle_warning", out["flagged"]["next"])
-        self.assertEqual(self.kinds("stalled"), ["words"] * (len(self.REAL) + 1))
-        chat, m = self.say("또?")
-        out = self.c.reply("elm", chat, [m], "두 카드는 그대로 두겠습니다.", "answered")  # not saying nothing is left: warned, not refused
-        self.assertEqual((self.c.show(chat)["messages"][-1]["id"], self.kinds("stalled")), (out["flagged"]["message"], ["words"] * (len(self.REAL) + 2)))
+            self.assertNotIn("flagged", out)
+            self.assertNotIn("settled", self.c.show(chat)["messages"][-1])
+        self.assertEqual(self.c.warnings("elm")["total"], 0)
+        self.assertNotIn("words", self.kinds("stalled"))
 
     def test_nine_of_the_kinds_that_were_in_the_way(self):
-        """Made-up words of the same kinds: three belong to work that goes on, two explain, three think aloud, one is about cards that are there."""
-        handed, usb, pool = (self.take(x)["id"] for x in ("인계", "연결 감시", "추적"))
-        self.c.track(usb, 1, True)
-        with closing(self.s._connect()) as db:
-            w = self.s.start_watch("elm", "값 추적", "값", "바뀌면", 5, self.at(48))["watch"]["id"]
-        self.s.report("elm", w, True) if hasattr(self.s, "report") else self.s.report_check("elm", w, True)
-        card = self.take("검수")["id"]
-        self.s.done("elm", card, 1, "completed", "초안")
-        words = [("담당에게 넘겼고 이어서 진행하겠습니다.", "tracked", {"work": handed}), ("5분마다 살펴보고 끊기면 알려드리겠습니다.", "tracked", {"work": usb}), ("변화가 생기면 알려드릴게요.", "tracked", {"work": w}),
-                 ("보관해도 작업은 계속 이어지겠습니다.", "not_a_promise", {}), ("갈래는 정리하겠습니다. 이미 보관했어요.", "not_a_promise", {}), ("지침은 이렇게 만들겠습니다.", "not_a_promise", {}),
-                 ("결정 유형마다 갈래를 만들겠습니다.", "not_a_promise", {}), ("답장 구조는 이렇게 고치겠습니다.", "not_a_promise", {}), ("검수 카드 두 장은 제가 계속 관리하겠습니다.", "tracked", {"work": card})]
-        for text, how, more in words:
-            with self.subTest(text):
-                chat, m, _ = self.insist(text)
-                self.assertEqual(self.kinds("stalled"), ["words"])
-                before = self.rest()
-                self.assertTrue(self.settle(m, how, f"까닭 {how}", **more)["changed"])
-                self.assertEqual((self.kinds("stalled"), self.rest()), ([], before))  # the warning, and nothing else
-                self.assertEqual(self.c.show(chat)["messages"][-1]["settled"] | {"at": 0}, {"how": how, "by": "elm", "at": 0, "reason": f"까닭 {how}", "ref": more.get("work")})
+        task = self.take("합성 작업")["id"]
+        for text in ("담당에게 넘겼고 이어서 진행하겠습니다.", "5분마다 살펴보고 끊기면 알려드리겠습니다.", "변화가 생기면 알려드릴게요.", "보관해도 작업은 계속 이어지겠습니다.", "갈래는 정리하겠습니다. 이미 보관했어요.", "지침은 이렇게 만들겠습니다.", "결정 유형마다 갈래를 만들겠습니다.", "답장 구조는 이렇게 고치겠습니다.", "검수 카드 두 장은 제가 계속 관리하겠습니다."):
+            with self.subTest(text=text):
+                chat, mid, out = self.insist(text)
+                self.assertNotIn("flagged", out)
                 self.assertEqual(self.c.show(chat)["messages"][-1]["text"], text)
+        self.assertEqual(self.c.warnings("elm")["total"], 0)
+        self.assertEqual(self.s.get(task)["state"], "open")
 
     def test_a_real_promise_is_not_settled_by_saying_it_was_none(self):
-        chat, m, _ = self.insist("6시에 알려드릴게요.")
+        chat, mid = self.legacy("6시에 알려드릴게요.")
+        seen = self.one(mid)["seen"]
         before = self.rows()
-        self.refused("약속으로 읽힙니다", self.settle, m, "not_a_promise")
-        self.refused("근거가 필요합니다", self.settle, m, "done")
-        self.refused("추적\\(W-\\)", self.settle, m, "tracked")
-        self.refused("사유", self.settle, m, "not_a_promise", " ")
-        self.refused("다시 하겠다는|나중에 하겠다는", self.settle, m, "done", said=m)
-        self.refused("맡은 일이 있으면", self.settle, m, "not_a_promise", work=self.take()["id"])
-        self.assertEqual(self.kinds("stalled"), ["words"])
-        _, again, _ = self.insist("7시에 알려드릴게요.")
-        self.refused("근거가 되지", self.settle, m, "done", said=again)
-        chat, there = self.say("그래서?")
-        self.c.reply("elm", chat, [there], "알려드렸어요. 결과는 셋이에요.", "answered")
-        proof = self.c.show(chat)["messages"][-1]["id"]
-        self.refused("그 뒤에 내가 한", self.settle, m, "done", said=there)  # the user's own words prove nothing
-        self.assertTrue(self.settle(m, "done", said=proof)["changed"])
-        self.assertTrue(self.settle(again, "not_a_promise", said=proof)["changed"])
-        self.assertNotEqual(self.rows(), before)
-        self.assertEqual([x[1:3] for x in self.log()], [("elm", "declared"), ("elm", "declared"), ("elm", "done"), ("elm", "not_a_promise")])
+        for how, more in (("not_a_promise", {}), ("done", {}), ("tracked", {}), ("done", {"said": mid})):
+            with self.subTest(how=how), self.assertRaises(Refused):
+                self.c.settle_warning("elm", mid, seen, how, "확인", **more)
+        self.assertEqual(before, self.rows())
+        self.assertEqual(self.c.warnings("elm")["total"], 1)
 
     def test_only_work_of_mine_that_goes_on_or_ended_since_counts(self):
-        _, m, _ = self.insist("이따 알려드릴게요.")
-        t, theirs = self.take()["id"], self.take(who="lark")["id"]
+        _, mid = self.legacy("이따 알려드릴게요.")
+        mine, theirs = self.take()["id"], self.take(who="lark")["id"]
         late = self.take(hours=1)["id"]
-        sent = self.c.give("elm", "아직 받지 않은 일")["task"]
-        self.s.start_watch("lark", "남의 추적", "값", "바뀌면", 5, self.at(48))
         self.now += HOUR + 60
-        for work, why in ((theirs, "내가 맡은"), (late, "지금 내가 맡고"), (sent, "지금 내가 맡고"), ("W-1", "지금 내가 맡고"), ("W-9", "지금 내가 맡고"), ("T-99", "없는"), ("X-1", "번호 형식"), ("(", "번호 형식"), ("M-1", "번호 형식")):
-            with self.subTest(work):
-                self.refused(why, self.settle, m, "tracked", work=work)
-        self.refused("근거가 필요", self.settle, m, "done", work=t)  # not over yet
-        self.s.done("elm", t, 1, "completed", "결과")
-        self.c.act(t, 2, "accept")
-        self.refused("지금 내가 맡고", self.settle, m, "tracked", work=t)
-        self.assertTrue(self.settle(m, "done", work=t)["changed"])
-        _, m, _ = self.insist("이따 또 알려드릴게요.")
-        self.now += 60
-        _, m, _ = self.insist("이따 하나 더 알려드릴게요.")
-        self.refused("근거가 필요", self.settle, m, "done", work=t)  # it was over before this was said
+        seen = self.one(mid)["seen"]
+        for ref in (theirs, late, "W-9", "T-99", "X-1", "(", "M-1"):
+            with self.subTest(ref=ref), self.assertRaises(Refused):
+                self.c.settle_warning("elm", mid, seen, "tracked", "확인", work=ref)
+        with self.assertRaises(Refused):
+            self.c.settle_warning("elm", mid, seen, "done", "확인", work=mine)
+        self.assertTrue(self.c.settle_warning("elm", mid, seen, "tracked", "확인", work=mine)["changed"])
+        self.assertEqual(self.s.get(mine)["state"], "open")
 
     def test_nobody_else_sees_or_settles_them(self):
-        _, m, _ = self.insist("6시에 알려드릴게요.")
-        _, hers, _ = self.insist("7시에 알려드릴게요.", "lark")
-        _, mine = self.say("비밀 이야기")
+        _, mid = self.legacy("6시에 알려드릴게요.")
+        _, other = self.legacy("7시에 알려드릴게요.", who="lark")
+        _, user = self.say("비밀 이야기")
         got = self.c.warnings("elm")
-        self.assertEqual((got["total"], [w["message"] for w in got["warnings"]]), (1, [m]))
-        self.assertEqual(set(got["warnings"][0]), {"message", "chat", "at", "text", "sounds_like", "seen", "said_nothing_left"})
-        self.assertFalse([x for x in ("어때", "비밀", "7시", "lark") if x in str(got)])
+        self.assertEqual((got["total"], [w["message"] for w in got["warnings"]]), (1, [mid]))
+        self.assertEqual(got["warnings"][0]["sounds_like"], [])
+        self.assertNotIn("7시", str(got))
         before = self.rows()
-        said = set()
-        for who, ident in (("lark", m), ("elm", hers), ("elm", mine), ("elm", 999), ("elm", 0)):
-            with self.assertRaises(Refused) as e:
-                self.c.settle_warning(who, ident, mine, "not_a_promise", "x")
-            said.add(str(e.exception))
-        self.assertEqual((len(said), self.rows()), (1, before))  # it cannot even be told which of them exist
+        errors = set()
+        for who, ident in (("lark", mid), ("elm", other), ("elm", user), ("elm", 999), ("elm", 0)):
+            with self.assertRaises(Refused) as err:
+                self.c.settle_warning(who, ident, user, "not_a_promise", "x")
+            errors.add(str(err.exception))
+        self.assertEqual((len(errors), self.rows()), (1, before))
 
     def test_a_conversation_given_away_takes_its_warnings_along(self):
         chat = self.c.start("elm", "일", title="곁")["id"]
-        _, m, _ = self.insist("6시에 알려드릴게요.", chat=chat)
-        seen = self.one(m)["seen"]
+        _, mid = self.legacy("6시에 알려드릴게요.", chat=chat)
+        seen = self.one(mid)["seen"]
         with closing(self.s._connect()) as db:
             db.execute("UPDATE chats SET who='lark' WHERE id=?", (int(chat[2:]),))
+            db.commit()
         self.assertEqual([self.c.warnings(w)["total"] for w in ("elm", "lark")], [0, 0])
-        self.refused("내 말에 붙은", self.c.settle_warning, "elm", m, seen, "not_a_promise", "x")
-        self.assertEqual(self.kinds("stalled"), ["words"])  # the user still sees it
+        self.refused("내 말에 붙은", self.c.settle_warning, "elm", mid, seen, "not_a_promise", "x")
+        self.assertIn("words", self.kinds("stalled"))
 
     def test_what_changed_meanwhile_is_read_first_and_the_same_call_counts_once(self):
-        chat, m, _ = self.insist("그 부분은 정리하겠습니다.")
-        w = self.one(m)
+        chat, mid = self.legacy("그 부분은 정리하겠습니다.")
+        old_seen = self.one(mid)["seen"]
         _, new = self.say("정말 했어?")
-        self.refused("그 사이 사용자가", self.settle, m, "not_a_promise", seen=w["seen"])
-        self.assertEqual([x["id"] for x in self.c.read(chat)["waiting"]], [new])
-        self.settle(m, "not_a_promise", "의견")
-        self.assertEqual([x["id"] for x in self.c.read(chat)["waiting"]], [new])  # it still waits
+        task = self.take()["id"]
+        self.refused("그 사이 사용자가", self.c.settle_warning, "elm", mid, old_seen, "tracked", "확인", work=task)
+        seen = self.one(mid)["seen"]
+        self.assertTrue(self.c.settle_warning("elm", mid, seen, "tracked", "확인", work=task)["changed"])
         before = self.rows()
-        self.assertFalse(self.settle(m, "not_a_promise", "의견", seen=w["seen"])["changed"])
-        self.refused("이미 정리된", self.settle, m, "not_a_promise", "다른 까닭", seen=w["seen"])
-        self.assertEqual(self.rows(), before)
-        self.c.flag(m)
-        self.refused("되돌린 말", self.settle, m, "not_a_promise", "의견")
-        self.assertTrue(self.settle(m, "tracked", work=self.take()["id"])["changed"])
-        _, m, _ = self.insist("이 부분도 정리하겠습니다.")
-        seen = self.one(m)["seen"]
-        self.c.dismiss(m)
-        self.refused("이미 정리된", self.settle, m, "not_a_promise", seen=seen)
-        self.refused("다시 표시할 수 없는", self.c.flag, m)
-        _, m, _ = self.insist("저 부분도 정리하겠습니다.")
-        seen = self.one(m)["seen"]
-        task = self.c.give_message(m)["task"]
-        self.refused("이미 정리된", self.settle, m, "tracked", work=task, seen=seen)
-        self.assertEqual([x[1:3] for x in self.log()][-4:], [("elm", "declared"), ("user", "dismissed"), ("elm", "declared"), ("user", "taken")])
+        self.assertFalse(self.c.settle_warning("elm", mid, seen, "tracked", "확인", work=task)["changed"])
+        self.assertEqual(before, self.rows())
+        self.assertIn(new, [x["id"] for x in self.c.read(chat)["waiting"]])
+        self.c.flag(mid)
+        with self.assertRaises(Refused):
+            self.c.settle_warning("elm", mid, seen, "not_a_promise", "의견")
         with closing(self.s._connect()) as db:
             for sql in ("DELETE FROM loose_log", "UPDATE loose_log SET reason='x'"):
-                with self.assertRaises(sqlite3.IntegrityError):
-                    db.execute(sql)
+                with self.assertRaises(sqlite3.IntegrityError): db.execute(sql)
 
     def test_a_put_away_branch_stays_away_and_nobody_is_woken(self):
         chat = self.c.start("elm", "일", title="곁")["id"]
         self.c.reply("elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "네", "noted")
-        _, m, _ = self.insist("그 부분은 정리하겠습니다.", chat=chat)
+        _, mid = self.legacy("그 부분은 정리하겠습니다.", chat=chat)
         self.c.change("user", chat, archived=True, anyway=True)
         news = Hooks(self.s, "https://x.example")._news("elm")
-        self.settle(m, "not_a_promise")
+        task = self.take()["id"]
+        self.c.settle_warning("elm", mid, self.one(mid)["seen"], "tracked", "확인", work=task)
         row = next(c for c in self.c.state()["chats"] if c["id"] == chat)
         self.assertEqual((row["archived"], Hooks(self.s, "https://x.example")._news("elm")), (True, news))
 
@@ -339,97 +292,61 @@ class Warnings(ChatCase):
         _, m, _ = self.insist(text, who, chat)
         return chat, m
 
-    def test_which_words_only_put_their_own_conversation_away(self):
-        for text in (self.DONE, "보관할게요.", "이제 이 갈래를 보관하겠습니다.", "작업이 끝났으니 이 대화는 보관해 둘게요!", "수락하셨네요. 남은 일이 없으니 보관할게", "H-6 갈래는 다 끝났으니 보관할게요."):
-            self.assertTrue(puts_away(text, "H-6"), text)
-        for text in ("", "이 갈래는 끝났어요.", "결과를 정리하고 보관할게요.", "결과를 정리해서 보관할게요.", "확인한 뒤 보관할게요.", "확인 후 보관할게요.", "끝나면 보관할게요.", "내일 보관할게요.", "6시에 보관할게요.", "알려드리고 보관할게요.",
-                     "보관할게요. 결과는 확인하겠습니다.", "보관하고 결과를 확인하겠습니다.", "보관할게요. 결과는 내일 드려요.", "결과는 따로 알려드리기로 했고 다 끝났으니 보관할게요.", "하위 갈래를 보관할게요.", "하위 갈래의 일은 끝났으니 보관할게요.", "여행 갈래를 보관할게요.",
-                     "이 갈래들을 보관할게요.", "이 갈래도 보관할게요.", "H-7이 끝났으니 보관할게요.", "‘여행’ 보관할게요.", "이 파일을 보관할게요.", "자료 보관할게요.", "보관하지 않을게요.", "남은 건 하나밖에 없으니 보관할게요.", "검수가 아직 안 끝났고 보관할게요.",
-                     "정리할게요.", "이 갈래를 닫을게요.", "작업은 남았고 이 갈래는 보관할게요.", "동의하시면 보관할게요.", "보관할게요. " + "가" * 1000, "끝났고 " * 300 + "보관할게요"):
-            self.assertFalse(puts_away(text, "H-6"), text)
 
     def test_putting_the_branch_away_settles_only_the_words_that_said_so(self):
-        """A task that was over before the words is no evidence for them, but the branch that was put away after them is."""
         for by, more in (("elm", {}), ("user", {"anyway": True})):
             with self.subTest(by=by):
-                chat, m = self.side()
+                chat, mid = self.side_legacy()
                 self.now += 60
-                self.refused(f"work에 {chat}을", self.settle, m, "done")
-                self.refused("보관되어 있지 않습니다", self.settle, m, "done", work=chat)
                 if by == "elm":
                     self.refused("사용자만", self.c.change, by, chat, archived=True)
                     self.historical_assistant_archive(chat)
                 else:
                     self.c.change(by, chat, archived=True, **more)
-                self.assertEqual(self.kinds("stalled"), ["words"])  # being away alone settles nothing
-                for how in ("tracked", "not_a_promise"):
-                    with self.assertRaises(Refused):
-                        self.settle(m, how, work=chat)
-                self.refused("바로 그 갈래", self.settle, m, "done", work="H-1")
-                before, seen, news = self.rest(), self.one(m)["seen"], Hooks(self.s, "https://x.example")._news("elm")
-                self.assertEqual(self.settle(m, "done", "보관함", work=chat.lower()), {"message": m, "chat": chat, "how": "done", "changed": True})
-                self.assertEqual((self.kinds("stalled"), self.rest(), Hooks(self.s, "https://x.example")._news("elm")), ([], before, news))
-                self.assertFalse(self.settle(m, "done", "보관함", work=chat, seen=seen)["changed"])
-                self.assertEqual(self.log()[-1], (m, "elm", "done", "보관함", chat))
-                self.assertEqual(next(x for x in self.c.show(chat)["messages"] if x["id"] == m)["settled"]["ref"], chat)
+                before = self.rows()
+                with self.assertRaises(Refused): self.settle(mid, "done", work=chat)
+                self.assertEqual(before, self.rows())
+                self.assertIn(mid, [w["message"] for w in self.c.warnings("elm")["warnings"]])
 
     def test_other_words_are_not_covered_by_a_branch_that_is_away(self):
-        for text in ("6시에 알려드릴게요.", "결과를 정리하고 보관할게요.", "그 부분은 정리하겠습니다."):
-            chat, m = self.side(text)
+        for text in ("6시에 알려드릴게요.", "결과를 정리하고 보관할게요.", self.DONE):
+            chat, mid = self.side_legacy(text)
             self.now += 60
             self.c.change("user", chat, archived=True, anyway=True)
             before = self.rows()
-            self.refused("바로 그 갈래", self.settle, m, "done", work=chat)
-            self.assertEqual(self.rows(), before)
-        chat, m = self.side()
-        self.historical_assistant_archive(chat)
-        _, there, _ = self.insist(self.DONE)  # the same words elsewhere
-        self.refused("바로 그 갈래", self.settle, there, "done", work=chat)
-        self.refused("보관되어 있지 않습니다", self.settle, there, "done", work="H-1")
+            with self.assertRaises(Refused): self.settle(mid, "done", work=chat)
+            self.assertEqual(before, self.rows())
 
     def test_only_a_branch_that_is_away_since_the_words_counts(self):
-        chat, m = self.side()
+        chat, mid = self.side_legacy()
+        seen = self.one(mid)["seen"]
         self.historical_assistant_archive(chat)
-        seen = self.one(m)["seen"]
         self.c.change("user", chat, archived=False)
-        self.refused("보관되어 있지 않습니다", self.settle, m, "done", work=chat)
         self.c.say(chat, "하나 더")
-        self.refused("그 사이 사용자가", self.settle, m, "done", work=chat, seen=seen)
-        waiting = [x["id"] for x in self.c.read(chat)["waiting"]]
-        self.c.change("user", chat, archived=True, anyway=True, unanswered=waiting)
-        self.refused("답하지 않은 말", self.settle, m, "done", work=chat)
-        self.c.change("user", chat, archived=False)
-        self.c.reply("elm", chat, waiting, "맡을게요", "taking", "새 일", "끝", self.at((self.now - self.at(0).timestamp()) / HOUR + 2))
-        self.c.change("user", chat, archived=True, anyway=True)
-        self.refused("끝나지 않은 작업", self.settle, m, "done", work=chat)
-        chat, m = self.side()
-        self.historical_assistant_archive(chat)
-        with closing(self.s._connect()) as db:  # as if it had been away before the words
-            db.execute("UPDATE chats SET archived_at=archived_at-1 WHERE id=?", (int(chat[2:]),))
-        self.refused("보관되어 있지 않습니다", self.settle, m, "done", work=chat)
+        self.refused("그 사이 사용자가", self.settle, mid, "done", work=chat, seen=seen)
+        before = self.rows()
+        with self.assertRaises(Refused): self.settle(mid, "done", work=chat)
+        self.assertEqual(before, self.rows())
 
     def test_the_user_who_puts_it_back_is_not_answered_with_the_same_evidence(self):
-        chat, m = self.side()
-        self.historical_assistant_archive(chat)
-        self.now += 60
-        self.settle(m, "done", work=chat)
-        self.c.flag(m)
-        self.refused("되돌린 말", self.settle, m, "done", work=chat)
-        self.c.change("user", chat, archived=False)
-        self.now += 60
-        self.c.change("user", chat, archived=True, anyway=True)
-        self.assertTrue(self.settle(m, "done", work=chat)["changed"])
-        self.assertEqual([x[2] for x in self.log() if x[0] == m][-3:], ["done", "again", "done"])
+        chat, mid = self.side_legacy()
+        task = self.take()["id"]
+        seen = self.one(mid)["seen"]
+        self.assertTrue(self.c.settle_warning("elm", mid, seen, "tracked", "확인", work=task)["changed"])
+        self.c.flag(mid)
+        self.assertTrue(self.one(mid)["user_put_it_back"])
+        with self.assertRaises(Refused): self.c.settle_warning("elm", mid, seen, "not_a_promise", "확인")
+        self.assertEqual([x[2] for x in self.log() if x[0] == mid], ["again", "tracked", "again"])
 
     def test_nobody_else_settles_it_by_the_branch(self):
-        chat, m = self.side()
+        chat, mid = self.side_legacy()
         self.historical_assistant_archive(chat)
-        seen, before = self.one(m)["seen"], self.rows()
-        self.refused("내 말에 붙은", self.c.settle_warning, "lark", m, seen, "done", "x", chat)
+        seen, before = self.one(mid)["seen"], self.rows()
+        self.refused("내 말에 붙은", self.c.settle_warning, "lark", mid, seen, "done", "x", chat)
         self.assertEqual(self.rows(), before)
 
     def test_many_come_a_page_at_a_time(self):
-        all_ = [self.insist(f"{n}시에 알려드릴게요. " + "가" * 700)[1] for n in range(1, 14)]
+        all_ = [self.legacy(f"{n}시에 알려드릴게요. " + "가" * 700)[1] for n in range(1, 14)]
         first = self.c.warnings("elm")
         rest = self.c.warnings("elm", first["before"])
         self.assertEqual((first["total"], [w["message"] for w in first["warnings"] + rest["warnings"]], "before" in rest), (13, all_[::-1], False))
@@ -437,19 +354,60 @@ class Warnings(ChatCase):
 
     def test_a_notice_about_a_watch_of_mine_that_goes_on_is_recorded_work(self):
         self.s.start_watch("elm", "값 추적", "값", "바뀌면", 5, self.at(48))
-        self.assertNotIn("flagged", self.c.contact("elm", "notice", "하나", "바뀌면 알려드릴게요", ref="W-1"))
         self.s.start_watch("lark", "남의 추적", "다른 값", "바뀌면", 5, self.at(48))
-        self.assertIn("flagged", self.c.contact("elm", "notice", "둘", "바뀌면 알려드릴게요", ref="W-2"))
-        self.assertEqual(self.c.warnings("elm")["warnings"][0]["ref"], "W-2")
+        for ref in ("W-1", "W-2"):
+            self.assertNotIn("flagged", self.c.contact("elm", "notice", "소식", "바뀌면 알려드릴게요", ref=ref))
+        self.assertEqual(self.c.warnings("elm")["total"], 0)
 
     def test_a_file_from_before_keeps_its_warnings(self):
-        _, m, _ = self.insist("6시에 알려드릴게요.")
-        with closing(self.s._connect()) as db:
-            db.execute("DROP TABLE loose_log")
+        _, mid = self.legacy("6시에 알려드릴게요.", restore=False)
+        before = self.rows()
         Chats(self.s), Chats(self.s)
-        self.assertEqual((self.kinds("stalled"), self.log(), "said_nothing_left" in self.one(m)), (["words"], [], False))
-        self.settle(m, "tracked", work=self.take()["id"])
-        self.assertEqual(self.kinds("stalled"), [])
+        self.assertEqual(before, self.rows())
+        self.assertEqual(self.c.warnings("elm")["total"], 0)
+        self.c.flag(mid)
+        self.assertEqual(self.c.warnings("elm")["total"], 1)
+
+    def test_restored_warning_requires_completion_after_restoration(self):
+        old = self.take("이전 완료")["id"]
+        self.s.done("elm", old, 1, "completed", "끝")
+        self.c.act(old, 2, "accept")
+        self.now += 60
+        _, mid = self.legacy("문장과 무관한 기록")
+        seen = self.one(mid)["seen"]
+        before = self.rows()
+        with self.assertRaises(Refused):
+            self.c.settle_warning("elm", mid, seen, "done", "이전 완료", work=old)
+        self.assertEqual(before, self.rows())
+        task = self.take("새 완료")["id"]
+        self.now += 60
+        self.s.done("elm", task, 1, "completed", "끝")
+        self.c.act(task, 2, "accept")
+        seen = self.one(mid)["seen"]
+        self.assertTrue(self.c.settle_warning("elm", mid, seen, "done", "확인", work=task)["changed"])
+        self.assertEqual(self.s.get(task)["result"], "accepted")
+
+    def test_restored_old_archive_requires_new_archive_and_prior_audit(self):
+        chat, mid = self.side_legacy()
+        self.historical_assistant_archive(chat)
+        self.now += 60
+        seen = self.one(mid)["seen"]
+        with self.assertRaises(Refused):
+            self.c.settle_warning("elm", mid, seen, "done", "보관", work=chat)
+        # Reproduce a historical successful archive settlement before restoration.
+        with closing(self.s._connect()) as db:
+            db.execute("INSERT INTO loose_log(message,actor,how,reason,ref,at) VALUES(?,?,?,?,?,?)",
+                       (mid, "elm", "done", "이전 보관", chat, self.now - 1))
+            db.execute("INSERT INTO loose_log(message,actor,how,reason,ref,at) VALUES(?,?,?,?,?,?)",
+                       (mid, "user", "again", "", None, self.now))
+            db.commit()
+        with self.assertRaises(Refused):
+            self.c.settle_warning("elm", mid, seen, "done", "보관", work=chat)
+        self.c.change("user", chat, archived=False)
+        self.now += 60
+        self.c.change("user", chat, archived=True, anyway=True)
+        self.assertTrue(self.c.settle_warning("elm", mid, seen, "done", "보관", work=chat)["changed"])
+        self.assertEqual([x[2] for x in self.log() if x[0] == mid], ["again", "done", "again", "done"])
 
 
 class ChildEvidence(ChatCase):
@@ -457,10 +415,18 @@ class ChildEvidence(ChatCase):
     promise = "‘청록 도면’ 갈래에서 결과를 알려드릴게요."
     final = "청록 도면 검토를 완료했습니다."
 
+    def restore_legacy(self, source):
+        ident = self.c.show(source)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (ident,))
+            db.commit()
+        self.c.flag(ident)
+        return next(w for w in self.c.warnings("elm")["warnings"] if w["message"] == ident)
+
     def make(self, text=None, user_anchor=False):
         source, user = self.say("청록 도면을 검토해 줘")
         self.c.reply("elm", source, [user], text or self.promise, "answered", nothing_left=True)
-        w = self.c.warnings("elm")["warnings"][0]
+        w = self.restore_legacy(source)
         child = self.c.open("elm", self.title, message=user if user_anchor else w["message"])["id"]
         return w, child
 
@@ -485,15 +451,9 @@ class ChildEvidence(ChatCase):
         row = lambda: next(c for c in self.c.state()["chats"] if c["id"] == child)
         before = row()
         self.assertTrue(before["archived"])
-        out = self.settle(w, said)
-        self.assertEqual((out["chat"], out["message"], out["result_chat"], out["said"]), (w["chat"], w["message"], child, said))
-        self.assertTrue(out["changed"])
-        self.assertEqual(self.settle(w, said), out | {"changed": False})
-        proof = self.c.show(w["chat"])["messages"][-1]["settled"]
-        self.assertEqual((proof["result_chat"], proof["ref"]), (child, str(said)))
+        self.reject(w, said)
         self.assertEqual(self.c.show(child, said)["messages"][-1]["text"], self.final)
         self.assertEqual((row(), Hooks(self.s, "https://x.example")._news("elm")), (before, news))
-        self.c.flag(w["message"])
         self.assertTrue(self.c.warnings("elm")["warnings"][0]["user_put_it_back"])
         self.reject(w, said)
 
@@ -501,7 +461,7 @@ class ChildEvidence(ChatCase):
         w, child = self.make(user_anchor=True)
         _, m = self.say("결론은?", chat=child)
         self.c.reply("elm", child, [m], "청록 도면 결과는 정상입니다.", "answered")
-        self.assertTrue(self.settle(w, self.c.show(child)["messages"][-1]["id"])["changed"])
+        self.reject(w, self.c.show(child)["messages"][-1]["id"])
 
     def test_unrelated_or_old_anchor(self):
         source, a = self.say("청록 도면 얘기")
@@ -518,10 +478,10 @@ class ChildEvidence(ChatCase):
         child, sibling = [self.c.open("elm", self.title, message=a)["id"] for _ in range(2)]
         old = self.result(child)
         self.c.reply("elm", source, [a], f"청록 도면 결과를 {child}에서 알려드릴게요.", "answered", nothing_left=True)
-        w = self.c.warnings("elm")["warnings"][0]
+        w = self.restore_legacy(source)
         self.reject(w, old)
         self.reject(w, self.result(sibling))
-        self.assertTrue(self.settle(w, self.result(child, self.final + " 끝."))["changed"])
+        self.reject(w, self.result(child, self.final + " 끝."))
 
     def test_wrong_source(self):
         w, child = self.make("청록 도면 결과를 여기서 알려드릴게요.")
@@ -533,7 +493,7 @@ class ChildEvidence(ChatCase):
         child = self.c.open("elm", self.title, message=anchor)["id"]
         _, user = self.say("도면")
         self.c.reply("elm", "H-1", [user], self.promise, "answered", nothing_left=True)
-        w = self.c.warnings("elm")["warnings"][0]
+        w = self.restore_legacy("H-1")
         self.c.move(child, "H-1", source, 0)
         self.reject(w, self.result(child))
 
@@ -572,10 +532,15 @@ class ChildEvidence(ChatCase):
         w, child = self.make()
         proof = self.result(child)
         from concurrent.futures import ThreadPoolExecutor
+        def rejected(_):
+            try:
+                self.settle(w, proof)
+            except Refused:
+                return True
+            return False
         with ThreadPoolExecutor(2) as pool:
-            calls = list(pool.map(lambda _: self.settle(w, proof)["changed"], range(2)))
-        self.assertCountEqual(calls, [False, True])
-        self.c.flag(w["message"])
+            calls = list(pool.map(rejected, range(2)))
+        self.assertEqual(calls, [True, True])
         self.reject(w, proof)
 
 
@@ -1102,7 +1067,7 @@ class Threads(ChatCase):
 
     def test_a_promise_made_into_a_task_leads_back_to_it(self):
         chat, m = self.say("전시 있어?")
-        self.c.reply("elm", chat, [m], "찾아보고 알려드릴게요", "answered", nothing_left=True)
+        self.c.reply("elm", chat, [m], "찾아보고 알려드릴게요", "answered", contract={"v": 1, "responsibility": "deliver"})
         words = self.c.state()["stalled"][0]["message"]["id"]
         task = self.c.give_message(words)["task"]
         self.assertEqual((self.c.say_on_task(task, "언제?")["chat"], self.c.show(chat)["messages"][1]["task"], self.c.show(chat)["messages"][1]["id"]), (chat, task, words))
@@ -3387,9 +3352,9 @@ class Kept(ChatCase):
         chat = self.c.say_on_task(t, "참, 영화도 찾아줘")["chat"]
         m = self.c.read(chat)["waiting"][0]["id"]
         out = self.c.reply("elm", chat, [m], "내일 영화 찾아서 알려드릴게요", "answered")
-        self.assertIn(f"이 대화의 일({t})", out["hint"])  # delivered, and told which work it may be
+        self.assertNotIn("hint", out)
         last = self.c.show(chat)["messages"][-1]
-        self.assertEqual((last.get("task"), last["loose"], self.kinds("stalled")), (None, True, ["words"]))
+        self.assertEqual((last.get("task"), last.get("loose"), self.kinds("stalled")), (None, None, []))
         m = self.say("표는 언제 돼?", chat=chat)[1]
         self.c.reply("elm", chat, [m], "저녁까지 보낼게요", "answered", task=t)
         self.assertEqual(self.c.show(chat)["messages"][-1]["task"], t)
@@ -3407,8 +3372,8 @@ class Kept(ChatCase):
         self.s.done("elm", t, 1, "completed", "초안")
         chat = self.c.say_on_task(t, "제목을 줄여줘")["chat"]
         out = self.c.reply("elm", chat, [self.c.read(chat)["waiting"][0]["id"]], "줄일게요", "answered")
-        self.assertIn(f"{t}은(는) 사용자가 결과를 확인하는 차례", out["hint"])
-        self.assertIn("flagged", out)
+        self.assertNotIn("hint", out)
+        self.assertNotIn("flagged", out)
         self.assertEqual((self.c.task(t)["state"], self.s.get(t)["holder"]), ("open", "user"))  # the answer took nothing back and closed nothing
 
     def test_a_notice_about_ended_work_cannot_hide_a_promise(self):
@@ -3418,11 +3383,16 @@ class Kept(ChatCase):
         self.now += 60
         self.c.act(t, 1, "finish")
         self.c.contact("elm", "notice", "둘", "내일 또 알려드릴게요", ref=t)
-        self.assertEqual(self.kinds("stalled"), ["words"])
+        self.assertEqual(self.kinds("stalled"), [])
 
     def test_words_without_a_record_stay_until_the_user_says_so(self):
         chat, m = self.say("표 구해줘")
         self.c.reply("elm", chat, [m], "구해서 알려드릴게요", "answered", nothing_left=True)
+        ident = self.c.show(chat)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (ident,))
+            db.commit()
+        self.c.flag(ident)
         self.now += 30 * 24 * HOUR
         self.assertEqual(self.kinds("stalled"), ["words"])
         self.c.dismiss(self.c.show(chat)["messages"][-1]["id"])
