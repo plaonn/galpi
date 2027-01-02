@@ -491,7 +491,7 @@ class Walk(Page):
         out = self.c.steps("elm", branch)
         self.c.change_steps("elm", branch, out["version"], "합성", [dict(do="add", text="멈춘 걸음", task=stopped, sequence=1), dict(do="add", text="검수 걸음", task=review, sequence=1)])
         self.s.done("elm", stopped, 1, "not_completed", "합성 사유")
-        self.c.done("elm", review, 1, "completed", "합성 결과", ["합성 근거"])
+        self.handed_in("elm", review, 1, "completed", "합성 결과", ["합성 근거"])
         page = self.open(branch, 390)
         badges = [w for t in page.locator(".progress-steps > li > details > summary .step-state").all_inner_texts() for w in t.removeprefix("상태: ").split(", ")]
         self.assertIn("끝내지 못함", badges)

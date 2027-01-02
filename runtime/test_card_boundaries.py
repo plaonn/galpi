@@ -89,6 +89,7 @@ class Boundaries(CardCase):
         h, m = self.say("정리해 줘. 내가 검수할게")
         t = self.c.reply("elm", h, [m], "네", "taking", "정리", "결과", self.at(1),
                          report_only=True, contract=dict(v=1, responsibility="take", plan=ct.PLAN))["task"]["id"]
+        self.classify(t, "hold")  # their own words, recorded as what holds it
         with self.assertRaises(Refused):
             ct.Contract.report(self, t, ct.result(m))
 
@@ -105,14 +106,15 @@ class Boundaries(CardCase):
         self.c.withdraw_request("lark", "C-1", "안 함", no_action=True)
 
     def test_h6_note_boundary(self):
+        """Words put on the work after its note hold the report while they wait. Answered, they do not ask for the note to be written again."""
         t, m = ct.ObjectiveReport.take_pilot(self)
         old = ct.ObjectiveReport.observe(self, t)
-        self.c.say(self.h, "조건 추가", cards=[])
-        self.clear()
+        self.c.say_on_task(t, "조건 추가")
         with self.assertRaises(Refused):
             ct.ObjectiveReport.report(self, t, ct.attested(m, old))
-        self.classify(t)
-        ct.ObjectiveReport.report(self, t, ct.attested(m, ct.ObjectiveReport.observe(self, t)))
+        self.clear()
+        ct.ObjectiveReport.report(self, t, ct.attested(m, old))
+        self.assertEqual(self.s.get(t)["result"], "completed")
 
     def revise(self, t, m):
         self.c.read(self.h, me="elm")
@@ -213,7 +215,6 @@ class Narrowed(CardCase):
                     "자료 정리해 줘. 완료는 내 승인 후에 해 줘", "자료 정리해 줘. 내가 승인하기 전에는 이 작업을 끝내지 마"):
             with self.subTest(ask):
                 h, m, t = self.typed(ask)
-                self.refused("비서 처리", self.told, t, m)
                 self.classify(t, "hold")
                 self.refused("허용 없이는", self.told, t, m)
                 self.assertEqual(self.s.get(t)["state"], "open")
@@ -262,7 +263,7 @@ class Narrowed(CardCase):
                     h = self.c.open("elm", f"갈래 {deep} {ended_before}")["id"]
                     a = self.work("가", h)
                     self.tell(a, summary="결과", evidence=["근거"])
-                    b = self.work("나", h)
+                    b = self.work("나", h, hold=True)
                     self.c.done("elm", b, 1, "completed", "결과", ["근거"])
                     self.now += 60
                     card = self.cards(h)["review"]
@@ -285,7 +286,7 @@ class Narrowed(CardCase):
         h = self.c.open("elm", "명시한 이의")["id"]
         a = self.work("가", h)
         self.tell(a, summary="결과", evidence=["근거"])
-        b = self.work("나", h)
+        b = self.work("나", h, hold=True)
         self.c.done("elm", b, 1, "completed", "결과", ["근거"])
         self.now += 60
         card = self.cards(h)["review"]
@@ -354,7 +355,7 @@ class Narrowed(CardCase):
                 with self.subTest(what, by=by):
                     h = self.c.open("elm", f"{what} {by}")["id"]
                     t = self.work(f"{what} {by}", h)
-                    self.c.done("elm", t, 1, "completed", "결과", ["근거"])
+                    self.c.done("elm", t, 1, "completed", "결과")  # nothing to show for it: theirs to look at, and no hold stays with the task
                     ref = self.decision(t, "permission") if what == "decision" else self.c.contact("elm", "question", f"게시 {t}", "게시?", t, asks="permission")["contact"]
                     self.now += 60
                     if what != "question never touched":
@@ -378,7 +379,7 @@ class Narrowed(CardCase):
                     self.tell(t, 3, ("새 근거",))
 
     def test_after_reopening_it_can_be_asked_anew_and_answered(self):
-        t = self.handed()
+        t = self.handed(hold=False, evidence=())
         d = self.decision(t, "permission")
         self.now += 60
         self.answer(self.words(cards=[d])[0])
@@ -393,7 +394,7 @@ class Narrowed(CardCase):
 
     def test_what_does_not_come_back_with_reopening(self):
         """A plain choice, one settled before, and a review whose card ended."""
-        t = self.handed()
+        t = self.handed(hold=False, evidence=())
         choice, settled = self.decision(t, "choice"), self.c.propose("elm", t, "공개", ["yes", "no"], "", "r", "permission")["decision"]["id"]
         self.now += 60
         self.answer(self.words(cards=[choice, settled, self.cards()["review"]])[0])

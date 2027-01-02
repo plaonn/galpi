@@ -977,7 +977,7 @@ class Rich(Page):
         asked, chosen, done = (self.take(x) for x in ("질문", "결정", "검수"))
         self.c.contact("elm", "question", "주제", body, ref=asked)
         self.c.propose("elm", chosen, "고를 것", ["가", "나"], "가", body)
-        self.c.done("elm", done, 1, "completed", body, ["$y_1$", "합성 근거"], check=["$z$ 확인"], accept_if="$w$ 이면")
+        self.handed_in("elm", done, 1, "completed", body, ["$y_1$", "합성 근거"], check=["$z$ 확인"], accept_if="$w$ 이면")
         for engine, browser in self.engines:
             for width in (1280, 390):
                 with self.subTest(engine=engine, width=width):

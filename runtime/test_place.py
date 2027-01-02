@@ -100,7 +100,7 @@ class Where(Placing):
         replied = [m["id"] for m in self.c.read(self.there)["waiting"]]
         self.c.reply("elm", self.there, replied, "그렇게 할게요.", "answered", task=task)
         self.assertIn(word, replied)
-        self.c.done("elm", task, 1, "completed", "표 셋을 채움", ["근거"], ["합계"])
+        self.handed_in("elm", task, 1, "completed", "표 셋을 채움", ["근거"], ["합계"])
         self.assertEqual([r["task"] for r in self.c.show(self.there)["results"]], [task])
         self.assertEqual([(i["kind"], i["task"]["chat"]) for i in self.c.state()["mine"]], [("result", self.there)])
         self.now += 60
@@ -270,7 +270,7 @@ class Once(Placing):
         self.unchanged("이미 처리한", self.c.reply, "elm", self.above, [self.word], "맡을게요", "taking", "가계부", "끝", self.at(5), destination=self.there)
         task = self.register()["task"]["id"]
         self.assertEqual(self.c.state()["moving"][0]["requester"], USER)
-        self.c.done("elm", task, 1, "completed", "끝냄", ["근거"])
+        self.handed_in("elm", task, 1, "completed", "끝냄", ["근거"])
         self.c.act(task, 2, "accept")
         for destination in (self.there, self.branch(self.word, "또 다른 갈래")):
             before = self.rows()
@@ -389,23 +389,28 @@ class Report(Placing):
         task = register()["task"]["id"]
         self.assertIn(word, [x["source_message"] for x in self.c.about(task)["review_terms"]["pending_inputs"]])
 
-    def test_what_is_said_where_it_was_asked_for_still_holds_the_report_back(self):
+    def test_what_is_said_about_it_where_it_was_asked_for_still_holds_the_report_back(self):
         word, _, register = self.take()
         task = register()["task"]["id"]
         self.answer(word, task)
-        later = self.ask(self.above, "달러 말고 엔도")
+        later = self.ask(self.above, f"{task}은 달러 말고 엔도")
         self.unchanged("미답", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
         self.c.reply("elm", self.above, [later], "들었어요.", "noted")
-        judged = self.ask(self.above, "결과는 내가 확인할게")
+        judged = self.ask(self.above, f"{task} 결과는 내가 확인할게")
         self.c.reply("elm", self.above, [judged], "들었어요.", "noted")
-        self.unchanged("비서 처리", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
+        self.classify(task, "hold", message=judged)
+        self.unchanged("검수", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
 
-    def test_unanswered_words_in_the_branch_hold_the_report_back(self):
+    def test_unanswered_words_about_it_in_the_branch_hold_the_report_back_and_others_do_not(self):
         word, branch, register = self.take()
         task = register()["task"]["id"]
         self.answer(word, task)
-        self.ask(branch, "달러 말고 엔도")
+        about = self.ask(branch, f"{task}은 달러 말고 엔도")
         self.unchanged("미답", self.c.done, "elm", task, 1, "completed", "확인함", ["근거"], report_only=True)
+        self.c.reply("elm", branch, [about], "엔도 볼게요.", "answered", task=task)
+        other = self.ask(branch, "점심 뭐 먹지")  # names no work and answers nothing of it: it waits whatever becomes of the work
+        self.assertEqual(self.c.done("elm", task, 1, "completed", "확인함", ["근거"], report_only=True)["task"]["result"], "completed")
+        self.assertIn(other, [m["id"] for m in self.c.read(branch)["waiting"]])
 
     def test_consent_after_review_is_given_and_used_in_the_branch(self):
         task = self.register()["task"]["id"]

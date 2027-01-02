@@ -440,8 +440,9 @@ class Store:
 
         return self._run(work)
 
-    def done(self, me, task, turn, outcome, summary, evidence=(), check=(), accept_if="", then=None, review_boundary=None, contract=None, validate=None):
-        """check, accept_if: what whoever reviews it should look at, in few words. Kept with the result as given; nothing is made up if left out.
+    def done(self, me, task, turn, outcome, summary, evidence=(), check=(), accept_if="", then=None, review_boundary=None, contract=None, validate=None, instead=None):
+        """instead: asked first, in the same transaction; what it returns is the answer and nothing else is done.
+        check, accept_if: what whoever reviews it should look at, in few words. Kept with the result as given; nothing is made up if left out.
         then: called in the same transaction when this handed a result to the user."""
         summary = clean("결과 요약", summary)
         check, accept_if = [" ".join(c.split()) for c in check if c.strip()], " ".join(accept_if.split())
@@ -453,6 +454,8 @@ class Store:
         evidence = [clean("근거", e, limit=2000) for e in evidence]
 
         def work(db, now):
+            if instead and (out := instead(db, now, summary, evidence, check, accept_if)) is not None:
+                return out
             out = self._done(db, now, me, task, turn, outcome, summary, evidence, check, accept_if, review_boundary, contract, validate)
             if then and not out.get("already_done") and out["task"].get("holder") == USER:
                 then(db, self._row(db, "tasks", task, "T"))

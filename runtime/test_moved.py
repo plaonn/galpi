@@ -339,31 +339,30 @@ class Reported(ReportCase):
         self.ask_move(self.c_)
         self.held_back("확인되지 않아")
 
-    def test_a_plan_to_be_reviewed_stays_so(self):
+    def test_what_the_assistant_planned_as_review_holds_nothing_after_a_move_either(self):
         for review in ("required", "unknown"):
             with self.subTest(review=review):
                 self.setUp()
                 self.taken(review=review)
                 self.ask_move(self.b)
-                self.held_back("검수")
-                self.reviewed()
+                self.assertEqual(self.report()["task"]["result"], "completed")
 
-    def test_unanswered_words_in_any_place_it_was_hold_it(self):
+    def test_unanswered_words_about_it_in_any_place_it_was_hold_it(self):
         for task in self.each():
             self.ask_move(self.b)
-            said = self.word("하나 더 물을게", self.a)
-            self.classify(task)
-            self.held_back("남았습니다|답하지 않은")
+            aside = self.word("그러고 보니 날씨 좋네", self.a)  # names no work and answers nothing of it
+            said = self.word(f"{task}에 하나 더 물을게", self.a)
+            self.held_back("남았습니다")
             self.c.reply("elm", self.a, [said], "답해요.", "answered")
             self.assertEqual(self.report()["task"]["result"], "completed")
+            self.assertIn(aside, [m["id"] for m in self.c.read(self.a)["waiting"]])
 
-    def test_words_in_a_former_place_are_classified_one_by_one(self):
+    def test_words_in_a_former_place_are_listed_to_record_and_hold_nothing_by_themselves(self):
         for task in self.each():
             self.ask_move(self.b)
             said = self.word("그러고 보니 그건 어때", self.a)
             self.c.reply("elm", self.a, [said], "답해요.", "answered")  # an answer is not a classification
-            self.held_back("처리 대기")
-            self.classify(task)
+            self.assertIn(said, [x.get("source_message") for x in self.c.about(task)["review_terms"]["pending_inputs"]])
             self.assertEqual(self.report()["task"]["result"], "completed")
 
     def test_a_review_asked_for_in_a_former_place_holds_it(self):
@@ -375,27 +374,26 @@ class Reported(ReportCase):
             self.c.record_review_term("elm", task, 1, "hold", said, hold, 0, len(hold))
             self.held_back("검수")
 
-    def test_words_from_before_that_were_never_recorded_leave_it_to_review(self):
+    def test_words_from_before_that_were_never_recorded_hold_it_only_while_they_wait_about_it(self):
         for task in self.each():
             self.ask_move(self.b)
             with closing(self.s._connect()) as db, db:  # as an earlier program left them: said in a former place, never routed
-                db.execute("INSERT INTO messages(chat,sender,text,at,handled_at,how) VALUES(?,'user','예전 말',?,?,'answered')",
-                           (int(self.a[2:]), self.now, self.now))
-            self.held_back("확인하지 못한")
-            self.reviewed()
+                put = lambda text, handled: db.execute(
+                    "INSERT INTO messages(chat,sender,text,at,handled_at,how) VALUES(?,'user',?,?,?,?)",
+                    (int(self.a[2:]), text, self.now, handled, handled and "answered")).lastrowid
+                put("예전 말", self.now)
+                waiting = put(f"{task} 예전에 남긴 말", None)
+            self.held_back("남았습니다")
+            self.c.reply("elm", self.a, [waiting], "답해요.", "answered")
+            self.assertEqual(self.report()["task"]["result"], "completed")
 
-    def test_something_looked_into_is_looked_into_again_after_a_move_and_after_newer_words(self):
+    def test_what_was_checked_before_a_move_is_told_after_it(self):
         self.taken("external")
-        self.s.note("elm", self.task, "옮기기 전에 확인", METRICS, FINDING)
-        old = attested(self.source, self.c.about(self.task)["work_contract"]["evidence_event"]), dict(summary=FINDING, evidence=METRICS)
-        self.ask_move(self.b)
-        self.held_back(statement=old)
         noted = self.statement()
+        self.ask_move(self.b)
         said = self.word("덧붙여 둘게", self.a)
         self.c.reply("elm", self.a, [said], "네.", "answered")
-        self.classify(self.task)
-        self.held_back("add_note로 다시", statement=noted)
-        self.assertEqual(self.report()["task"]["result"], "completed")
+        self.assertEqual(self.report(noted)["task"]["result"], "completed")
 
     def test_an_earlier_consent_is_not_used_after_a_move(self):
         task = self.taken()
@@ -441,8 +439,6 @@ class Reported(ReportCase):
         said = self.c.read(self.a)["waiting"][-1]["id"]
         self.c.reply("elm", self.a, [said], "네.", "answered", task=other)
         self.assertNotIn(said, self.inputs(task))  # put on the other work by the user: not asked about here
-        self.held_back("처리 대기")  # the request for that other work was said in a place this one was, with no work named
-        self.classify(task)
         self.assertEqual(self.report()["task"]["result"], "completed")
 
     def test_at_once_it_is_told_once(self):
@@ -661,7 +657,7 @@ class Buttons(ReportCase):
                     if moved:
                         self.move(self.b, me="user")
                         before = self.rows()
-                        with self.assertRaisesRegex(Refused, "앞선 보고 동의"):
+                        with self.assertRaisesRegex(Refused, "앞선 보고 동의|옮기기 전의 허용"):
                             self.report(used, turn=3)
                         self.assertEqual(self.rows(), before)
                     else:  # the same grant closes it where it stayed, so only the move is what refuses it above
@@ -711,10 +707,17 @@ class Property(ReportCase):
         homes = {"a"} | {s[2] for s in steps if s[0] == "move"}  # in the run that never moves, all of these are the one place
         where = lambda x: place[x] if moved or x not in homes else self.a
         said = []  # (chat, message)
+        due = []  # (message, term) still to be recorded
 
         def classify(index, term):
-            chat, mid = said[index]
-            self.classify(task, term, message=mid)
+            due.append((said[index][1], term))
+
+        def settle():
+            """Only a recorded hold keeps a result, and words said where the work had not been yet can be recorded only once it is there."""
+            for mid, term in list(due):
+                if any(x.get("source_message") == mid for x in self.c.about(task)["review_terms"]["pending_inputs"]):
+                    self.classify(task, term, message=mid)
+                    due.remove((mid, term))
 
         for step in steps:
             if step[0] == "say":
@@ -739,6 +742,7 @@ class Property(ReportCase):
                 if moved:
                     self.move(place[to], me="user" if how == "screen" else "elm", task=task,
                               **({"user_message": said[-1][1]} if how == "asked" else {}))
+            settle()
         if kind == "delivery":
             statement = result(self.source), dict(summary=SUMMARY, evidence=PROOF)
         else:

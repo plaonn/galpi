@@ -222,7 +222,7 @@ class Ended(Page):
                 self.c.say(branch, title, cards=[])
                 m = self.c.read(branch)["waiting"][-1]["id"]
                 tasks.append(self.c.reply("elm", branch, [m], "네", "taking", title, "끝", datetime.now(timezone.utc) + timedelta(hours=3))["task"]["id"])
-                self.c.done("elm", tasks[-1], 1, "completed", "요약", ["근거"])
+                self.handed_in("elm", tasks[-1], 1, "completed", "요약", ["근거"])
 
             self.age()
             self.c.say(branch, "왜?", tasks[0])

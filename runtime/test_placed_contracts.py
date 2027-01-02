@@ -174,7 +174,7 @@ class Mapping(PlacedCase):
                 self.assertEqual(self.c.about(task)["work_contract"]["origin"]["chat"], int(self.above[2:]))
                 self.assertEqual(self.chat_of(task), self.there)
                 self.c.change(USER, self.above, archived=False)
-        self.ask(self.above, "다시 열고 한 말")
+        self.ask(self.above, f"{task} 다시 열고 한 말")
         self.held_back(task, result(self.word))
 
     def test_another_assistant_an_older_message_and_a_second_copy_get_nothing(self):
@@ -206,17 +206,15 @@ class Mapping(PlacedCase):
                       statement | dict(attestation=statement["attestation"] | dict(evidence_event=statement["attestation"]["evidence_event"] - 1))):
             self.held_back(task, wrong)
 
-    def test_objective_registration_requires_bound_reply_before_evidence_and_worker_role(self):
+    def test_objective_registration_is_told_once_the_request_is_answered_and_never_by_a_reviewer(self):
         task = self.register(report_only=True, contract=EXTERNAL)["task"]["id"]
         self.s.note("elm", task, "답장 전 측정", METRICS, FINDING)
         early = attested(self.word, self.c.about(task)["work_contract"]["evidence_event"])
-        self.held_back(task, early)
+        self.held_back(task, early)  # the request still waits for its answer
         self.c.reply("elm", self.above, [self.word], "갈래에서 측정할게요.", "answered", task=task, contract=HELD)
-        self.held_back(task, early)  # evidence recorded before the bound reply never qualifies
-        fresh = self.statement(task, "objective")
-        self.c.done("elm", task, 1, "completed", FINDING, METRICS, contract=result(self.word, scope="external"))
+        self.handed_in("elm", task, 1, "completed", FINDING, METRICS, contract=result(self.word, scope="external"))
         self.assertEqual(self.s.get(task)["role"], "reviewer")
-        self.held_back(task, fresh, turn=2)
+        self.held_back(task, early, turn=2)
 
     def test_followup_must_be_in_the_same_branch_and_never_in_the_source(self):
         task = self.take("delivery", "register")
@@ -258,7 +256,7 @@ class Histories(PlacedCase):
         legacy_chat = fresh_chat("옛 허용")
         legacy_message = self.ask(legacy_chat, "basic 일")
         legacy_task = self.c.reply("elm", legacy_chat, [legacy_message], "맡을게요", "taking", "basic 일", "완료", self.at(5))["task"]["id"]
-        self.c.done("elm", legacy_task, 1, "completed", PLAIN, METRICS)
+        self.handed_in("elm", legacy_task, 1, "completed", PLAIN, METRICS)
         self.c.withdraw_request("elm", legacy_task, "확인", 2, "확인", self.at(6))
         with closing(self.s._connect()) as db:
             seen = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
@@ -325,10 +323,11 @@ class Later(PlacedCase):
     def say_later(self, where, how, task):
         chat = getattr(self, where)
         if how == "unanswered":
-            self.ask(chat, "잠깐, 하나 더")
+            self.ask(chat, f"{task} 잠깐, 하나 더")
         elif how == "judge":
-            said = self.ask(chat, "결과는 내가 검수할게")
+            said = self.ask(chat, f"{task} 결과는 내가 검수할게")
             self.c.reply("elm", chat, [said], "네", "answered", contract=NONE)
+            self.classify(task, "hold", message=said)
         elif how == "question":
             self.c.contact("elm", "question", "방식", "어느 쪽?", chat=chat)
         elif how == "promise":
@@ -370,17 +369,16 @@ class Later(PlacedCase):
                     self.say_later(where, how, task)
                     self.held_back(task, None)
 
-    def test_words_between_the_request_and_a_later_word_in_the_branch_still_count(self):
+    def test_words_between_the_request_and_a_later_word_in_the_branch_can_still_be_recorded(self):
         """Said where it was asked after the request but before the last words of the branch, so no single last number sees it."""
-        said = self.ask(self.above, "아, 잠깐만")
+        said = self.ask(self.above, "아, 결과는 내가 볼게")
         here = self.ask(self.there, "표도 넣어 줘")
         task = self.register([self.word, here], report_only=True, contract=PLAN)["task"]["id"]
         self.c.reply("elm", self.above, [self.word], "네", "answered", task=task, contract=HELD)
         self.c.reply("elm", self.there, [here], "네", "answered", task=task, contract=HELD)
+        self.c.reply("elm", self.above, [said], "네", "answered", contract=NONE)  # answering is not recording
+        self.classify(task, "hold", message=said)
         self.held_back(task, result(self.word, here))
-        self.c.reply("elm", self.above, [said], "네", "answered", contract=NONE)  # answered, and it asks for no review
-        self.classify(task)
-        self.assertEqual(self.report(task, result(self.word, here))["task"]["result"], "completed")
 
     def another(self):
         """Another task of that conversation, from words said before the request, so that it adds no later word."""
@@ -419,7 +417,7 @@ class Later(PlacedCase):
                         self.classify(task)
                         self.assertEqual(self.report(task, self.statement(task, kind))["task"]["result"], "completed")
 
-    def test_a_button_on_another_tasks_card_is_that_tasks_and_bare_words_hold_until_answered(self):
+    def test_a_button_on_another_tasks_card_is_that_tasks_and_bare_words_name_no_work(self):
         """Where it was asked, what the user names for another task stays with it, as in one conversation."""
         for kind in ("delivery", "objective"):
             for bare in (False, True):
@@ -429,17 +427,16 @@ class Later(PlacedCase):
                     task = self.take(kind)
                     choice = self.c.propose("elm", other, "가게", ["가", "나"], "", "이유")["decision"]["id"]
                     self.c.decide(choice, "가")
-                    if bare:
-                        said = self.ask(self.above, "그걸로 해")
-                        self.held_back(task, self.statement(task, kind))
-                        self.c.reply("elm", self.above, [said], "네", "answered", contract=NONE)
-                        self.classify(task)
+                    said = bare and self.ask(self.above, "그걸로 해")  # waits for an answer, about no work in particular
                     self.assertEqual(self.report(task, self.statement(task, kind))["task"]["result"], "completed")
+                    if bare:
+                        self.assertIn(said, [m["id"] for m in self.c.read(self.above)["waiting"]])
 
 
 class Consent(PlacedCase):
     def withdrawn(self):
         task = self.take("delivery", review="required")
+        self.c.act(task, 1, "review_term", term="hold")  # the user's own hold is what consent would lift
         self.c.done("elm", task, 1, "completed", FINDING, METRICS, contract=result(self.word))
         self.c.withdraw_request("elm", task, "재점검", 2, "점검", self.at(5))
         self.c.ask_report("elm", task, 3, "보고만 받을까요?")

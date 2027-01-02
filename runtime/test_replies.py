@@ -114,7 +114,7 @@ class Replies(ChatCase):
         a = self.msg("설계 설명")
         t = self.c.reply("elm", "H-1", [a], "네", "taking", "설계 설명", "설명", self.at(1), report_only=True)["task"]["id"]
         self.assertEqual(self.c.show("H-1")["messages"][-1]["reply_to"], [a])
-        self.c.done("elm", t, 1, "completed", "결과", ["표"])
+        self.handed_in("elm", t, 1, "completed", "결과", ["표"])  # a card, as a success was handed in before
         self.c.say("H-1", "다시", t, reply_to=a)
         m = self.c.read("H-1")["waiting"][0]["id"]
         self.c.reply("elm", "H-1", [m], "네", "answered", task=t, review_action="revise", review_turn=2, next_action="검토", next_check=self.at(1))

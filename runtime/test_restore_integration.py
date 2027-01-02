@@ -212,8 +212,8 @@ class RestoredBranchWork(PlacedCase):
         self.assertIn({"reason": "due", "ref": self.task}, self.told())
 
         # the contract made before the copy still binds, and the result is told in the branch
-        with self.assertRaises(Refused):
-            self.report(self.task, None)
+        with self.assertRaises(Refused):  # a result that does not fit what was taken on
+            self.report(self.task, self.statement(self.task, "delivery") | dict(scope="external"))
         done = self.report(self.task, self.statement(self.task, "delivery"))
         self.assertEqual(done["task"]["result"], "completed")
         self.assertEqual(self.c.show(self.there)["messages"][-1]["id"], done["message"])

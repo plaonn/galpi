@@ -77,6 +77,8 @@ class ReviewCases(CardCase):
         t = self.c.reply("elm", h, [m], "맡겠습니다.", "taking", ask[:24], "끝", self.at(200),
                          report_only=plan["review"] == "report",
                          contract=dict(v=1, responsibility="take", plan=plan))["task"]["id"]
+        if plan["review"] == "required":
+            self.classify(t, "hold")  # what the user asked for, quoted: this is what holds
         self.now += 60
         return h, m, t
 
@@ -102,13 +104,13 @@ class ReviewCases(CardCase):
         _, m = self.say("어제 배치 실패 원인 조회해 줘", chat=h)
         t = self.c.reply("elm", h, [m], "조회할게요.", "taking", "배치 실패 조회", "원인 파악", self.at(200))["task"]["id"]
         self.classify(t)
-        # A legacy call lacks a completion contract.
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", "어제 배치가 타임아웃으로 실패했습니다.", ["로그 확인: 실패함"], report_only=True)
-        # Plain v1 Result without late=True is still refused (preserves legacy isolation)
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", "어제 배치가 타임아웃으로 실패했습니다.", ["로그 확인: 실패함"], report_only=True,
-                        contract=ct.result(m, outside="none"))
+        # Neither a missing contract nor a result that does not say `late` keeps a success open.
+        for i, typed in enumerate((False, True)):
+            _, other = self.say(f"배치 {i} 실패 원인도 조회해 줘", chat=h)
+            loose = self.c.reply("elm", h, [other], "조회할게요.", "taking", f"배치 {i} 조회", "원인 파악", self.at(200))["task"]["id"]
+            told = self.c.done("elm", loose, 1, "completed", "원인을 확인했습니다.", ["로그"], report_only=True,
+                               contract=ct.result(other, outside="none") if typed else None)
+            self.assertEqual(told["task"]["result"], "completed")
         # Typed late=True result succeeds for delivery while keeping protected checks active
         findings = ["어제 03:00 배치 타임아웃으로 실패함"]
         out = self.c.done("elm", t, 1, "completed", "어제 배치가 타임아웃으로 실패했습니다. 원인 조회 완료.",
@@ -118,7 +120,7 @@ class ReviewCases(CardCase):
         self.assertEqual(self.c.task(t)["contract"]["findings"], findings)
 
         # The typed result cannot erase pending work, permission, or a user hold.
-        for kind in ("user_hold", "permission", "promise", "external"):
+        for kind in ("user_hold", "permission", "promise"):
             with self.subTest(kind=kind):
                 h2 = self.c.open("elm", f"보호 {kind}")["id"]
                 ask = "어제 배치 실패 조회해 줘. 내가 검수할게" if kind == "user_hold" else "어제 배치 실패 조회해 줘"
@@ -135,6 +137,15 @@ class ReviewCases(CardCase):
                     self.c.done("elm", t2, 1, "completed", summary, ["로그 sample"], report_only=True,
                                 contract=ct.result(m2, scope=scope, outside="none", findings=findings, late=True,
                                                    pending=["재확인"] if kind == "promise" else []))
+
+        # An outside lookup taken on without a plan needs no separate record of evidence to be told, and telling it allows nothing.
+        h3 = self.c.open("elm", "외부 조회")["id"]
+        _, m3 = self.say("어제 배치 실패 조회해 줘", chat=h3)
+        t3 = self.c.reply("elm", h3, [m3], "네.", "taking", "외부 조회", "끝", self.at(200))["task"]["id"]
+        told = self.c.done("elm", t3, 1, "completed", "어제 배치 실패 원인 확인 완료.", ["로그 sample"], report_only=True,
+                           contract=ct.result(m3, scope="external", outside="none", findings=findings, late=True))
+        self.assertEqual(told["task"]["result"], "completed")
+        self.assertNotIn("authorization", self.s.get(t3)["history"][-1])
 
     def test_d03_current_task_failed_goes_to_review(self):
         h, m, t = self.typed_take("어제 배치 실패 원인 조회해 줘", outside="none")
@@ -262,8 +273,7 @@ class ReviewCases(CardCase):
         aside_txt = "아 딴 얘기인데 다른 프로젝트 배포는 내일 내가 승인할게"
         m2, _ = self.words(aside_txt, chat=h1)
         self.answer(m2, chat=h1)
-        with self.assertRaises(Refused):
-            self.c.done("elm", t1, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m1, outside="none"))
+        self.assertTrue(self.c.task(t1)["review_terms"]["pending_inputs"])
         rec = self.record_term(t1, m2, aside_txt, aside_txt, "no_effect", reason="다른 프로젝트 배포 승인")
         self.assertNotIn("alarm", rec)
         self.assertEqual(self.c.done("elm", t1, 1, "completed", "요약 완료", ["표"], report_only=True, contract=ct.result(m1, outside="none"))["task"]["result"], "completed")
@@ -359,7 +369,8 @@ class ReviewCases(CardCase):
     def test_d20_observation_skips_review_term_while_protecting_evidence_binding(self):
         h = self.c.open("elm", "외부 측정")["id"]
         t, m = ct.ObjectiveReport.take_pilot(self, h=h, plan=ct.EXTERNAL | {"review": "required"})
-        # Before release, evidence_event is not exposed because review=required
+        self.classify(t, "hold")
+        # Before release, evidence_event is not exposed because the user's words hold it
         self.s.note("elm", t, "표본과 기준 비교", ct.METRICS, ct.FINDING)
         self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])
         # User clicks direct button to release review (no new user words after note!)
@@ -370,12 +381,12 @@ class ReviewCases(CardCase):
         # Forged/mismatched summary or evidence still refused!
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "바꾼 요약", ct.METRICS, report_only=True, contract=ct.attested(m, ev))
-        # New user message after add_note STILL invalidates the old note (protects _words_after binding!)
+        # A new user message on the work holds the report while it waits for an answer
         self.now += 1
         m2, _ = self.words("기준 15건으로 바꿔", chat=h, task=t)
-        self.answer(m2, chat=h)
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", ct.FINDING, ct.METRICS, report_only=True, contract=ct.attested(m, ev))
+        self.answer(m2, chat=h)
         self.classify(t)
         # Fresh note after m2 succeeds
         ev2 = ct.ObjectiveReport.observe(self, t)
@@ -479,6 +490,7 @@ class AdversarialReviewTerms(CardCase):
         _, m1 = self.say("자료 정리해 줘. 내가 검수할게", chat=h)
         t = self.c.reply("elm", h, [m1], "네", "taking", "자료 정리", "끝", self.at(200),
                          contract=dict(v=1, responsibility="take", plan=ct.PLAN | {"review": "required", "outside": "none"}))["task"]["id"]
+        self.classify(t, "hold")  # "내가 검수할게", quoted: this is what holds
         self.now += 60
         return h, m1, t
 
@@ -584,9 +596,16 @@ class AdversarialReviewTerms(CardCase):
         t = self.c.reply("elm", h, [m], "네", "taking", "배포 준비", "완료", self.at(200),
                          contract=dict(v=1, responsibility="take", plan=dict(v=1, scope="external", review="required", outside="awaiting_approval")))["task"]["id"]
         self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
+        d = self.c.propose("elm", t, "운영에 배포할까요?", ["예", "아니요"], "", "배포 권한", "permission")["decision"]["id"]
+        report = lambda: self.c.done("elm", t, 1, "completed", "배포 준비 완료", ["로그"], report_only=True, contract=ct.result(m, scope="external"))
         with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", "배포 완료", ["로그"], report_only=True,
-                        contract=ct.result(m, scope="external"))
+            report()
+        self.assertIsNone(self.c.task(t)["decisions"][0]["choice"])
+        self.c.withdraw("elm", d, "배포는 하지 않음", no_action=True)
+        self.assertEqual(report()["task"]["result"], "completed")  # told, without a separate record of evidence
+        end = self.s.get(t)["history"][-1]
+        self.assertNotIn("authorization", end)  # and nothing was allowed by telling it
+        self.assertIsNone(self.c.task(t)["decisions"][0]["choice"])
 
 
 class ReviewTermsConcurrency(CardCase):
@@ -665,8 +684,6 @@ class ReviewTermsWire(unittest.TestCase):
         for t, mid in tasks:
             r = self.ok("elm", "get_record", ref=t)["review_terms"]
             self.assertEqual((r["state"], r["pending_inputs"][0]["source_message"]), ("default_report", m))
-            self.assertTrue(self.call("elm", ("done", dict(task=t, turn=1, outcome="completed", summary="요약",
-                                                           evidence=["표"], report_only=True, contract=ct.result(mid))))[0].isError)
         self.ok("elm", "record_review_term", **term)
         for t, mid in tasks:
             r = self.ok("elm", "get_record", ref=t)["review_terms"]
@@ -1152,7 +1169,7 @@ class ResultLifetime(CardCase):
         t = self.held()
         self.agree(t, 3, self.offer(t))
         self.answer(*[m["id"] for m in self.c.read(self.h, me="elm")["waiting"]])
-        self.submit(t, 3, "항목은 둘입니다.", ("표",))
+        self.handed_in("elm", t, 3, "completed", "항목은 둘입니다.", ["표"])  # handed in for review all the same
         self.take_back(t, 4)
         self.assertIsNone(self.offer(t)["granted"])
         for summary, evidence in (("항목은 둘입니다.", ("표",)), ("다시 세니 셋입니다.", ("다시 센 표",))):
@@ -1169,7 +1186,8 @@ class ResultLifetime(CardCase):
         said, _ = self.words(words, chat=h, task=t)
         self.answer(said, chat=h)
         self.record_term(t, said, words, words, "release", scope="result", result_event=first)
-        self.submit(t, 3, **done)
+        with patch.object(self.c, "_tells", return_value=False):  # handed in for review all the same
+            self.submit(t, 3, **done)
         self.take_back(t, 4)
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
         self.refused("허용 없이는", self.submit, t, 5, report_only=True, **done)
@@ -1231,6 +1249,7 @@ class AuditCase1To16(CardCase):
         _, m1 = self.say(f"{title} 정리해 줘. 내가 검수할게", chat=h)
         t = self.c.reply("elm", h, [m1], "네", "taking", title, "끝", self.at(200),
                          contract=dict(v=1, responsibility="take", plan=ct.PLAN | {"review": "required", "outside": "none"}))["task"]["id"]
+        self.classify(t, "hold")  # "내가 검수할게", quoted: this is what holds
         self.now += 60
         return h, m1, t
 
@@ -1255,7 +1274,7 @@ class AuditCase1To16(CardCase):
         with self.assertRaises(Refused):
             self.c.record_review_term("elm", t, 1, "release", old, *span(command, command))
         self.assertEqual(self.c.task(t)["review_terms"]["state"], "held")
-        self.assertFalse(self.c.task(t)["review_terms"]["entries"])
+        self.assertEqual([e["term"] for e in self.c.task(t)["review_terms"]["entries"]], ["hold"])  # only the one recorded at the start
 
     def test_source_cannot_narrow_a_task_hold_to_one_result(self):
         h, _, t = self.setup_held()
@@ -1323,8 +1342,6 @@ class AuditCase1To16(CardCase):
         mid, _ = self.words(cmd, chat=h, task=t)
         self.answer(mid, chat=h)
         rec = self.c.record_review_term("elm", t, 1, "release", mid, *span(cmd, cmd))
-        with self.assertRaises(Refused):
-            report(old)
         ev = observe()
         with self.assertRaises(Refused):
             report(ev, mid)
@@ -1353,6 +1370,7 @@ class AuditCase1To16(CardCase):
 
     def test_result_button_cannot_change_evidence_or_drop_late_contract(self):
         t = self.work("검수할 조회", ask="조회해 줘. 내가 검수할게")
+        self.classify(t, "hold")
         source = self.c.about(t)["asked"][0]["id"]
         r = ct.result(source, late=True, scope="external", outside="excluded", findings=["과거 실패"])
         self.c.done("elm", t, 1, "completed", "조회 완료", ["표"], contract=r)
@@ -1371,15 +1389,18 @@ class AuditCase1To16(CardCase):
 
     def test_task_release_keeps_late_scope_and_no_new_authority(self):
         t = self.work("상태 조회", ask="상태 조회해 줘. 내가 검수할게")
+        self.classify(t, "hold")
         source = self.c.about(t)["asked"][0]["id"]
         r = ct.result(source, scope="external", late=True)
         self.c.done("elm", t, 1, "completed", "첫 조회", ["표"], contract=r)
         self.c.withdraw_request("elm", t, "확인", 2, "확인", self.at(200))
         self.c.act(t, 3, "review_term", term="release", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
-        for candidate in (None, r | {"scope": "delivery"}, r | {"outside": "none"}):
+        for candidate in (r | {"scope": "delivery"}, r | {"outside": "none"}):  # a contract that is given keeps the scope
             with self.assertRaises(Refused):
                 self.c.done("elm", t, 3, "completed", "새 조회", ["표 2"], report_only=True, contract=candidate)
         self.assertEqual(self.c.task(t)["state"], "open")
+        self.assertEqual(self.c.done("elm", t, 3, "completed", "새 조회", ["표 2"], report_only=True)["task"]["result"], "completed")
+        self.assertNotIn("authorization", self.s.get(t)["history"][-1])  # a missing contract holds nothing back and allows nothing
 
     def test_old_screen_same_message_boundary_and_impostor_are_refused(self):
         h, _, t = self.setup_held()
@@ -1588,11 +1609,6 @@ class AuditCase1To16(CardCase):
         self.s.note("elm", t, "외부 상태 조회 완료", proof, summary)
         ev = self.c.about(t)["late_evidence_event"]
         self.assertIsInstance(ev, int)
-        # Without explicit release -> REFUSED!
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", summary, proof, report_only=True,
-                        contract=ct.result(m1, scope="external", outside="none", findings=findings, late=True,
-                                           attestation={"objective": "verification", "evidence_event": ev}))
         # Explicit user release -> NOW check implementation objective is STILL REFUSED on late=True!
         self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         with self.assertRaises(Refused):
@@ -1606,11 +1622,6 @@ class AuditCase1To16(CardCase):
                         contract=ct.result(m1, scope="external", outside="none", findings=findings, late=True,
                                            attestation={"objective": "verification", "evidence_event": ev}))
         self.c.withdraw_request("elm", q, "불필요", no_action=True)
-        # Pre-question note ev is invalidated by the intervening question/withdrawal log -> refused until fresh add_note!
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", summary, proof, report_only=True,
-                        contract=ct.result(m1, scope="external", outside="none", findings=findings, late=True,
-                                           attestation={"objective": "verification", "evidence_event": ev}))
         self.s.note("elm", t, "질문 철회 후 최종 외부 상태 재확인 완료", proof, summary)
         ev2 = self.c.about(t)["late_evidence_event"]
         # Failed status -> REFUSED for report_only!
@@ -1680,7 +1691,7 @@ class AuditCase1To16(CardCase):
         _, m1 = self.say("자료 정리해 줘", chat=h)
         t = self.c.reply("elm", h, [m1], "네", "taking", "정리", "끝", self.at(200))["task"]["id"]
         # Assistant submits result with check containing a JUDGES phrase ("확인 후 수락"), then withdraws
-        self.c.done("elm", t, 1, "completed", "초안", ["근거 1"], check=["직접 확인하고 수락해 주세요"], accept_if="내용이 맞으면 수락")
+        self.handed_in("elm", t, 1, "completed", "초안", ["근거 1"], check=["직접 확인하고 수락해 주세요"], accept_if="내용이 맞으면 수락")
         self.c.withdraw_request("elm", t, "보완", 2, "보완", self.at(200))
         # Owner explicitly releases in a later message -> assistant's earlier check MUST NOT override owner release!
         rel = "이 작업은 그냥 검수 없이 바로 보고해 줘"
@@ -1768,12 +1779,11 @@ class AuditCase1To16(CardCase):
         with self.assertRaises(Refused):
             self.c.done("elm", t, 1, "completed", "조회 완료", ["로그"], report_only=True,
                         contract=ct.result(m1, outside="none", findings=["어제 오류 1건"], late=True))
-        # Also external late without attestation -> REFUSED
+        # The choice taken back, the lookup is told; it needs no separate record of evidence
         self.c.withdraw("elm", d, "기본값")
         self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", "조회 완료", ["로그"], report_only=True,
-                        contract=ct.result(m1, scope="external", outside="none", findings=["어제 오류 1건"], late=True))
+        self.assertEqual(self.c.done("elm", t, 1, "completed", "조회 완료", ["로그"], report_only=True,
+                                     contract=ct.result(m1, scope="external", outside="none", findings=["어제 오류 1건"], late=True))["task"]["result"], "completed")
 
     def test_case15_observation_strict_skip_v1_review_term_only(self):
         h = self.c.open("elm", "관찰 엄격 건너뛰기")["id"]
@@ -1782,11 +1792,11 @@ class AuditCase1To16(CardCase):
         self.c.act(t, 1, "review_term", term="release", scope="task", seen=self.c.task(t)["review_terms"]["seen"], basis=self.c.task(t)["review_terms"]["basis"])
         ev = self.c.about(t)["work_contract"]["evidence_event"]
         self.assertIsInstance(ev, int)
-        # Adding a follow-up plain note without summary/evidence invalidates the older observation!
+        # A later plain note is no longer offered as evidence, and does not undo the note that says this very result
         self.s.note("elm", t, "중간 메모만 추가", [], next_action="추가 검토", next_check=self.at(400))
         self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])
-        with self.assertRaises(Refused):
-            self.c.done("elm", t, 1, "completed", ct.FINDING, ct.METRICS, report_only=True, contract=ct.attested(m, ev))
+        self.assertEqual(self.c.done("elm", t, 1, "completed", ct.FINDING, ct.METRICS, report_only=True,
+                                     contract=ct.attested(m, ev))["task"]["result"], "completed")
 
 
 class ReviewTermsReopen(CardCase):

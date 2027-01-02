@@ -33,12 +33,12 @@ class Boundary(CardCase):
 
     def test_reply_cannot_clear_unclassified_or_erase_hold(self):
         t = self.work()
-        self.refused("비서 처리 대기", self.report, t)
+        self.assertTrue(self.terms(t)["pending_inputs"])
         self.classify(t)
         words = "내가 오케이하기 전엔 끝난 걸로 치지 마"
         mid, _ = self.words(words, task=t, cards=[])
         self.answer(mid)
-        self.refused("비서 처리 대기", self.report, t)
+        self.assertTrue(self.terms(t)["pending_inputs"])
         self.assertEqual(self.terms(t)["state"], "default_report")
         for wrong in (words[1:], words[:-1], "보고해"):
             with self.assertRaises(Refused):
@@ -68,7 +68,7 @@ class Boundary(CardCase):
         m, _ = self.words(text, cards=[])
         self.answer(m, task=a)
         self.record(a, m, text)
-        self.refused("비서 처리 대기", self.report, b)
+        self.assertTrue(self.terms(b)["pending_inputs"])
         self.record(b, m, text, "hold")
         self.refused("허용 없이는", self.report, b)
         self.report(a)
@@ -86,7 +86,7 @@ class Boundary(CardCase):
         self.answer(m)
         for t, state in [(a, "released"), (b, "default_report")]:
             self.assertEqual(self.terms(t)["state"], state)
-            self.refused("비서 처리 대기", self.report, t)
+            self.assertTrue(self.terms(t)["pending_inputs"])
         for other in ({b: 2}, {a: 1}, {b: True}, {"T-999": 1}):
             with self.assertRaises(Refused):
                 self.record(a, m, text, also_unrelated=other)
@@ -107,7 +107,7 @@ class Boundary(CardCase):
         self.answer(m)
         with self.assertRaises(Refused):
             self.record(b, m, text, "hold")
-        self.refused("비서 처리 대기", self.report, a)
+        self.assertTrue(self.terms(a)["pending_inputs"])
         self.report(b)
 
     def test_one_sentence_holding_two_tasks_is_recorded_on_both(self):
@@ -132,11 +132,11 @@ class Boundary(CardCase):
             to = dict(task=a) if where == "panel" else dict(reply_to=self.c.about(a)["asked"][0]["id"])
             m, _ = self.words(text, cards=[], **to)
             self.answer(m)
-            self.refused("비서 처리 대기", self.report, a)
-            self.refused("비서 처리 대기", self.report, b)
+            self.assertTrue(self.terms(a)["pending_inputs"])
+            self.assertTrue(self.terms(b)["pending_inputs"])
             self.assertFalse(self.terms(c)["pending_inputs"])
             self.record(a, m, text)
-            self.refused("비서 처리 대기", self.report, b)
+            self.assertTrue(self.terms(b)["pending_inputs"])
             self.record(b, m, text, "hold")
             self.refused("허용 없이는", self.report, b)
             self.report(a)
@@ -145,6 +145,7 @@ class Boundary(CardCase):
         for held_by_user in (False, True):
             t = self.work("표" + str(held_by_user))
             if held_by_user:
+                self.c.act(t, 1, "review_term", term="hold")
                 self.c.done("elm", t, 1, "completed", "결과", ["표"])
             m, _ = self.words("고쳐 줘", cards=[])
             out = self.answer(m)  # "네." is no promise
@@ -156,7 +157,7 @@ class Boundary(CardCase):
             self.assertEqual((self.s.get(t)["state"], self.s.get(t)["holder"]), ("open", "user" if held_by_user else "elm"))
             self.assertTrue(self.terms(t)["pending_inputs"])
             if not held_by_user:
-                self.refused("비서 처리 대기", self.report, t)
+                self.assertTrue(self.terms(t)["pending_inputs"])
 
     def test_a_new_standing_role_is_typed_as_before(self):
         for i, name in enumerate(("코드", "체크리스트")):
@@ -201,18 +202,18 @@ class Boundary(CardCase):
         self.clear()
         src, = self.terms(t)["pending_inputs"]
         self.assertIn("source_event", src)
-        self.refused("비서 처리 대기", self.report, t)
+        self.assertTrue(self.terms(t)["pending_inputs"])
         with self.assertRaises(Refused):
             self.record(t, None, src["text"], "release", source_event=src["source_event"])
         self.classify(t)
         self.report(t)
 
-    def test_legacy_connector_does_not_bypass_typed_result(self):
-        t = self.work()
-        self.classify(t)
-        self.refused("완료 계약", self.c.done, "elm", t, 1, "completed", "모두 완료", ["표"], report_only=True)
+    def test_a_connector_without_a_contract_tells_a_success_unless_the_user_holds_it(self):
+        t, held = self.work(), self.work("따로", hold=True)
         self.c.done("elm", t, 1, "completed", "모두 완료", ["표"])
-        self.assertEqual(self.s.get(t)["holder"], "user")
+        self.assertEqual(self.s.get(t)["result"], "completed")
+        self.c.done("elm", held, 1, "completed", "모두 완료", ["표"])
+        self.assertEqual(self.s.get(held)["holder"], "user")
 
     def test_legacy_hint_cannot_decide_but_user_restoration_blocks(self):
         t = self.work()
@@ -283,7 +284,7 @@ class Boundary(CardCase):
                 if inspect.isfunction(target) and target.__module__ in {"chat", "store", "cards", "contracts", "review"}:
                     todo.append(target)
         self.assertEqual(found, set(allowed))
-        self.assertTrue({chat.Chats._external_report, chat.Chats._observation, chat.Chats._instruction_target,
+        self.assertTrue({chat.Chats._attested, chat.Chats._as_taken_on, chat.Chats._words_waiting, chat.Chats._observation, chat.Chats._instruction_target,
                          chat.Chats._unresolved, review.snapshots, review.sources}.issubset(seen))
 
     def shared(self, about=""):
@@ -308,7 +309,7 @@ class Boundary(CardCase):
         self.answer(said)
         self.assertFalse(self.terms(other)["pending_inputs"])
         for t in (a, b):
-            self.refused("비서 처리 대기", self.report, t)
+            self.assertTrue(self.terms(t)["pending_inputs"])
             self.record(t, said, text, "hold")
             self.refused("허용 없이는", self.report, t)
 
@@ -321,7 +322,7 @@ class Boundary(CardCase):
             self.answer(said)
             b = self.second(m, f" {n}")
             self.classify(b, message=m)
-            self.refused("비서 처리 대기", self.report, b)
+            self.assertTrue(self.terms(b)["pending_inputs"])
             self.record(b, said, text, "hold")
             self.refused("허용 없이는", self.report, b)
 
@@ -341,7 +342,7 @@ class Boundary(CardCase):
             later, _ = self.words('그것도 검수할게', reply_to=answer, cards=[])
             self.answer(later)
             self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
-            self.refused("비서 처리 대기", self.report, b)
+            self.assertTrue(self.terms(b)["pending_inputs"])
 
     def test_mixed_untagged_or_other_task_sources_remain_ambiguous(self):
         for other_tagged in (False, True):
@@ -355,7 +356,7 @@ class Boundary(CardCase):
             later, _ = self.words('그것도 확인', reply_to=answer, cards=[])
             self.answer(later)
             self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
-            self.refused("비서 처리 대기", self.report, b)
+            self.assertTrue(self.terms(b)["pending_inputs"])
 
     def test_reply_to_plain_answer_of_user_tagged_task_does_not_block_other_report(self):
         a, b = self.work('첫 일'), self.work('둘째 일')
@@ -510,7 +511,7 @@ class Boundary(CardCase):
             m = self.c.read(chat)["waiting"][-1]["id"]
             self.answer(m, chat=chat)
             if verb == self.c.answer:  # asked back, the question itself still waits
-                self.refused("비서 처리 대기", self.report, t)
+                self.assertTrue(self.terms(t)["pending_inputs"])
                 self.record(t, m, text, "hold")
                 self.refused("허용 없이는", self.report, t)
 
@@ -579,13 +580,13 @@ class Snapshot(CardCase):
         self.assertEqual(card, migration.approval_card(json.loads(manifest.read_text())))
         copy = store.Store(data / "handoff.sqlite3", self.s.members, self.s.clock)
         c = chat.Chats(copy)
-        self.assertEqual(c.about(t)["review_terms"]["state"], "held")
+        self.assertEqual(self.recorded(t, chats=c)["state"], "held")
         d = c.propose("elm", t, card["title"], card["options"], card["advice"], card["reason"], card["kind"], effects=card["effects"])["decision"]["id"]
         apply = ("apply", "--manifest", manifest, "--decision", d, "--writes-stopped")
         self.assertIn("고르지 않았", run(*apply, ok=False))
         c.decide(d, card["options"][0])
         self.assertEqual(run(*apply), {"applied": 1, "decision": d})
-        self.assertEqual(c.about(t)["review_terms"]["state"], "default_report")
+        self.assertEqual(self.recorded(t, chats=c)["state"], "default_report")
         self.assertEqual(run(*apply), {"applied": 1, "decision": d})
 
     def data(self, source=None):
@@ -681,7 +682,7 @@ class Snapshot(CardCase):
         self.c = chat.Chats(self.s)
         said, _ = self.words("둘 다 내가 검수할게", reply_to=answer, cards=[])
         for t in (a, b):
-            self.assertIn(said, [x.get("source_message") for x in self.c.about(t)["review_terms"]["pending_inputs"]])
+            self.assertIn(said, [x.get("source_message") for x in self.recorded(t)["pending_inputs"]])
 
     def test_a_frozen_hold_does_not_carry_its_words_to_a_successor(self):
         t = self.work()
@@ -690,9 +691,9 @@ class Snapshot(CardCase):
         self.before_cutover()
         migration.Snapshot(self.s).freeze()
         self.c = chat.Chats(self.s)
-        before = self.c.about(t)["review_terms"]
+        before = self.recorded(t)
         self.c.act(t, 1, "move", to="lark")
-        seen = self.c.about(t, "lark")["review_terms"]
+        seen = self.recorded(t, "lark")
         self.assertNotIn("CANARY", json.dumps(seen, ensure_ascii=False))
         self.assertEqual((seen["state"], seen["origin"], seen["alarm"], seen["source"]["source_hash"]),
                          ("held", "legacy_snapshot", before["alarm"], before["source"]["source_hash"]))
@@ -740,8 +741,8 @@ class Snapshot(CardCase):
         with patch.object(migration, "says", side_effect=AssertionError):
             self.c = chat.Chats(self.s)
             for t in tasks[:3] + [tasks[4], unknown]:
-                self.assertEqual(self.c.about(t)["review_terms"]["state"], "held")
-            self.assertEqual(self.c.about(tasks[3])["review_terms"]["state"], "default_report")
+                self.assertEqual(self.recorded(t)["state"], "held")
+            self.assertEqual(self.recorded(tasks[3])["state"], "default_report")
         with closing(self.s._connect()) as db:
             for table in ("review_batches", "review_retired", "review_snapshot", "review_epoch"):
                 with self.assertRaises(sqlite3.IntegrityError):
@@ -766,7 +767,7 @@ class Snapshot(CardCase):
         # On a permission card from before effects nothing but the choice itself says that the list was not to be cleaned up.
         older = self.press(self.propose(manifest, effects=None), migration.CARD_OPTIONS[1])
         self.not_applied(manifest, older, "고르지 않았")
-        self.assertEqual(self.c.about(t)["review_terms"]["origin"], "legacy_snapshot")
+        self.assertEqual(self.recorded(t)["origin"], "legacy_snapshot")
 
     def held(self, *names):
         """Work of 'elm' held only by the old rules, then the cutover."""
@@ -786,8 +787,13 @@ class Snapshot(CardCase):
         self.assertTrue(rows, task)
         return rows
 
+    def recorded(self, task, me="elm", chats=None):
+        """The terms as the records have them: what the conversion reads, keeps and retires."""
+        with self.as_recorded():
+            return (chats or self.c).about(task, me)["review_terms"]
+
     def state(self, task, me="elm"):
-        return self.c.about(task, me)["review_terms"]["state"]
+        return self.recorded(task, me)["state"]
 
     def not_applied(self, manifest, approval, why=""):
         before = self.rows_for("review_batches"), self.rows_for("review_retired"), self.rows_for("events")
@@ -863,7 +869,7 @@ class Snapshot(CardCase):
                         db.execute("DELETE FROM events WHERE ref=? AND action='카드'", (asked,))
                         db.commit()
                 self.not_applied(manifest, asked, "kind=permission")
-                self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
+                self.assertEqual(self.recorded(task)["state"], "held")
 
     def test_a_card_that_comes_after_another_approves_only_if_it_is_recorded_as_a_permission(self):
         task, = self.held("표")
@@ -888,7 +894,7 @@ class Snapshot(CardCase):
         task, = self.held("표")
         manifest = self.only(task)
         self.assertTrue(migration.apply_once(self.s, manifest, self.press(self.propose(manifest, effects=None))))
-        self.assertNotEqual(self.c.about(task)["review_terms"]["state"], "held")
+        self.assertNotEqual(self.recorded(task)["state"], "held")
 
     def test_a_card_whose_effects_are_turned_round_is_no_approval(self):
         self.held("표")
@@ -907,7 +913,7 @@ class Snapshot(CardCase):
             db.commit()
         with self.assertRaisesRegex(Refused, "허용"):
             migration.apply_once(self.s, manifest, approval)
-        self.assertEqual(self.c.about(task)["review_terms"]["state"], "held")
+        self.assertEqual(self.recorded(task)["state"], "held")
 
     def test_only_the_exact_approval_card_is_left_out_of_what_a_list_was_made_against(self):
         task, other = self.held("표", "보고서")
@@ -1072,7 +1078,7 @@ class Snapshot(CardCase):
         migration.Snapshot(self.s).freeze()
         self.assertTrue(self.rows_for("review_snapshot"))
         self.assertFalse(self.manifest())
-        self.assertEqual(self.c.about(t)["review_terms"]["state"], "released")
+        self.assertEqual(self.recorded(t)["state"], "released")
 
     def test_plan_alarm_and_unanswered_at_cutover(self):
         h, mid = self.say("검수 필요")
@@ -1082,6 +1088,6 @@ class Snapshot(CardCase):
         self.before_cutover()
         migration.Snapshot(self.s).freeze()
         self.answer(m)
-        rt = self.c.about(task)["review_terms"]
+        rt = self.recorded(task)
         self.assertEqual(rt["source"]["full_text"], "검수 필요")
         self.assertEqual([i["source_message"] for i in rt["pending_inputs"]], [m])
