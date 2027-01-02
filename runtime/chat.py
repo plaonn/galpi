@@ -1442,6 +1442,18 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if len(seen) > self.LINE or p["id"] >= node["id"] or p["chat"] != t["chat"] or p["owner"] != t["worker"] or p["sender"] not in (USER, t["worker"]):
                     return False
                 seen.add(p["id"])
+                # A legacy untagged answer can still be structurally bound to
+                # another work through unanimous user sources, including buttons.
+                # Mixed, missing or unbound sources do not infer a work.
+                if p["sender"] == t["worker"] and p["task"] is None:
+                    sources = db.execute("""SELECT m.id,m.task,m.chat,m.sender
+                        FROM reply_sources r JOIN messages m ON m.id=r.parent
+                        WHERE r.message=?""", (p["id"],)).fetchall()
+                    if sources and sources[0]["task"] not in (None, t["id"]) and all(
+                            source["id"] < p["id"] and source["task"] == sources[0]["task"]
+                            and source["chat"] == p["chat"] and source["sender"] == USER
+                            for source in sources):
+                        return False
                 shared = self._asked_together(db, t, p) if explicit else {}
                 together |= shared
                 made = together.get(p["id"], set()).union(*shared.values())

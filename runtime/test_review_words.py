@@ -73,6 +73,26 @@ class Words(CardCase):
         self.stands(a, one)
         self.stands(b, two)
 
+    def test_untagged_answer_to_decision_keeps_unrelated_review_unchanged(self):
+        t, card = self.review("first")
+        other = self.work("second")
+        d = self.c.propose("elm", other, "Color", ["Blue", "Green"], "", "Choice", "choice")["decision"]["id"]
+        self.c.decide(d, "Blue", 1 << 40)
+        self.answer(self.last())
+        m = self.words("Please check again", reply_to=self.last(), cards=[])[0]
+        self.not_about(t, card, m)
+
+    def test_untagged_answer_to_named_word_and_other_decision_stays_mixed(self):
+        t, card = self.review("first")
+        other = self.work("second")
+        d = self.c.propose("elm", other, "Color", ["Blue", "Green"], "", "Choice", "choice")["decision"]["id"]
+        self.c.decide(d, "Blue", 1 << 40)
+        button = self.last()
+        first = self.words("Evidence?", task=t, cards=[])[0]
+        self.answer(first, button)
+        self.words("Please check again", reply_to=self.last(), cards=[])
+        self.stands(t, card)
+
     def test_confirmed_acceptance_covers_only_the_words_that_were_shown(self):
         t, card = self.review()
         first = self.words("색은 왜 이래?", task=t)[0]
