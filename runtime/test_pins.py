@@ -36,13 +36,17 @@ class Pins(ChatCase):
         self.c.pin(self.branch, False)
         self.assertEqual(self.row(), before)
 
-    def test_pin_adds_no_assistant_archive_blocker_and_is_preserved_across_archive_and_reopen(self):
+    def test_pin_is_preserved_across_user_completion_and_legacy_archive(self):
         self.c.pin(self.branch, True)
 
-        # Clean pinned branch has NO new Pin-only blocker; assistant archive succeeds and preserves Pin
+        # Pin adds no blocker, and the assistant cannot archive regardless of pin state.
         read = self.c.read(self.branch, me="elm")["archive"]
-        self.assertEqual((read["ok"], read.get("blockers")), (True, None))
-        self.c.change("elm", self.branch, archived=True)
+        self.assertEqual((read["ok"], read["blockers"]), (False, [{"why": "갈래 보관과 완료는 사용자만 할 수 있습니다."}]))
+        self.refused("사용자만", self.c.change, "elm", self.branch, archived=True)
+        done = self.c.set_completion(USER, self.branch, True, 0)
+        self.assertTrue(self.row()["pinned"])
+        self.c.set_completion(USER, self.branch, False, done["version"])
+        self.c.change(USER, self.branch, archived=True)
         self.assertEqual((self.row()["archived"], self.row()["pinned"]), (True, True))
 
         # Reopening preserves Pin; user archive also preserves Pin; user can unpin while archived (reversible)

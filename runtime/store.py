@@ -181,10 +181,11 @@ class Store:
         """Connection context for writes to tables outside conversation views (e.g. webhooks)."""
         return self.watcher.apart() if self.watcher is not None else closing(self._connect())
 
-    def _run(self, work, told=None, *, quiet=False):
-        """One write transaction per call; overdue watches are settled first, even if the call is refused.
+    def _run(self, work, told=None, *, quiet=False, settle=True):
+        """One write transaction per call; overdue watches are normally settled first, even if the call is refused.
         told: called with the versions before and after and the number of rows, if anything was committed.
-        quiet: when True, only bump the screen wait version if overdue watches settled or a visible view key was marked."""
+        quiet: when True, only bump the screen wait version if overdue watches settled or a visible view key was marked.
+        settle=False is for user completion, which must not change unrelated work."""
         now, kept, notify = int(self.clock()), 0, False  # kept: rows changed by what is committed; a call that only reads changes none
         if self.watcher is not None:
             ctx = self.watcher.write()
@@ -201,8 +202,9 @@ class Store:
             with latency.stage("db_lock"):
                 begin(db)
             try:
-                with latency.stage("db_exec"):
-                    self._settle(db, now)
+                if settle:
+                    with latency.stage("db_exec"):
+                        self._settle(db, now)
                 with latency.stage("db_commit"):
                     db.execute("COMMIT")
                 settled = kept = db.total_changes - base

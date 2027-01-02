@@ -453,7 +453,7 @@ class RecursiveFoldInWebKit(RecursiveFold):
 
 class RowMenu(SidebarBase):
     SHOWN = """(r) => [...r.querySelectorAll(":scope > .row-acts > button")].filter((b) => b.checkVisibility({ opacityProperty: true })).map((b) => b.className)"""
-    ITEMS = ["새 갈래 시작하기", "보관하기", "Pin 하기"]
+    ITEMS = ["새 갈래 시작하기", "완료하기", "Pin 하기"]
 
     def archived(self, chat):
         return next(c["archived"] for c in self.c.state()["chats"] if c["id"] == chat)
@@ -545,7 +545,7 @@ class RowMenu(SidebarBase):
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
         dialog = page.locator("dialog")
-        dialog.get_by_text("아직 답을 기다리는 말이 있어요").wait_for()
+        dialog.get_by_text("아직 답 없는 말").wait_for()
         self.assertFalse(self.archived(ids["여행"]))
         page.keyboard.press("Escape")
         dialog.wait_for(state="hidden")
@@ -566,8 +566,8 @@ class RowMenu(SidebarBase):
                     row("여행").hover()
                     row("여행").locator(".row-more").click()
                 self.assertEqual(page.locator(".row-menu [role=menuitem]").all_inner_texts(), self.ITEMS)
-                page.get_by_role("menuitem", name="보관하기").click()
-                page.locator("dialog").get_by_text("끝나지 않은 작업 1").wait_for()  # still asked first
+                page.get_by_role("menuitem", name="완료하기").click()
+                page.locator("dialog").get_by_text("기차표 예약").wait_for()  # still shown first
                 page.keyboard.press("Escape")
                 self.assertFalse(self.archived(branch))
                 row("여행").locator(".chat-row").click()

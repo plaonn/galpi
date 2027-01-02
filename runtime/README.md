@@ -105,6 +105,14 @@ From its first read the server keeps one connection to `handoff.sqlite3` open fo
 - A normal stop waits up to 5 seconds for the background loop, closes the connection and removes both files. After a kill they stay and the next start reads the log.
 - If background work does not finish within 5 seconds, the server stops without waiting for it; records already answered as saved remain, and any remaining log is read at the next start.
 
+## Explicit user branch completion
+
+`GET /api/completion/H-N` previews unanswered messages, questions and active work with a branch-scoped witness, including whether its assistant is registered. The owner session and the existing same-origin JSON write checks protect `POST /api/completion/H-N`; completion requires the returned version and witness, and resume requires the completion event's version. Concurrent branch activity or a newer completion rejects a stale request. Other branches' activity does not invalidate the preview. The completion write does not settle overdue watches or reconcile unrelated tasks. The UI asks the user before completing and keeps pending work, questions, permissions and reviews intact.
+
+Completion and resume are append-only events (`사용자 갈래 완료`, `사용자 갈래 재개`); a meaningful arrival records `새 소식으로 갈래 재개`. New legacy archive transitions also record `기존 보관 상태 변경`, so an older tab cannot undo a completion across an archive/reopen cycle. Event IDs provide concurrency evidence even when timestamps match. `completion` in user and assistant branch views is independent of the existing `archived` field: existing `archived_at` and old archive history are not converted to completion. Legacy user archive/reopen calls remain supported. If both states overlap, a version-checked user resume clears both in one transaction and retains the legacy timestamp in the event. Assistants may still change titles and purposes but `change_chat` rejects either value of `archived`. Like an archived one, a completed conversation takes no moved branch, moved task or new branch below it until the user resumes it, and it is not counted as open below its parent; branches still open under it are.
+
+Older servers ignore the new events and cannot project the completion state or maintain its reopen and conflict checks. Do not run mixed-version writers; a downgrade needs a separately reviewed reconciliation plan. No user completion is an acceptance, approval, cancellation, or change to a task, review or permission.
+
 ## Branch steps and task compatibility
 
 Every task in a branch has one current home in `step_homes`, keyed by task ID. A step may own several tasks. `tasks.chat` remains the conversation pointer for older clients, history, access checks and movement. Base conversations retain direct tasks, and work without a conversation remains unplaced. Moving a task changes its home in the same transaction. The existing handoff rules determine whether the entire branch follows or the task returns to a base conversation.
@@ -163,7 +171,7 @@ The assistant is told with a `due` event whose `ref` is the branch (`H-n`; a tas
 
 ## Pinned branches
 
-The user can pin a branch from its menu as a shortcut to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review, responsibility, or archive policy: existing real archive guards (unanswered user words, open tasks, open questions) remain unchanged, and pinning adds no separate assistant archive restriction. Archiving and reopening preserve the pin by default, and the user can unpin at any time (including while archived). Under a folded branch the list surfaces, flat and once each with a parent hint, what is below that waits for the user, is unread or is pinned without duplicating counts or changing read/expanded state. An older database gains an empty `pins` table on upgrade without data loss; older code ignores the table, and backup/restore preserves it with the records database.
+The user can pin a branch from its menu as a shortcut to keep its context (`pins`, one row per branch). A pin changes no parent, order, read mark, review, responsibility, or completion policy. Archiving, completion and reopening preserve the pin by default, and the user can unpin at any time. Under a folded branch the list surfaces, flat and once each with a parent hint, what is below that waits for the user, is unread or is pinned without duplicating counts or changing read/expanded state. An older database gains an empty `pins` table on upgrade without data loss; older code ignores the table, and backup/restore preserves it with the records database.
 
 ## How assistants look
 

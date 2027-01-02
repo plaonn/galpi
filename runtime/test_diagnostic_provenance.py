@@ -230,7 +230,11 @@ class ReportProvenance(ChatCase):
         with closing(self.s._connect()) as db:
             db.execute('UPDATE messages SET loose=1 WHERE id=?', (ident,))
             db.commit()
-        self.assertTrue(self.c.mine('elm')['chats'][-1]['archive']['ok'])
-        self.c.change('elm', h, archived=True)
+        archive = self.c.mine('elm')['chats'][-1]['archive']
+        self.assertFalse(archive['ok'])
+        self.assertEqual([b['why'] for b in archive['blockers']], ['갈래 보관과 완료는 사용자만 할 수 있습니다.'])
+        with self.assertRaises(Refused):
+            self.c.change('elm', h, archived=True)
+        self.c.change('user', h, archived=True, anyway=True)
         with closing(self.s._connect()) as db:
             self.assertEqual(db.execute('SELECT loose FROM messages WHERE id=?', (ident,)).fetchone()[0], 1)

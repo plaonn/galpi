@@ -45,13 +45,13 @@ class Plan(Scoped):
 
 
 class Reply(V1):
-    responsibility: Literal["none", "take", "held", "resume", "deliver", "archive"]
+    responsibility: Literal["none", "take", "held", "resume", "deliver"]
     plan: Plan | None = None
     turn: ID | None = None
 
 
 class Notice(V1):
-    responsibility: Literal["none", "held", "deliver", "archive", "delivered"]
+    responsibility: Literal["none", "held", "deliver", "delivered"]
     turn: ID | None = None
     warning: ID | None = None
 

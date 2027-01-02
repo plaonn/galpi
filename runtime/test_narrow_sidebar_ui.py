@@ -493,7 +493,7 @@ class NarrowSidebarRows(SidebarBase):
                 self.assertEqual(page.evaluate(STABILITY), stable)
                 self.assertEqual(
                     menu.get_by_role("menuitem").all_inner_texts(),
-                    ["새 갈래 시작하기", "보관하기", "Pin 해제"],
+                    ["새 갈래 시작하기", "완료하기", "Pin 해제"],
                 )
                 page.keyboard.press("Escape")
                 menu.wait_for(state="hidden")
@@ -507,7 +507,7 @@ class NarrowSidebarRows(SidebarBase):
         page.keyboard.press("Enter")
         menu = page.locator(".row-menu:popover-open")
         menu.wait_for()
-        page.keyboard.press("ArrowDown")  # 보관하기
+        page.keyboard.press("ArrowDown")  # 완료하기
         page.keyboard.press("ArrowDown")  # Pin 해제
         with page.expect_response(lambda res: res.url.endswith(f"/api/pin/{mid_id}")):
             page.keyboard.press("Enter")
@@ -540,14 +540,16 @@ class NarrowSidebarRows(SidebarBase):
         row('합성 보관').locator('.row-more').focus()
         page.keyboard.press('Enter')
         page.keyboard.press('ArrowDown')
-        self.assertEqual(page.evaluate('document.activeElement.textContent'), '보관하기')
+        self.assertEqual(page.evaluate('document.activeElement.textContent'), '완료하기')
+        page.keyboard.press('Enter')
+        page.locator('dialog').get_by_role('button', name='완료', exact=True).focus()
         page.keyboard.press('Enter')
         notice = page.locator('.went')
         notice.wait_for()
-        self.assertTrue(next(c['archived'] for c in self.c.state()['chats'] if c['id'] == ids['합성 보관']))
+        self.assertTrue(self.c.completion_state(ids['합성 보관'])['completed'])
         notice.get_by_role('button', name='실행 취소').focus()
         page.keyboard.press('Enter')
-        self.until(False, lambda: next(c['archived'] for c in self.c.state()['chats'] if c['id'] == ids['합성 보관']))
+        self.until(False, lambda: self.c.completion_state(ids['합성 보관'])['completed'])
 
     def test_mobile_coarse_320_344_and_390_deep_nested_and_root_rows(self):
         short_d1 = "모바일갈래"
@@ -601,7 +603,7 @@ class NarrowSidebarRows(SidebarBase):
                 menu.wait_for()
                 self.assertEqual(
                     menu.get_by_role("menuitem").all_inner_texts(),
-                    ["새 갈래 시작하기", "보관하기", "Pin 해제"],
+                    ["새 갈래 시작하기", "완료하기", "Pin 해제"],
                 )
                 self.assertGreaterEqual(menu.get_by_role("menuitem").first.bounding_box()["height"], 44)
                 mb = menu.bounding_box()

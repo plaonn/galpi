@@ -64,6 +64,12 @@ class ChatCase(Case):
         with closing(self.s._connect()) as db:
             return list(db.iterdump())
 
+    def historical_assistant_archive(self, ref):
+        """A disposable record made by an older version, not a current assistant action."""
+        def write(db, now):
+            db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now, int(ref[2:])))
+        self.s._run(write)
+
 
 class HiddenAssistants(ChatCase):
     """Hiding is where the user's sidebar lists an assistant, and nothing else."""
@@ -292,7 +298,11 @@ class Warnings(ChatCase):
             with self.subTest(by=by):
                 chat, mid = self.side_legacy()
                 self.now += 60
-                self.c.change(by, chat, archived=True, **more)
+                if by == "elm":
+                    self.refused("사용자만", self.c.change, by, chat, archived=True)
+                    self.historical_assistant_archive(chat)
+                else:
+                    self.c.change(by, chat, archived=True, **more)
                 before = self.rows()
                 with self.assertRaises(Refused): self.settle(mid, "done", work=chat)
                 self.assertEqual(before, self.rows())
@@ -310,7 +320,7 @@ class Warnings(ChatCase):
     def test_only_a_branch_that_is_away_since_the_words_counts(self):
         chat, mid = self.side_legacy()
         seen = self.one(mid)["seen"]
-        self.c.change("elm", chat, archived=True)
+        self.historical_assistant_archive(chat)
         self.c.change("user", chat, archived=False)
         self.c.say(chat, "하나 더")
         self.refused("그 사이 사용자가", self.settle, mid, "done", work=chat, seen=seen)
@@ -330,7 +340,7 @@ class Warnings(ChatCase):
 
     def test_nobody_else_settles_it_by_the_branch(self):
         chat, mid = self.side_legacy()
-        self.c.change("elm", chat, archived=True)
+        self.historical_assistant_archive(chat)
         seen, before = self.one(mid)["seen"], self.rows()
         self.refused("내 말에 붙은", self.c.settle_warning, "lark", mid, seen, "done", "x", chat)
         self.assertEqual(self.rows(), before)
@@ -379,7 +389,7 @@ class Warnings(ChatCase):
 
     def test_restored_old_archive_requires_new_archive_and_prior_audit(self):
         chat, mid = self.side_legacy()
-        self.c.change("elm", chat, archived=True)
+        self.historical_assistant_archive(chat)
         self.now += 60
         seen = self.one(mid)["seen"]
         with self.assertRaises(Refused):
@@ -436,7 +446,7 @@ class ChildEvidence(ChatCase):
     def test_archived_no_wake_audit_restore_retry(self):
         w, child = self.make()
         said = self.result(child)
-        self.c.change("elm", child, archived=True)
+        self.historical_assistant_archive(child)
         news = Hooks(self.s, "https://x.example")._news("elm")
         row = lambda: next(c for c in self.c.state()["chats"] if c["id"] == child)
         before = row()
@@ -679,7 +689,8 @@ class Apart(ChatCase):
         with self.assertRaises(Refused):  # nothing unanswered disappears into the archive
             self.c.change(USER, side, archived=True)
         self.c.reply("elm", side, [m], "좋아요", "answered")
-        self.c.change("elm", side, archived=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
+        self.c.change(USER, side, archived=True)
         with self.assertRaises(Refused):
             self.c.say(side, "또")
 
@@ -1397,10 +1408,15 @@ class PuttingAway(ChatCase):
     def row(self, ref):
         return next(c for c in self.c.state()["chats"] if c["id"] == ref)
 
+    def records(self):
+        with closing(self.s._connect()) as db:
+            tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'events'")]
+            return {t: list(map(tuple, db.execute(f"SELECT * FROM {t} ORDER BY rowid"))) for t in tables}
+
     def test_what_still_goes_on_is_said_first(self):
         before = self.rows()
         self.refused("작업 1개와 열려 있는 하위 갈래 1개", self.c.change, USER, self.chat, archived=True)
-        self.refused("사용자가 화면에서", self.c.change, "elm", self.chat, archived=True, anyway=True)
+        self.refused("사용자만", self.c.change, "elm", self.chat, archived=True, anyway=True)
         self.assertEqual(self.rows(), before)
         self.c.change(USER, self.chat, archived=True, anyway=True)
         self.assertEqual((self.row(self.chat)["archived"], self.row(self.low)["parent"], self.row(self.low)["archived"]), (True, self.chat, False))
@@ -1419,14 +1435,15 @@ class PuttingAway(ChatCase):
         self.s.done("elm", self.t, 1, "completed", "함")
         self.refused("작업 1개", self.c.change, USER, self.chat, archived=True)  # a result to look at is still work of its own
         self.c.act(self.t, 2, "accept")
-        self.assertTrue(self.c.change("elm", self.chat, archived=True)["archived"])  # active children alone no longer block the assistant
+        self.refused("사용자만", self.c.change, "elm", self.chat, archived=True)
+        self.assertTrue(self.c.change(USER, self.chat, archived=True)["archived"])
         self.assertEqual((self.row(self.chat)["archived"], self.row(self.low)["parent"], self.row(self.low)["archived"]), (True, self.chat, False))
-        self.c.change("elm", self.chat, archived=False)
-        before = self.rows()
+        self.c.change(USER, self.chat, archived=False)
+        before = self.s._look(lambda db, now: [tuple(r) for r in db.execute("SELECT * FROM chats ORDER BY id")])
         out = self.c.change(USER, self.chat, archived=True)
         self.assertEqual((out["changed"], out["below"], self.row(self.low)["parent"], self.row(self.low)["archived"]), (True, 1, self.chat, False))
         self.c.change(USER, self.chat, archived=False, put_away=out["put_away"])
-        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.s._look(lambda db, now: [tuple(r) for r in db.execute("SELECT * FROM chats ORDER BY id")]), before)
 
     def test_what_the_program_wrote_waits_for_no_answer(self):
         self.c.propose("elm", self.t, "색", ["가", "나"], "", "이유")
@@ -1437,7 +1454,7 @@ class PuttingAway(ChatCase):
         self.now += 5
         self.c.act(self.t, 1, "stop")
         self.assertEqual(len(self.c.read(self.chat)["waiting"]), 2)
-        self.refused("답하지 않은", self.c.change, "elm", self.chat, archived=True)  # for the assistant they are still to be handled
+        self.refused("사용자만", self.c.change, "elm", self.chat, archived=True)  # still to be handled
         out = self.c.change(USER, self.chat, archived=True)
         self.assertTrue(out["changed"])
         waiting = [m["id"] for m in self.c.read(self.chat, me="elm")["waiting"]]
@@ -1455,16 +1472,16 @@ class PuttingAway(ChatCase):
         self.s.members = lambda: {"lark"}
         self.refused("elm의 대화", self.c.change, "lark", side, archived=True)
         self.refused("작업 1개", self.c.change, USER, self.chat, archived=True)  # work is asked about whoever has it
-        before, out = self.rows(), self.c.change(USER, side, archived=True)
+        before, out = self.records(), self.c.change(USER, side, archived=True)
         self.assertTrue(out["changed"])
         self.c.change(USER, side, archived=False, put_away=out["put_away"])
-        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.records(), before)
         self.c.change(USER, side, archived=True)
         self.s.members = members  # back again: the words are still there for it, and for the user to see
         self.now += 2 * HOUR
         self.assertIn(side, [x["chat"] for x in self.c.state()["stalled"]])
         m = self.c.read(side, me="elm")["waiting"][0]["id"]
-        self.refused("답하지 않은", self.c.change, "elm", side, archived=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
         self.c.reply("elm", side, [m], "네", "answered")
         self.assertEqual((self.row(side)["archived"], self.row(side)["unread"]), (False, 1))
 
@@ -1478,20 +1495,22 @@ class PuttingAway(ChatCase):
 
     def test_taking_it_back_undoes_that_time_only(self):
         order = lambda: [(c["id"], c["parent"]) for c in self.c.state()["chats"]]
-        before, was = self.rows(), order()
+        before, was = self.records(), order()
         first = self.c.change(USER, self.low, archived=True)
         self.assertEqual((first["changed"], first["put_away"]), (True, self.now))
         self.now += 5
         again = self.c.change(USER, self.low, archived=True)  # another page, a moment later: the same time still
         self.assertEqual((again["changed"], again["put_away"]), (False, first["put_away"]))
         back = self.c.change(USER, self.low, archived=False, put_away=first["put_away"])
-        self.assertEqual((back["changed"], back["archived"], self.rows(), order()), (True, False, before, was))  # as if nothing had happened
+        self.assertEqual((back["changed"], back["archived"], self.records(), order()), (True, False, before, was))
         self.assertFalse(self.c.change(USER, self.low, archived=False, put_away=first["put_away"])["changed"])
-        later = self.c.change("elm", self.low, archived=True)
-        self.assertNotIn("put_away", later)  # what the tools answer stays as it was
+        self.refused("사용자만", self.c.change, "elm", self.low, archived=True)
+        later = self.c.change(USER, self.low, archived=True)
+        self.assertNotEqual(later["put_away"], first["put_away"])
         self.refused("그 사이 다시 보관", self.c.change, USER, self.low, archived=False, put_away=first["put_away"])
         self.assertTrue(self.row(self.low)["archived"])
-        self.assertFalse(self.c.change("elm", self.low, archived=False)["archived"])
+        self.refused("사용자만", self.c.change, "elm", self.low, archived=False)
+        self.assertFalse(self.c.change(USER, self.low, archived=False)["archived"])
         self.assertTrue(self.c.change(USER, self.low, "새 이름")["title"] == "새 이름" and not self.row(self.low)["archived"])
 
     def test_two_at_once_put_it_away_once(self):
@@ -1528,21 +1547,20 @@ class PuttingAway(ChatCase):
         self.c.say(side, "급해")
         with self.assertRaises(Refused) as e:
             self.c.change(USER, side, archived=True)
-        left, before = e.exception.left, self.rows()
+        left, before = e.exception.left, self.records()
         sure = {"unanswered": left["words"], "seen": left["upto"]}
-        self.refused("답하지 않은", self.c.change, "elm", side, archived=True, anyway=True, **sure)  # never for an assistant, whatever it sends
+        self.refused("사용자만", self.c.change, "elm", side, archived=True, anyway=True, **sure)  # never for an assistant, whatever it sends
         self.refused("기본 대화", self.c.change, USER, self.home["elm"], archived=True, anyway=True, **sure)
         self.refused("답하지 않은", self.c.change, USER, side, archived=True, unanswered=left["words"][:1], seen=left["upto"])  # not all of them were shown
-        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.records(), before)
         out = self.c.change(USER, side, archived=True, **sure)
-        now = self.rows()
-        differs = [(a, b) for a, b in zip(before, now) if a != b]
-        self.assertEqual((len(before), len(differs)), (len(now), 1), differs)  # nothing was answered, read or noted by it
+        now = self.records()
+        self.assertEqual({k for k in before if before[k] != now[k]}, {"chats"})  # no work, message or review changed
         self.assertEqual((out["changed"], len(self.c.read(side)["waiting"])), (True, 2))
         self.assertIn({"chat": side, "messages": 2}, [{k: w[k] for k in ("chat", "messages")} for w in self.c.waiting("elm")])
         self.assertFalse(self.c.change(USER, side, archived=True)["changed"])  # from a page that does not know: nothing to ask
         self.c.change(USER, side, archived=False, put_away=out["put_away"])
-        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.records(), before)
         self.c.say(side, "하나 더")
         self.refused("답하지 않은", self.c.change, USER, side, archived=True, **sure)
         self.c.reply("elm", side, [m["id"] for m in self.c.read(side)["waiting"]], "네", "answered")
@@ -1677,7 +1695,7 @@ class Arrives(ChatCase):
 
 
 class BeforePuttingAway(ChatCase):
-    """What an assistant is told before it tries to put a branch away, held against what `change` then does."""
+    """Legacy archive readback and user warnings remain; assistants cannot change archive state."""
 
     def branch(self, text="정해 보자"):
         side = self.c.start("elm", text)["id"]
@@ -1706,16 +1724,17 @@ class BeforePuttingAway(ChatCase):
 
     def holds(self, side, blockers=(), confirms=()):
         got = self.view(side)
-        self.assertEqual((got["ok"], [b["why"] for b in got.get("blockers", [])], got["user_confirms"]), (not blockers, list(blockers), list(confirms)))
-        for me, stopped in (("elm", bool(blockers)), (USER, bool(confirms))):
-            try:
-                self.c.change(me, side, archived=True)
-            except Refused:
-                self.assertTrue(stopped, (me, got))
-            else:
-                self.assertFalse(stopped, (me, got))
-                self.c.change(me, side, archived=False)
-        return got
+        self.assertFalse(got["ok"])
+        self.assertEqual([b["why"] for b in got["blockers"]], ["갈래 보관과 완료는 사용자만 할 수 있습니다.", *blockers])
+        self.assertEqual(got["user_confirms"], list(confirms))
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
+        if confirms:
+            with self.assertRaises(Refused):
+                self.c.change(USER, side, archived=True)
+        else:
+            self.c.change(USER, side, archived=True)
+            self.c.change(USER, side, archived=False)
+        return got | {"blockers": got["blockers"][1:]}
 
     def test_nothing_going_on(self):
         self.holds(self.answered())
@@ -1758,21 +1777,22 @@ class BeforePuttingAway(ChatCase):
         m_low = self.say("하위 작업 요청", chat=low)[1]
         t_low = self.c.reply("elm", low, [m_low], "맡을게요", "taking", "하위 일", "끝", self.at(3))["task"]["id"]
         self.holds(side)
-        self.assertTrue(self.c.change("elm", side, archived=True)["archived"])
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
+        self.assertTrue(self.c.change(USER, side, archived=True)["archived"])
         rows = {c["id"]: c for c in self.c.state()["chats"]}
         self.assertEqual((rows[side]["archived"], rows[low]["archived"], rows[low]["parent"]), (True, False, side))
         self.assertEqual(self.c.task(t_low)["chat"], low)
         self.assertEqual(self.c.show(low)["chat"]["parent"], side)
-        self.c.change("elm", side, archived=False)
+        self.c.change(USER, side, archived=False)
         self.assertFalse(next(c for c in self.c.state()["chats"] if c["id"] == side)["archived"])
         # Other blockers on the parent itself still stop the assistant even when a child is open
         self.c.say(side, "상위 미답 메시지")
         self.holds(side, ["답하지 않은 메시지"], ["답하지 않은 메시지"])
-        self.refused("답하지 않은", self.c.change, "elm", side, archived=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
         m_up = self.c.read(side)["waiting"][-1]["id"]
         t_up = self.c.reply("elm", side, [m_up], "상위 작업 맡을게요", "taking", "상위 일", "끝", self.at(3))["task"]["id"]
         self.holds(side, ["끝나지 않은 작업"], ["끝나지 않은 작업"])
-        self.refused("사용자가 화면에서", self.c.change, "elm", side, archived=True, anyway=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True, anyway=True)
         with self.assertRaises(Refused) as no:
             self.c.change("elm", side, archived=True)
         self.assertNotIn("하위 갈래", str(no.exception))  # the open child is not named as a reason
@@ -1780,7 +1800,7 @@ class BeforePuttingAway(ChatCase):
         self.holds(side)
         self.c.propose("elm", t_up, "결정", ["가", "나"], "", "이유")
         self.holds(side, ["끝나지 않은 작업"], ["끝나지 않은 작업"])
-        self.refused("사용자가 화면에서", self.c.change, "elm", side, archived=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
         self.c.decide("D-1", "가")
         self.c.reply("elm", side, [self.c.read(side)["waiting"][-1]["id"]], "확인했어요", "answered")
         self.c.contact("elm", "question", "확인", "어때요?", chat=side)
@@ -1790,7 +1810,7 @@ class BeforePuttingAway(ChatCase):
         self.assertEqual(self.c.read(self.home["elm"], me="elm")["archive"], {"ok": False, "blockers": [{"why": "기본 대화"}]})
         self.refused("기본 대화", self.c.change, "elm", self.home["elm"], archived=True)
         side = self.answered()
-        self.c.change("elm", side, archived=True)
+        self.c.change(USER, side, archived=True)
         self.assertEqual(self.view(side), {"archived": True})
 
     def test_nothing_is_said_to_anyone_else(self):
@@ -1804,10 +1824,10 @@ class BeforePuttingAway(ChatCase):
         before = self.rows()
         self.c.mine("elm")
         self.assertEqual(self.rows(), before)
-        self.assertTrue(self.view(side)["ok"])
+        self.assertFalse(self.view(side)["ok"])
         self.assertFalse(next(c for c in self.c.state()["chats"] if c["id"] == side)["archived"])  # being able to is no reason to
         self.c.say(side, "잠깐, 하나만 더")
-        self.refused("답하지 않은", self.c.change, "elm", side, archived=True)
+        self.refused("사용자만", self.c.change, "elm", side, archived=True)
         self.assertFalse(self.view(side)["ok"])
 
 
@@ -2134,7 +2154,7 @@ class Moving(ChatCase):
         self.assertEqual([[x for x, y in zip(a, b) if x != y] for a, b in zip(before["chats"], after["chats"]) if a != b], [[int(self.base[2:])]])
         link = self.c.show(self.project)["messages"][-1]
         self.assertEqual((link["from"], link["text"], link["waiting"], link["moved"]), ("system", "비서가 ‘제주 여행’ 갈래를 여기에 옮겼어요.", False, {"chat": self.trip, "here": True, "undone": False, "by": "elm"}))
-        self.assertEqual(out, {"chat": self.trip, "title": "제주 여행", "base": False, "parent": self.project, "children": [self.stay], "archived": False, "starts_from": {"chat": self.project, "message": link["id"]},
+        self.assertEqual(out, {"chat": self.trip, "title": "제주 여행", "base": False, "parent": self.project, "children": [self.stay], "archived": False, "completion": {"completed": False, "version": 0, "at": None}, "starts_from": {"chat": self.project, "message": link["id"]},
                                "first_started_from": {"chat": self.base, "message": self.word}, "last_move": 1, "last_moved_by": "assistant", "taken_back": False, "changed": True})
         points = self.row(self.trip)["points"]
         self.assertEqual((points["first"], points["now"]), (out["first_started_from"], out["starts_from"]))
@@ -2776,15 +2796,22 @@ class Tracking(ChatCase):
         return next(c for c in self.c.state()["chats"] if c["id"] == (ref or self.side))
 
     def left(self, me=USER):
-        """What stands in the way of putting the branch away; None: nothing did, and it is open again now."""
-        before = self.rows()
+        """Legacy user warnings and assistant readback; assistants cannot archive."""
+        if me != USER:
+            read = next(c for c in self.c.mine(me)["chats"] if c["chat"] == self.side)["archive"]
+            self.refused("사용자만", self.c.change, me, self.side, archived=True)
+            blockers = read["blockers"][1:]
+            words = next((b["messages"] for b in blockers if "messages" in b), [])
+            tasks = next((b["tasks"] for b in blockers if "tasks" in b), [])
+            return {"waiting": len(words)} if words else ({"tasks": len(tasks), "questions": 0, "below": 0} if tasks else None)
+        before = self.dump("events")
         try:
             out = self.c.change(me, self.side, archived=True)
         except Refused as e:
-            self.assertEqual(self.rows(), before)
+            self.assertEqual(self.dump("events"), before)
             return e.left
         self.c.change(USER, self.side, archived=False, **({"put_away": out["put_away"]} if me == USER else {}))
-        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.dump("events"), before)
         return None
 
     def both(self):
@@ -2928,10 +2955,12 @@ class Tracking(ChatCase):
         self.mark()
         t = self.c.task(self.t)
         self.c.shift(self.t, self.new, t["chat"], t["turn"], t["chat_move"], "elm")
-        self.assertTrue(self.c.change("elm", self.new, archived=True)["archived"])
+        self.refused("사용자만", self.c.change, "elm", self.new, archived=True)
+        self.assertTrue(self.c.change(USER, self.new, archived=True)["archived"])
         self.c.change(USER, self.new, archived=False)
         child = self.c.start("elm", "아래", parent=self.new)["id"]
-        self.assertTrue(self.c.change("elm", self.new, archived=True)["archived"])
+        self.refused("사용자만", self.c.change, "elm", self.new, archived=True)
+        self.assertTrue(self.c.change(USER, self.new, archived=True)["archived"])
         self.assertEqual((next(c for c in self.c.state()["chats"] if c["id"] == child)["archived"], next(c for c in self.c.state()["chats"] if c["id"] == child)["parent"]), (False, self.new))
         self.c.change(USER, self.new, archived=False)
         self.assertEqual(self.c.change(USER, self.new, archived=True)["below"], 1)

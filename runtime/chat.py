@@ -681,7 +681,15 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
     def _reopen(self, db, chat):
         """Something for the user arrived in it. Notes, taking over and looking at a task are not that."""
+        if chat is None:  # a task from before tasks had a conversation
+            return
+        c = self._chat(db, f"H-{chat}")
         db.execute("UPDATE chats SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL", (chat,))
+        if c["archived_at"]:
+            self.s._log(db, int(self.s.clock()), SYSTEM, f"H-{chat}", "기존 보관 상태 변경", archived=False, previous_at=c["archived_at"])
+        state = self._completion_state(db, c)
+        if state["completed"]:
+            self.s._log(db, int(self.s.clock()), SYSTEM, f"H-{chat}", "새 소식으로 갈래 재개", previous=state["version"])
 
     def _place(self, db, t, chat=None):
         """The conversation a task belongs to, open again if it was put away, because something comes into it."""
@@ -733,7 +741,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         """The branches still open below one. Those below a branch that was put away count too."""
         out = []
         for c in db.execute("SELECT * FROM chats WHERE parent=? ORDER BY id", (chat,)).fetchall():
-            out += [c] if not c["archived_at"] else self._below(db, c["id"])
+            away = c["archived_at"] or self._completion_state(db, c)["completed"]
+            out += self._below(db, c["id"]) if away else [c]
         return out
 
     def _unanswered(self, db, chat):
@@ -1052,6 +1061,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         Returns the first said elsewhere, or None if all were said in the branch and there is nothing to record."""
         if branch["archived_at"]:
             raise Refused("보관한 갈래에는 만들지 않습니다. 먼저 그 대화를 다시 열어 주세요.")
+        if self._completion_state(db, branch)["completed"]:
+            raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
         first = self._origin(db, branch)
         first = first if first and first["who"] == me else None
         linked = {first["id"], *(p["id"] for p in self._parents(db, first, me))} if first else set()
@@ -1193,6 +1204,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                             item["review_terms"] = {"state": rt["state"], "scope": rt["scope"], "origin": rt["origin"], "reason": rt["reason"]}
             if me == c["who"] and not before:
                 out["archive"] = self._put_away_view(db, c)
+                out["completion"] = self._completion_state(db, c)
             listed = self._steps_label(db, c["id"]) if me == c["who"] and not before else None
             if listed:
                 out["steps"] = listed
@@ -1340,6 +1352,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 self._not_twice(db, me, asked, None)
             if taking:
                 self._not_a_button(db, asked)
+                if not there and self._completion_state(db, c)["completed"]:
+                    raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
                 marks = ",".join("?" * len(asked))
                 twice = db.execute(f"SELECT t.id FROM tasks t JOIN asked a ON a.task=t.id WHERE t.state='open' AND t.title=? AND a.message IN ({marks})",
                                    (title, *(m["id"] for m in asked))).fetchone()
@@ -1613,6 +1627,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if done:
                     again(done)
                     return {"created": False, "reason": "이 말로 이미 같은 이름의 작업을 만들었습니다.", "task": self.s._brief(done, now)} | at(done)
+            elif self._completion_state(db, self._chat(db, f"H-{min(found, key=lambda m: m['id'])['chat']}"))["completed"]:
+                raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
             ident = self.s._new_task(db, now, me, title, goal, done_when, USER, me, True, up, next_action, context)
             db.executemany("INSERT INTO asked VALUES(?,?)", [(ident, m) for m in messages])
             self._set_chat(db, ident, there["id"] if there else db.execute("SELECT chat FROM messages WHERE id=?", (min(messages),)).fetchone()[0])
@@ -2718,6 +2734,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             c = self._chat(db, chat)
             if c["archived_at"]:
                 raise Refused("보관한 대화에는 지속 역할을 만들 수 없습니다.")
+            if self._completion_state(db, c)["completed"]:
+                raise Refused("완료한 대화에는 지속 역할을 만들 수 없습니다. 먼저 사용자가 다시 열어 주세요.")
             boundary = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
             if user_direct:
                 ct.require(me == USER, "사용자만 직접 설정할 수 있습니다.")
@@ -2768,6 +2786,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             ref = f"T-{t['id']}"
             if t["state"] != "open" or t["requester"] != USER or t["turn"] != turn or t["chat"] is None or t["run"] is not None:
                 raise Refused("열려 있는 사용자 요청 작업과 현재 turn에서만 지속 역할로 전환할 수 있습니다.")
+            if self._completion_state(db, self._chat(db, f"H-{t['chat']}"))["completed"]:
+                raise Refused("완료한 대화에는 지속 역할을 만들 수 없습니다. 먼저 사용자가 다시 열어 주세요.")
             if t["holder"] != t["worker"] or self._tracks(db, t):
                 raise Refused("검수를 기다리는 결과가 남아 있어 지속 역할로 전환할 수 없습니다. 먼저 결과를 처리해 주세요.")
             if self._waits_on(db, t) or self._unresolved(db, t):
@@ -2907,11 +2927,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             raise Refused("갈래를 시작하거나 옮긴 표시에서는 대화를 시작할 수 없습니다. 사용자나 비서가 한 말을 골라 주세요.")
         return m
 
-    def _holding(self, db, c, me):
+    def _holding(self, db, c, me, members=None):
         """What is still going on in a conversation, as it counts for the one who would put it away. `change` acts on this and `_put_away_view` shows it."""
         words = db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL ORDER BY id", (c["id"], USER)).fetchall()
         if me == USER:  # what the program wrote after a button waits for no answer, nor do words to an assistant that is not registered
-            words = [m for m in words if not self._written(db, m)] if c["who"] in self.s.members() and not c["archived_at"] else []
+            words = [m for m in words if not self._written(db, m)] if c["who"] in (self.s.members() if members is None else members) and not c["archived_at"] else []
         open_ = [(t, self._quiet(db, t)) for t in self._in(db, c["id"]) if t["state"] == "open"]
         return {"words": words, "tasks": [t for t, quiet in open_ if not quiet], "tracking": [t for t, quiet in open_ if quiet],
                 "questions": self._unanswered(db, c["id"]) if me == USER else 0, "below": self._below(db, c["id"]),
@@ -2934,14 +2954,80 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 "tasks": lambda: {"tasks": [f"T-{t['id']}" for t in mine["tasks"]]},
                 "steps": lambda: {"steps": [s["id"] for s in mine["steps"]]}}
         blockers = [{"why": HELD[key]} | refs[key]() for key in STOPS_ASSISTANT if mine[key]]
-        return {"ok": not blockers} | ({"blockers": blockers} if blockers else {}) | {"user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
+        return {"ok": False, "blockers": [{"why": "갈래 보관과 완료는 사용자만 할 수 있습니다."}] + blockers,
+                "user_confirms": [HELD[key] for key in ASKS_USER if users[key]]}
+
+    def _completion_state(self, db, c):
+        event = db.execute("SELECT id,at,action FROM events WHERE ref=? AND action IN (?,?,?) ORDER BY id DESC LIMIT 1",
+                           (f"H-{c['id']}", "사용자 갈래 완료", "사용자 갈래 재개", "새 소식으로 갈래 재개")).fetchone()
+        done = bool(event and event["action"] == "사용자 갈래 완료")
+        legacy = db.execute("SELECT COALESCE(MAX(id),0) FROM events WHERE ref=? AND action=?",
+                            (f"H-{c['id']}", "기존 보관 상태 변경")).fetchone()[0]
+        return {"completed": done, "version": max(event["id"] if event else 0, legacy), "at": event["at"] if done else None}
+
+    def completion_state(self, ref):
+        """Explicit user completion only; an older archive is not evidence of completion."""
+        return self.s._look(lambda db, now: self._completion_state(db, self._chat(db, ref)))
+
+    def _completion_witness(self, db, c, members=None):
+        events = db.execute("""SELECT COALESCE(MAX(e.id),0) FROM events e WHERE e.ref=?
+            OR e.ref IN (SELECT 'T-'||id FROM tasks WHERE chat=?)
+            OR e.ref IN (SELECT 'C-'||contact FROM messages WHERE chat=? AND contact IS NOT NULL)
+            OR e.ref IN (SELECT 'message-'||id FROM messages WHERE chat=?)
+            OR e.ref IN (SELECT 'D-'||d.id FROM decisions d JOIN tasks t ON t.id=d.task WHERE t.chat=?)""",
+                            (f"H-{c['id']}", c["id"], c["id"], c["id"], c["id"])).fetchone()[0]
+        return {"events": events,
+                "messages": db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=?", (c["id"],)).fetchone()[0],
+                "registered": c["who"] in (self.s.members() if members is None else members)}
+
+    def completion_preview(self, ref):
+        def read(db, now):
+            c = self._chat(db, ref)
+            members = self.s.members()
+            held = self._holding(db, c, USER, members)
+            # A legacy archive is not evidence that unanswered user messages vanished.
+            if c["archived_at"] and c["who"] in members:
+                held["words"] = [m for m in db.execute("SELECT * FROM messages WHERE chat=? AND sender=? AND handled_at IS NULL ORDER BY id", (c["id"], USER))
+                                 if not self._written(db, m)]
+            return {"completion": self._completion_state(db, c), "witness": self._completion_witness(db, c, members),
+                    "waiting": [self._message(m, db) for m in held["words"]], "questions": held["questions"],
+                    "tasks": len(held["tasks"]), "tracking": len(held["tracking"]), "below": len(held["below"])}
+        return self.s._look(read)
+
+    def set_completion(self, me, ref, completed, version, witness=None):
+        """Record a user decision with a compare-and-swap version, without changing work or archive history.
+
+        The authenticated web route requires a preview witness for completion. Event IDs, unlike
+        timestamps, distinguish multiple changes within the same clock tick.
+        """
+        if me != USER:
+            raise Refused("갈래 완료와 재개는 사용자만 할 수 있습니다.")
+        if type(completed) is not bool or type(version) is not int or version < 0:
+            raise Refused("완료 상태와 확인한 버전을 확인해 주세요.")
+
+        def work(db, now):
+            c = self._chat(db, ref)
+            if c["base"]:
+                raise Refused("기본 대화는 완료할 수 없습니다.")
+            old = self._completion_state(db, c)
+            if version != old["version"]:
+                raise Refused("그 사이 갈래 상태가 바뀌었습니다. 다시 확인해 주세요.")
+            if witness is not None and witness != self._completion_witness(db, c):
+                raise Refused("그 사이 새 소식이 있어 갈래를 완료하지 않았습니다. 다시 확인해 주세요.")
+            if not completed and old["completed"] and c["archived_at"]:
+                db.execute("UPDATE chats SET archived_at=NULL WHERE id=?", (c["id"],))
+                self.s._log(db, now, USER, f"H-{c['id']}", "기존 보관 상태 변경", archived=False, previous_at=c["archived_at"])
+            if old["completed"] != completed:
+                self.s._log(db, now, USER, f"H-{c['id']}", "사용자 갈래 완료" if completed else "사용자 갈래 재개", previous=version)
+            return self._completion_state(db, c)
+        return self.s._run(work, settle=False)
 
     def change(self, me, ref, title="", archived=None, anyway=False, put_away=None, unanswered=(), seen=None, contract=None, purpose=None):
         """me: the assistant whose conversation it is, or the user. anyway: the user saw what is still going on in it and puts it away all the same.
         Putting away what is away already changes nothing. The user gets `put_away`, which names this one time; with it, opening takes back that time
         only, and not one that came after it from another page or the assistant.
-        Work that only keeps an eye on something (`_quiet`) is no reason to ask and none to refuse an assistant either: it goes on (`tracking` counts it).
-        Branches still open below are no reason to ask or refuse: they stay in the list with the way to them (`below` counts them for the user). What the program
+        Only the user may change archived; older user web calls keep their original guards. Work that only keeps an eye on something (`_quiet`) goes on
+        (`tracking` counts it). Branches still open below stay in the list with the way to them (`below` counts them for the user). What the program
         wrote after a button waits for no answer, and neither do words to an assistant that is no longer registered at this very moment.
         unanswered: the words without an answer the user was shown and puts it away in spite of; one more, or an answer after the message `seen`, and it is
         asked again. They stay as they are. Only for the user, like `anyway`, which speaks of the work and never of these words.
@@ -2961,6 +3047,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused(f"이 대화는 {c['who']}의 대화입니다.")
             if c["base"]:
                 raise Refused("기본 대화는 이름을 바꾸거나 보관할 수 없습니다." + (" 지향점도 두지 않습니다." if aim else ""))
+            if me != USER and archived is not None:
+                raise Refused("갈래 보관과 재개는 사용자만 할 수 있습니다.")
             if title and title != c["title"] and me != USER and not c["auto"]:
                 raise Refused("사용자가 정한 이름이라 바꿀 수 없습니다.")
             if archived is False and put_away is not None and c["archived_at"] not in (None, put_away):
@@ -2984,6 +3072,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             auto = c["auto"] if not title else 0 if me == USER or not c["auto"] else 1
             since = c["archived_at"] if archived is None else c["archived_at"] or now if archived else None
             db.execute("UPDATE chats SET title=?,auto=?,archived_at=? WHERE id=?", (title or c["title"], auto, since, c["id"]))
+            if bool(since) != bool(c["archived_at"]):
+                self.s._log(db, now, USER, f"H-{c['id']}", "기존 보관 상태 변경", archived=bool(since), previous_at=c["archived_at"], archived_at=since)
             if title and auto and not naming and not means(title):  # held only for now where a name is replaced or read as proof
                 self.s._log(db, now, me, f"H-{c['id']}", OLD_NAME, title=title, auto=2)
             elif title and self._old_name(db, c["id"]):
@@ -3014,7 +3104,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         ours = lambda sql, ident: [f"H-{r['id']}" for r in db.execute(f"SELECT id FROM chats WHERE who=? AND {sql} ORDER BY id", (c["who"], ident))]
         last, first, now = self._moved(db, c["id"]), self._origin(db, c), self._anchor(db, c)
         return {"chat": f"H-{c['id']}", "title": c["title"], "base": bool(c["base"]), "parent": next(iter(ours("id=?", c["parent"])), None), "children": ours("parent=?", c["id"]),
-                "archived": bool(c["archived_at"]), "starts_from": spot(now), "first_started_from": spot(first), "last_move": last["id"] if last else 0,
+                "archived": bool(c["archived_at"]), "completion": self._completion_state(db, c), "starts_from": spot(now), "first_started_from": spot(first), "last_move": last["id"] if last else 0,
                 } | ({"pinned": True} if self._pinned(db, c["id"]) else {}) | ({"last_moved_by": USER if last["actor"] == USER else "assistant", "taken_back": last["undoes"] is not None} if last else {})
 
     def move(self, ref, to, was, seen, me=USER):
@@ -3036,6 +3126,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             self._unmoved(db, c, was, seen)
             if up["archived_at"]:
                 raise Refused("보관한 대화 아래로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화 아래로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
             before = self._anchor(db, c)
             link = self._post(db, now, up, SYSTEM, ("" if me == USER else "비서가 ") + f"‘{c['title']}’ 갈래를 여기에 옮겼어요.")
             before = before and before["id"] != self._birth(db, c["id"]) and before["id"] or None  # that one is known without being kept here, see _anchor
@@ -3114,6 +3206,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused("그 사이 작업의 차례나 자리가 바뀌어 옮기지 않았습니다. 확인하고 다시 골라 주세요.")
             if up["archived_at"]:
                 raise Refused("보관한 대화로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화로는 옮길 수 없습니다. 먼저 그 대화를 다시 열어 주세요.")
             name = f"T-{t['id']}"
             if any(d["status"] in WAITS for d in self._decisions(db, t["id"])):
                 raise Refused("아직 정하지 않은 결정이 있는 작업은 옮길 수 없습니다. 정하거나 거둔 뒤 옮겨 주세요.")
@@ -3177,6 +3271,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             raise Refused("기본 대화는 옮길 수 없습니다.")
         if c["archived_at"]:
             raise Refused("보관한 갈래입니다. 먼저 다시 열어 주세요.")
+        if self._completion_state(db, c)["completed"]:
+            raise Refused("완료한 갈래입니다. 먼저 다시 열어 주세요.")
         return c
 
     def _apart(self, db, c, up):
@@ -3195,9 +3291,12 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         group = db.execute("SELECT id,who,archived_at,(SELECT MAX(id) FROM moves WHERE chat=c.id) moved "
                            "FROM chats c WHERE parent=? ORDER BY id", (parent,)).fetchall()
         slots.extend(r["id"] for r in group if r["id"] not in known)
-        active = {r["id"] for r in group if r["archived_at"] is None}
+        completion = {r["id"]: self._completion_state(db, r) for r in group}
+        active = {r["id"] for r in group if r["archived_at"] is None and not completion[r["id"]]["completed"]}
         # Checking revision and parent state rejects stale menus after parent moves/archives or order replays.
-        snapshot = [saved["revision"] if saved else 0, tuple(up) if up else None, [tuple(r) for r in group]]
+        snapshot = [saved["revision"] if saved else 0, tuple(up) if up else None,
+                    self._completion_state(db, {"id": parent}),
+                    [(tuple(r), completion[r["id"]]) for r in group]]
         token = hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
         return slots, active, {"seen": token, "manual": bool(known)}
 
@@ -3489,7 +3588,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         unread = db.execute("SELECT COUNT(*) FROM messages WHERE chat=? AND sender NOT IN (?,?) AND id>?", (c["id"], USER, SYSTEM, c["read"])).fetchone()[0]
         moved = db.execute("SELECT MAX(e.at) FROM events e JOIN tasks t ON e.ref='T-'||t.id WHERE t.chat=?", (c["id"],)).fetchone()[0]
         start = self._anchor(db, c)
-        return {"id": f"H-{c['id']}", "who": c["who"], "title": c["title"], "base": bool(c["base"]), "archived": bool(c["archived_at"]), "unread": unread,
+        return {"id": f"H-{c['id']}", "who": c["who"], "title": c["title"], "base": bool(c["base"]), "archived": bool(c["archived_at"]), "completion": self._completion_state(db, c), "unread": unread,
                 "parent": f"H-{c['parent']}" if c["parent"] else None, "start": start["id"] if start else None,
                 "moved_at": stamp(max(last["at"] if last else 0, moved or 0, c["created_at"])), "last": self._message(last, db) | {"text": last["text"][:120]} if last else None}
 
@@ -4127,6 +4226,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 raise Refused(f"‘{name}’ 프로젝트의 갈래가 이미 열려 있습니다. 이 글은 보내지 않았습니다.", {"chat": here[0]})
             if up["archived_at"]:
                 raise Refused("보관한 대화 아래에서는 시작할 수 없습니다. 다른 자리에서 시작해 주세요.")
+            if self._completion_state(db, up)["completed"]:
+                raise Refused("완료한 대화 아래에서는 시작할 수 없습니다. 다른 자리에서 시작해 주세요.")
             line = self._post(db, now, up, SYSTEM, BEGAN)
             c = self._open(db, now, who, name, None, int(not name), [text], up["id"], excerpt=bool(naming))
             db.execute("INSERT INTO begun(chat,once,project,message) VALUES(?,?,?,?)", (c["id"], once or None, p and p["id"], line))
@@ -4172,7 +4273,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def _of_project(self, db, p):
         """The branches that were started from a project: those in use and those put away, the newest first."""
         rows = db.execute("SELECT c.id,c.archived_at FROM begun b JOIN chats c ON c.id=b.chat WHERE b.project=? AND c.who=? ORDER BY c.id DESC", (p["id"], p["who"])).fetchall()
-        return [f"H-{r['id']}" for r in rows if not r["archived_at"]], [f"H-{r['id']}" for r in rows if r["archived_at"]]
+        away = lambda r: bool(r["archived_at"]) or self._completion_state(db, r)["completed"]
+        return [f"H-{r['id']}" for r in rows if not away(r)], [f"H-{r['id']}" for r in rows if away(r)]
 
     def _projects(self, db):
         out = []

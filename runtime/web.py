@@ -966,6 +966,7 @@ class Web:
             ("POST", "look_check", 1): lambda: c.check_looks(self.looks, text("basis"), data.get("hidden")),
             ("POST", "dismiss_looks", 2): lambda: self.looks.dismiss(self._numbered(what[1])) or {},
             ("GET", "chats", 2): lambda: c.show(what[1], int(request.query_params.get("since") or 0)),
+            ("GET", "completion", 2): lambda: c.completion_preview(what[1]),
             ("GET", "refs", 2): lambda: c.reference_titles(what[1], self._reference_ids(request.query_params)),
             ("GET", "look_back", 2): lambda: look_back.lookup(self.store, what[1], cursor=request.query_params.get('cursor')),
             ("GET", "tasks", 2): lambda: c.task(what[1]),
@@ -983,6 +984,7 @@ class Web:
             ("POST", "projects", 2): lambda: c.project("", text("name"), text("parent"), what[1], self._yes(data.get("gone")), given("guide"), given("guide_was")),
             ("POST", "chats", 2): lambda: c.change("user", what[1], text("title"), data.get("archived"), data.get("anyway") is True, data.get("put_away"),
                                                        self._list(data.get("unanswered")), data.get("seen")),
+            ("POST", "completion", 2): lambda: self._completion(what[1], data),
             ("POST", "purpose", 2): lambda: c.set_purpose(what[1], data["text"], self._whole(data["seen"])),
             ("POST", "order", 2): lambda: c.reorder(what[1], text("parent"), text("seen"), text("action")),
             ("POST", "move", 2): lambda: c.move(what[1], text("to"), text("from"), self._whole(data["seen"])),
@@ -1113,6 +1115,18 @@ class Web:
         if type(value) is not int:
             raise ValueError
         return value
+
+    def _completion(self, ref, data):
+        completed = self._sure(data.get("completed"))
+        version = self._whole(data.get("version"))
+        witness = data.get("witness")
+        if completed and (not isinstance(witness, dict) or set(witness) != {"events", "messages", "registered"}
+                          or type(witness["registered"]) is not bool
+                          or any(type(witness[k]) is not int or witness[k] < 0 for k in ("events", "messages"))):
+            raise ValueError("completion requires a preview")
+        if not completed and witness is not None:
+            raise ValueError("resume does not take a preview")
+        return self.chats.set_completion(USER, ref, completed, version, witness)
 
     def _succeed(self, data):
         allowed = {"retired", "successor", "basis", "once"}

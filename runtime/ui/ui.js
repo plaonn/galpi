@@ -7,6 +7,10 @@
 // Every screen is drawn from the server's answer; drafts and the focus survive the redraw that follows each refresh.
 // The text box that has the keyboard is never replaced by such a redraw: the new screen is put around it (putAround).
 
+// Away from the list in use: completed by the user, or put away before there was completion.
+const isAway = (c) => !!(c && (c.archived || c.completion?.completed));
+const awayLabel = (c) => c?.archived ? "보관됨" : "완료됨";
+
 const EVERY = 10_000, SOON = 3_000; // SOON: while an open conversation waits for an answer
 const $ = (id) => document.getElementById(id);
 const main = $("main"), dialog = $("dialog");
@@ -541,7 +545,7 @@ function purgeBranch(id) {
   }
 }
 function eligibleBranch(row, snapshot = state) {
-  return row && !row.archived && snapshot.assistants.includes(row.who) && !(snapshot.hidden || []).includes(row.who);
+  return row && !isAway(row) && snapshot.assistants.includes(row.who) && !(snapshot.hidden || []).includes(row.who);
 }
 /** The conversation in front of the user, which the screen reads for itself. One that something covers is warmed like the others. */
 function inFront(path) {
@@ -1948,7 +1952,7 @@ const nameOf = (c) => (c?.base ? c.who : c?.title);
 const place = (who, id) => {
   const c = chat(id);
   if (!c) return who;
-  return `${c.base ? who : `${who} · ${c.title}`}${c.archived ? " (보관됨)" : ""}`;
+  return `${c.base ? who : `${who} · ${c.title}`}${isAway(c) ? ` (${awayLabel(c)})` : ""}`;
 };
 const wanted = (text) => h("span", { class: "badge mine" }, `${text} ›`);
 
@@ -2287,7 +2291,7 @@ function homeScreen(items) {
   if (restore) return [h("div", { class: "scroll" }, h("div", { class: "page" }, restore))];
   if (!state.assistants.length) return [h("div", { class: "scroll" }, h("p", { class: "calm" }, NOBODY))];
   const stalledCount = (state.stalled || []).length + (state.orphans || []).length;
-  const openBranches = state.chats.filter((c) => !c.base && !c.archived).length;
+  const openBranches = state.chats.filter((c) => !c.base && !isAway(c)).length;
   return [h("div", { class: "scroll" }, h("div", { class: "calm home-empty" },
     h("h1", { class: "home-title" }, "갈피"),
     items.length > 0
@@ -2432,8 +2436,8 @@ function treeIndex(current) {
   for (let i = 0; i < order.length; i++) for (const x of below(order[i])) order.push(x);
   for (let i = order.length - 1; i >= 0; i--) { // the ones below first
     const c = order[i], under = below(c);
-    total.set(c.id, under.reduce((n, x) => n + Number(tree.kept || !x.archived) + total.get(x.id), 0));
-    if (!c.archived || tree.kept || c.id === current || drafts.has(c.id) || under.some((x) => shown.has(x.id))) shown.add(c.id);
+    total.set(c.id, under.reduce((n, x) => n + Number(tree.kept || !isAway(x)) + total.get(x.id), 0));
+    if (!isAway(c) || tree.kept || c.id === current || drafts.has(c.id) || under.some((x) => shown.has(x.id))) shown.add(c.id);
     if (way.has(c.id) || c.turns > 0 || c.unread > 0 || c.pinned || under.some((x) => shown.has(x.id) && needed.has(x.id))) needed.add(c.id);
   }
   return { byId, way, below, inTree: (c) => shown.has(c.id), needed: (c) => needed.has(c.id), total: (c) => total.get(c.id), drafts: (c) => drafts.get(c.id) || [] };
@@ -2499,17 +2503,17 @@ function branchRow(c, current, ix, depth = 0, passed = false, projection = null)
   const arrow = kids.length > 0 && h("button", { class: `arrow ${c.base ? "root-fold" : ""} ${open ? "open" : ""}`, title: walk || null, type: "button", "data-fold": c.id, "aria-expanded": String(open), "aria-label": `‘${name}’의 하위 갈래${!open && some ? ", 확인할 갈래와 Pin만 보임" : !open && shown.length ? ", 지금 보는 갈래만 보임" : ""}`,
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); if (projection) { if (open) clearProjectionBelow(c, ix, expanded); else expanded.add(c.id); } else { for (const id of projectionOpen.keys()) { for (let node = ix.byId.get(id); node; node = ix.byId.get(node.parent)) if (node.id === c.id) { projectionOpen.delete(id); break; } } keepFold(c, !open); } draw(true); (box.isConnected ? box : main).querySelector(`[data-fold="${c.id}"]`)?.focus({ preventScroll: true }); } }, c.base ? [avatar(c.who), !open && h("span", { class: "root-fold-indicator", "aria-hidden": "true" }, "›")] : ring(c.walk));
   const talking = talksIn(c), [hiddenTalk, work] = [hidden.over, !c.walk && !c.turns && !talking && c.active];
-  const pinnable = !c.base && (!c.archived || c.pinned);
+  const pinnable = !c.base && (!isAway(c) || c.pinned);
   const title = c.provisional ? `임시 제목: ${name}` : name, hint = c.provisional && h("span", { class: "sr-only" }, " (임시 제목)");
   const text = h("span", { class: "row-body" }, h("span", { class: "row-top" }, c.base ? h("h2", {}, h("strong", { title }, name), h("span", { class: "sr-only" }, " 대화"))
     : [h("strong", { class: c.provisional ? "provisional" : null, title }, name), hint]),
-    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), c.archived && h("span", { class: "away-mark", title: "보관한 갈래" }, boxIcon(true), "보관됨"),
+    h("span", { class: "row-sub" }, pinnable ? h("span", { class: "since" }, h("span", { class: "pin-slot", "aria-hidden": "true" }), lastAt(c)) : lastAt(c), c.base && !here && h("small", {}, "연결 끊김"), isAway(c) && h("span", { class: "away-mark", title: c.archived ? "보관한 갈래" : "완료한 갈래" }, boxIcon(true), awayLabel(c)),
       !c.turns && talking > 0 && num("talk", talking, `이야기 중 ${talking}`, `이야기 ${talking}`),
       !c.turns && !talking && !hidden.turns && !hidden.unread && hiddenTalk > 0 && num("talk", hiddenTalk, `하위 이야기 중 ${hiddenTalk}`, `이야기 +${hiddenTalk}`),
       work > 0 && num("work", work, `진행 중인 작업 ${work}개`, `진행 ${work}`),
       walk && h("span", { class: "sr-only" }, ` ${walk}`)));
   const places = marks({ turns: c.turns, unread: c.unread }, hidden, c);
-  return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${c.archived ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
+  return h("li", { class: `${way.has(c.id) ? "on" : ""} ${passed ? "passed" : ""}` }, h("div", { class: `branch-row ${c.base ? "root" : ""} ${c.base && !here ? "gone" : ""} ${isAway(c) ? "kept" : ""} ${all.length ? "over" : ""} ${next >= 0 ? "way" : ""} ${c.id === current ? "here" : ""}` },
     pinnable && pinButton(c),
     arrow || h("span", { class: "node", "aria-hidden": "true", title: walk || null }, c.base ? avatar(c.who) : ring(c.walk)),
     h("a", { class: "chat-row", href: chatHash(c.id), "aria-current": c.id === current ? "page" : null }, text, places),
@@ -2594,8 +2598,8 @@ function togglePin(trigger, c) {
 /** At the right edge of a row, over what is there: under a mouse or the keyboard a new branch, putting away and the menu; for a finger the menu alone. */
 function rowActs(c, name) {
   const acts = [movable(c) && sproutButton(c, "sprout"),
-    !c.archived && h("button", { class: "put", type: "button", title: "보관", "data-put": c.id, "aria-label": `‘${name}’ 보관`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
-    (!c.archived || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
+    !isAway(c) && h("button", { class: "put", type: "button", title: "완료", "data-put": c.id, "aria-label": `‘${name}’ 완료`, onclick: (e) => putAway(e.currentTarget, c) }, boxIcon()),
+    (!isAway(c) || c.points?.now || c.pinned) && h("button", { class: "row-more", type: "button", title: "더보기", "data-more": c.id, "aria-haspopup": "menu", "aria-expanded": String(menuFor === c.id), "aria-label": `‘${name}’ 더보기`,
       onpointerdown: () => { pressedOpen = menuFor; }, onclick: (e) => toggleRowMenu(e.currentTarget, c.id) }, moreIcon())].filter(Boolean);
   return acts.length > 0 && h("span", { class: "row-acts" }, acts);
 }
@@ -2611,8 +2615,8 @@ const menuTrigger = () => menuFor && inList("more", menuFor);
 function rowItems(c) {
   const now = c.points?.now;
   return [movable(c) && ["새 갈래 시작하기", () => startNew(c.id)],
-    !c.archived && ["보관하기", (trigger) => putAway(trigger, c)],
-    (!c.archived || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => togglePin(trigger, c)],
+    !isAway(c) && ["완료하기", (trigger) => putAway(trigger, c)],
+    (!isAway(c) || c.pinned) && [c.pinned ? "Pin 해제" : "Pin 하기", (trigger) => togglePin(trigger, c)],
     now && chat(now.chat) && ["현재 연결점 보기", () => leadTo(now), place(chat(now.chat).who, now.chat)]].filter(Boolean);
 }
 const itemsKey = (c) => JSON.stringify(rowItems(c).map(([label, , where]) => [label, where]));
@@ -2713,30 +2717,29 @@ function sameIn(box, el) {
 const rowOf = (id) => (phone.matches ? main : $("chats")).querySelector(`.chat-row[href="${CSS.escape(chatHash(id))}"]`);
 let away = [], putAt = 0; // away: the notices on the screen, the newest last; putAt: when a row last went from under the pointer
 
-/** done, or what the user has to be told first, as it is now. */
-async function tryAway(c, sure = {}) {
-  try {
-    return { done: await api(`chats/${c.id}`, { archived: true, ...sure }) };
-  } catch (err) {
-    if (!err.left) throw err;
-    const [now, data] = await Promise.all([api("state"), api(`chats/${c.id}`)]);
-    return { left: err.left, data, chats: now.chats };
-  }
-}
-/** The server looks at what is there now, not at what this page last saw. What still goes on and what waits for an answer is said first. */
-function putAway(button, c) {
+function putAway(button, c, returnTo = null) {
   if (Date.now() - putAt < 500) return; // the next row has just moved under a second tap
   const keys = byKeys(), first = button.dataset.more ? ["more", "put"] : ["put", "more"]; // the menu button, when it was chosen there
   const back = () => keys && dialog.addEventListener("close", () => (inList(first[0], c.id)?.checkVisibility() ? inList(first[0], c.id) : inList(first[1], c.id))?.focus(), { once: true });
-  return send(button, () => tryAway(c), (out) => {
-    if (out.done) return wentAway(c, out.done, keys);
-    archiveDialog(c, out);
+  return send(button, async () => { const preview = await api(`completion/${c.id}`); return [preview, await api(`chats/${c.id}`)]; }, ([preview, data]) => {
+    const busy = own(data).busy.filter((t) => !t.quiet);
+    openDialog("이 갈래를 완료할까요?", "완료", [
+      preview.waiting.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${preview.waiting.length}`), h("ul", {}, preview.waiting.map((m) => h("li", {}, h("span", { class: "said" }, m.text))))),
+      data.questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${data.questions.length}개`), h("ul", {}, data.questions.map((q) => h("li", {}, q.about)))),
+      data.decisions.some((d) => d.open) && h("div", { class: "warning" }, h("b", {}, "아직 정하지 않은 결정"), h("ul", {}, data.decisions.filter((d) => d.open).map((d) => h("li", {}, d.title)))),
+      data.results.some((r) => r.live) && h("div", { class: "warning" }, h("b", {}, "확인할 결과"), h("ul", {}, data.results.filter((r) => r.live).map((r) => h("li", {}, r.summary)))),
+      busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `진행 중인 작업 ${busy.length}개`), h("ul", {}, busy.map((t) => h("li", {}, t.title, badge(t))))),
+      preview.below > 0 && h("p", { class: "dim" }, `하위 갈래 ${preview.below}개는 그대로 남아요.`),
+      h("p", { class: "dim" }, "완료해도 답과 확인을 기다리는 항목은 그대로 남아요. 언제든 다시 이어갈 수 있어요.")],
+    () => api(`completion/${c.id}`, { completed: true, version: preview.completion.version, witness: preview.witness }).catch((err) => { if (err.told) dialog.close(); throw err; }),
+    (out) => wentAway(c, { ...out, below: preview.below, tracking: preview.tracking }, keys, preview.waiting.length, returnTo), "",
+    preview.waiting.length ? ["대화 보기", () => { location.hash = chatHash(c.id, preview.waiting[0].id); }] : null);
     back();
   });
 }
 /** The small numbers of the row in words. */
 function going(c) {
-  const kids = below(c).filter((x) => !x.archived).length, text = [works(c), kids > 0 && `바로 아래 갈래 ${kids}개`].filter(Boolean).join(" · ");
+  const kids = below(c).filter((x) => !isAway(x)).length, text = [works(c), kids > 0 && `바로 아래 갈래 ${kids}개`].filter(Boolean).join(" · ");
   return text && h("p", { class: "dim" }, text);
 }
 /** The messages above that a branch hangs on: [what to call it, where]. The second only while it is somewhere else than where it first started. */
@@ -2752,12 +2755,12 @@ function leadTo({ chat: id, message }) {
 }
 function canOrder(c) {
   const parent = chat(c.parent);
-  return movable(c) && parent && state.sibling_order?.[parent.id] && (state.sibling_order[parent.id].manual || below(parent).filter((x) => !x.archived).length > 1);
+  return movable(c) && parent && state.sibling_order?.[parent.id] && (state.sibling_order[parent.id].manual || below(parent).filter((x) => !isAway(x)).length > 1);
 }
 function orderButtons(c) {
   if (!canOrder(c)) return null;
   const parent = chat(c.parent), { seen, manual } = state.sibling_order[parent.id];
-  const siblings = below(parent).filter((x) => !x.archived), at = siblings.findIndex((x) => x.id === c.id);
+  const siblings = below(parent).filter((x) => !isAway(x)), at = siblings.findIndex((x) => x.id === c.id);
   const choice = (action, label, disabled) => h("button", { class: "btn", type: "button", disabled,
     onclick: async (e) => {
       await send(e.currentTarget, () => api(`order/${c.id}`, { parent: parent.id, seen, action }).catch((err) => {
@@ -2780,31 +2783,30 @@ function awayMenu(c) {
   dialog.showModal();
 }
 /** It is away. Whoever was in it goes to the nearest one above still in use, and comes back if it is taken back from there. */
-function wentAway(c, out, keys = false, words = 0) { // words: how many without an answer went with it
+function wentAway(c, out, keys = false, words = 0, returnTo = null) { // words: how many without an answer went with it
   putAt = Date.now();
-  if (out.changed === false) return toast("이미 보관한 갈래예요.");
+  if (!out.completed) return toast("완료 상태가 바뀌었어요.");
   const from = location.hash;
   let to = null;
-  if (chat(c.id)) chat(c.id).archived = true; // until the next answer of the server says so
+  if (chat(c.id)) chat(c.id).completion = out; // until the next answer of the server says so
   if (route().screen === "chat" && route().id === c.id) {
     let up = chat(c.parent);
-    while (up.archived) up = chat(up.parent);
-    location.hash = to = chatHash(up.id);
+    while (isAway(up)) up = chat(up.parent);
+    location.hash = to = returnTo || chatHash(up.id);
   }
   const item = { id: c.id }, stay = () => clearTimeout(item.timer), leave = (ms) => { stay(); item.timer = setTimeout(() => dropAway(item), ms); };
-  const undo = h("button", { type: "button", "aria-label": `‘${c.title}’ 보관 실행 취소`, onclick: (e) => {
+  const undo = h("button", { type: "button", "aria-label": `‘${c.title}’ 완료 실행 취소`, onclick: (e) => {
     const typed = byKeys();
     putAt = 0; // meant, whatever is tapped next
     stay();
-    send(e.currentTarget, () => api(`chats/${c.id}`, { archived: false, put_away: out.put_away }).catch((err) => { if (err.told) dropAway(item); throw err; }), (back) => {
+    send(e.currentTarget, () => api(`completion/${c.id}`, { completed: false, version: out.version }).catch((err) => { if (err.told) dropAway(item); throw err; }), (back) => {
       dropAway(item);
-      if (back.changed === false) toast("이미 다시 열려 있어요.");
       if (to && location.hash === to) location.hash = from;
     }).then(() => { if (away.includes(item)) leave(TAKE_BACK); else { const row = rowOf(c.id); row?.scrollIntoView({ block: "nearest" }); if (typed) row?.focus({ preventScroll: true }); } });
   } }, "실행 취소");
   item.el = h("div", { class: "went", onpointerenter: (e) => e.pointerType === "mouse" && stay(), onpointerleave: (e) => e.pointerType === "mouse" && !undo.disabled && !item.el.contains(document.activeElement) && leave(AGAIN),
     onfocusin: stay, onfocusout: () => !undo.disabled && leave(AGAIN), onkeydown: (e) => { if (e.key === "Escape") { dropAway(item); (rowOf(c.parent) || $("give-open") || $("chats").querySelector("a, button"))?.focus(); } } },
-  h("span", { class: "name" }, `‘${c.title}’`), h("span", {}, "보관됨 ·"), undo,
+  h("span", { class: "name" }, `‘${c.title}’`), h("span", {}, "완료됨 ·"), undo,
   (out.below > 0 || words > 0 || out.tracking > 0) && h("small", {}, [out.tracking > 0 && "추적은 계속돼요", out.below > 0 && "하위 갈래가 열려 있어 목록에 남아요", words > 0 && "비서가 답하면 다시 열려요"].filter(Boolean).join(" · ")));
   away.filter((x) => x.id === c.id).forEach(dropAway);
   away.push(item);
@@ -2821,7 +2823,7 @@ function dropAway(item) {
 const NOBODY = "아직 연결된 비서가 없어요. 비서를 연결하면 여기서 대화하고 일을 맡길 수 있어요.";
 
 function chatList(current) {
-  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => c.archived), ix = treeIndex(current), hidden = past.filter((c) => !ix.inTree(c)).reduce((n, c) => n + c.turns, 0);
+  const names = state.assistant_order?.names || [...new Set([...state.assistants, ...state.chats.map((c) => c.who)])], past = state.chats.filter((c) => isAway(c)), ix = treeIndex(current), hidden = past.filter((c) => !ix.inTree(c)).reduce((n, c) => n + c.turns, 0);
   const away = new Set(state.hidden), seen = names.filter((n) => !away.has(n)), tucked = names.filter((n) => away.has(n));
   const who = (name) => {
     const root = state.chats.find((c) => c.who === name && c.base), here = state.assistants.includes(name);
@@ -2831,7 +2833,7 @@ function chatList(current) {
     if (section && ownOf(name)?.color) section.style.setProperty("--hue", ownOf(name).line); // the lines of its tree
     return section;
   };
-  return [past.length > 0 && h("label", { class: "keep" }, h("span", {}, `보관한 갈래도 보기 (${past.length})`), hidden > 0 && h("span", { class: "badge mine" }, `내 차례 ${hidden}`), // above the list, so what it brings in comes below it
+  return [past.length > 0 && h("label", { class: "keep" }, h("span", {}, `완료·보관한 갈래도 보기 (${past.length})`), hidden > 0 && h("span", { class: "badge mine" }, `내 차례 ${hidden}`), // above the list, so what it brings in comes below it
     h("input", { type: "checkbox", role: "switch", checked: tree.kept, onchange: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ kept: e.currentTarget.checked }); (box.isConnected ? box : main).querySelector(".keep input")?.focus({ preventScroll: true }); } })),
   ...seen.map(who), tucked.length > 0 && hiddenGroup(tucked, current, who)];
 }
@@ -2840,7 +2842,7 @@ function chatList(current) {
  * going to one of their conversations shows that one assistant without undoing the fold or the hiding. */
 function hiddenGroup(names, current, who) {
   const open = Boolean(tree.tucked), theirs = state.chats.filter((c) => names.includes(c.who)), sum = (all, get) => all.reduce((n, c) => n + get(c), 0);
-  const turns = sum(theirs, (c) => c.turns), unread = sum(theirs.filter((c) => !c.archived), (c) => c.unread), over = sum(theirs, talksIn);
+  const turns = sum(theirs, (c) => c.turns), unread = sum(theirs.filter((c) => !isAway(c)), (c) => c.unread), over = sum(theirs, talksIn);
   const here = current?.startsWith("new/") ? origin(current.slice(4)).at?.who : chat(current)?.who;
   return h("div", { class: "tucked" }, h("button", { class: "tucked-head", type: "button", "data-tucked": "", "aria-expanded": String(open),
     onclick: (e) => { const box = e.currentTarget.closest(".chats"); setTree({ tucked: !open }); (box.isConnected ? box : main).querySelector("[data-tucked]")?.focus({ preventScroll: true }); } },
@@ -3071,7 +3073,7 @@ function beganLine(m, target) {
   const named = c && !placeholder && nameOf(c).trim() !== text.trim();
   return h("li", { class: `moved began ${here ? "" : "off"} ${String(m.id) === target ? "target" : ""}`, "data-message": m.id },
     h(c ? "a" : "p", c ? { href: chatHash(c.id), "aria-label": `${placeholder ? "새 갈래" : `새 갈래 ‘${nameOf(c)}’`} 열기. 첫 메시지: ${text}` } : {},
-      h("span", { class: "row-top" }, sprout(), h("span", {}, "새 갈래"), named && h("b", { class: "name" }, nameOf(c)), !here ? h("span", {}, "· 지금은 다른 곳에 있어요 ›") : c?.archived ? h("span", {}, "· 보관됨 ›") : c && (fresh(c) || h("span", {}, "· 열기 ›"))),
+      h("span", { class: "row-top" }, sprout(), h("span", {}, "새 갈래"), named && h("b", { class: "name" }, nameOf(c)), !here ? h("span", {}, "· 지금은 다른 곳에 있어요 ›") : isAway(c) ? h("span", {}, `· ${awayLabel(c)} ›`) : c && (fresh(c) || h("span", {}, "· 열기 ›"))),
       h("span", { class: "first" }, text)), h("time", {}, clock(new Date(m.at))));
 }
 /** Where a branch was moved to: said by the program, and leads there. Once it is elsewhere, it says so and leads there all the same. */
@@ -3084,8 +3086,8 @@ function movedLine(m, target) {
 /** The branches that start here. One that a task line above already leads to is not said twice. */
 function branches(m, tasks, here) {
   const led = [...m.noted, m.from === "user" && m.how === "taken" && m.task].map((id) => id && tasks[id]?.chat);
-  return m.threads.map(chat).filter((c) => c && !led.includes(c.id)).map((c) => h("a", { class: `branch ${c.archived ? "off" : ""}`, href: chatHash(c.id) },
-    h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), c.archived ? h("span", {}, "· 보관됨") : fresh(c) || h("span", {}, "· 갈래 열기 ›"))).concat(m.left.map(chat).filter(Boolean).map((c) => h("a", { class: "branch off", href: chatHash(c.id) }, h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), h("span", {}, "· 다른 곳으로 옮긴 갈래 ›"))));
+  return m.threads.map(chat).filter((c) => c && !led.includes(c.id)).map((c) => h("a", { class: `branch ${isAway(c) ? "off" : ""}`, href: chatHash(c.id) },
+    h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), isAway(c) ? h("span", {}, `· ${awayLabel(c)}`) : fresh(c) || h("span", {}, "· 갈래 열기 ›"))).concat(m.left.map(chat).filter(Boolean).map((c) => h("a", { class: "branch off", href: chatHash(c.id) }, h("span", { "aria-hidden": "true" }, "⑂"), h("b", {}, c.title), h("span", {}, "· 다른 곳으로 옮긴 갈래 ›"))));
 }
 
 /* ---------- the words of a message, drawn as the Markdown they are written in ---------- */
@@ -3556,7 +3558,7 @@ function messageBodies(data) {
 }
 
 function bubbles(data, target, bodies) {
-  const items = [], { messages, tasks } = data, here = data.chat.id, open = !data.chat.archived && state.assistants.includes(data.chat.who);
+  const items = [], { messages, tasks } = data, here = data.chat.id, open = !isAway(data.chat) && state.assistants.includes(data.chat.who);
   const answeredBy = new Map((data.completed_questions ?? []).map((q) => [q.id, q])); // one pass, not a search per message
   const first = messages[0]?.id ?? Infinity, whole = messages.length < 300; // an old decision among messages not shown is left out, unless it still waits
   const cards = (list) => (list.length ? [h("li", { class: `asked ${list.some((d) => d.permission) ? "permission-card" : ""}` }, h("div", { class: "set" }, list.filter((d) => WAITS.includes(d.status)).length > 1 && h("p", { class: "label" }, "함께 정할 것"),
@@ -3661,7 +3663,7 @@ function movedOriginOf(c, data = null) {
 /** Small lineage row above the branch title: current parent breadcrumb + distinct original origin badge if moved. */
 function headTop(above, origin = null, readonly = false) {
   const originEl = origin && (() => {
-    const label = `원래 출발: ${nameOf(origin.orig)}${origin.orig.archived ? " (보관됨)" : ""}`;
+    const label = `원래 출발: ${nameOf(origin.orig)}${isAway(origin.orig) ? ` (${awayLabel(origin.orig)})` : ""}`;
     if (readonly) return h("span", { class: "origin-link", title: label }, label);
     return h("a", {
       class: "origin-link",
@@ -3686,7 +3688,7 @@ const count = (data) => own(data).busy.filter(needsMe).length + loose(data).leng
 
 /** Beside the conversation: what state it is in and what is wanted. Everything else about it is on its own page. */
 function taskItem(t, data) {
-  const key = `own/${t.id}`, sure = canTalk(t) && !data.chat.archived, last = noted(t.last_note);
+  const key = `own/${t.id}`, sure = canTalk(t) && !isAway(data.chat), last = noted(t.last_note);
   return h("details", { class: `task ${needsMe(t) ? "mine" : t.view === "stalled" ? "bad" : ""}`, id: `own-${t.id}`, open: opened.has(key), ontoggle: (e) => (e.currentTarget.open ? opened.add(key) : opened.delete(key)) },
     h("summary", {}, h("span", { class: "row-top" }, h("strong", {}, t.title), badge(t)), aimLine(t), h("span", { class: "dim" }, next(t))),
     h("div", { class: "inside" }, !needsMe(t) && ["doing", "stalled"].includes(t.view) && t.next_action && h("p", { class: "aim" }, h("span", { class: "label" }, "하는 중"), " ", t.next_action), unresolvedLine(t), !needsMe(t) && t.state === "open" && [h("p", {}, todo(t)), last && h("p", { class: "dim last" }, `마지막 소식: ${last}`)],
@@ -3712,7 +3714,7 @@ const purposeFoot = (data, readonly = false) => {
   if (!walks(data)) return null;
   if (data.purpose?.text) return h("p", { class: "walk-purpose", title: data.purpose.text }, goalIcon(), h("span", { class: "walk-purpose-text", tabIndex: 0 }, h("span", { class: "label" }, "지향점"), " ", data.purpose.text));
   // Unwritten: a plain button that opens the same purposeDialog, never a purpose written for the user.
-  if (readonly || data.chat.archived || current?.chat?.id !== data.chat.id) return null;
+  if (readonly || isAway(data.chat) || current?.chat?.id !== data.chat.id) return null;
   return h("button", { class: "walk-purpose-empty", type: "button", onclick: () => purposeDialog(data.chat) }, goalIcon(), h("span", { class: "walk-purpose-text" }, h("span", { class: "label" }, PURPOSE), " 미작성 ", h("span", { class: "walk-purpose-action" }, "· 적기")));
 };
 function taskList(data, readonly = false) {
@@ -3942,7 +3944,7 @@ const intro = (who) => [h("p", {}, `${who}에게 편하게 말을 걸어 보세�
 function pathTo(above) {
   const path = [];
   for (let x = above; x && !x.base; x = chat(x.parent)) path.unshift(x);
-  return path.length > 0 && h("p", { class: "path", "aria-label": "현재 갈래 위치" }, path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), x.archived && " (보관됨)")]), h("span", { class: "of" }, "의 갈래"));
+  return path.length > 0 && h("p", { class: "path", "aria-label": "현재 갈래 위치" }, path.map((x, i) => [i > 0 && h("span", { "aria-hidden": "true" }, "›"), h("a", { class: "up", href: chatHash(x.id), "aria-label": `${nameOf(x)}로 돌아가기` }, nameOf(x), isAway(x) && ` (${awayLabel(x)})`)]), h("span", { class: "of" }, "의 갈래"));
 }
 /** A branch before its first words. Nobody but this browser knows of it: leaving it empty leaves nothing behind. */
 function newScreen({ id }) {
@@ -3969,7 +3971,7 @@ function newScreen({ id }) {
   const foot = there ? go("열기", "이 프로젝트의 갈래가 이미 열려 있어요.", () => { carry(id, `say/${there}`); enter(chatHash(there)); replaceRoute(chatHash(there)); })
     : o.gone ? go("보통 갈래로 시작", "목록에서 뺀 프로젝트예요.", () => { carry(id, draftKey(above.id)); replaceRoute(newHash(above.id)); })
       : wrong ? h("p", { class: "foot-note" }, "여기서는 시작할 수 없어요.")
-        : above.archived ? go(`${root.who} 바로 아래에서 시작`, "보관한 대화예요.", () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
+        : isAway(above) ? go(`${root.who} 바로 아래에서 시작`, `${awayLabel(above)} 상태인 대화예요.`, () => { carry(id, draftKey(root.id)); replaceRoute(newHash(root.id)); })
           : h("footer", { class: "foot" }, writeForm({ key, css: "composer", rows: 1, placeholder: `${above.who}에게 첫 메시지`, label: "보내기", work, after: (out) => {
             keepFresh(id, "");
             if (route().key === draftKey(id)) replaceRoute(chatHash(out.id)); else toast("새 갈래를 만들었어요.", ["열기", () => { enter(chatHash(out.id)); navigateTo(chatHash(out.id), { origin: "new" }); }]);
@@ -4070,7 +4072,7 @@ function chatScreen(data, route, bodies) {
     }
   };
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
-    : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: false })), "small"))
+    : isAway(c) ? h("p", { class: "foot-note" }, c.archived ? "보관한 갈래예요." : "완료한 갈래예요.", button("다시 열기", (e) => send(e.currentTarget, () => c.completion?.completed ? api(`completion/${c.id}`, { completed: false, version: c.completion.version }) : api(`chats/${c.id}`, { archived: false })), "small"))
       : h("footer", { class: "foot" }, about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", "aria-label": "작업 표시 빼기", onclick: () => { talkingOf.delete(c.id); draw(true); } }, "×")),
         selected && h("div", { class: "tag replying", role: "status" }, replyLink(c.id, selected),
           h("button", { type: "button", "aria-label": "답장 취소", onclick: () => selectReply(c.id, null) }, "×")),
@@ -4081,8 +4083,8 @@ function chatScreen(data, route, bodies) {
   const top = above ? headTop(above, movedOriginOf(c, data), false) : null;
   const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const from = route.from, none = !data.messages.length && !data.decisions.length && !data.results.length, first = data.first || s, word = first && first.from !== "system" && first, // the words it first started from, wherever it is by now. What the program says about a branch is nobody's
-    { busy } = own(data), unused = none && !busy.length && !c.base && !c.archived;
-  return [branchHead(nameOf(c), top, sub, from ? taskHash(from) : cameFrom, rootAvatarLink(c.who, c.id), walks(data) && walkButton(data), here && !c.archived && sproutButton(c, "btn icon"), !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (c.archived ? awayMenu(c) : branchMenu(c)) }, "⋯")),
+    { busy } = own(data), unused = none && !busy.length && !c.base && !isAway(c);
+  return [branchHead(nameOf(c), top, sub, from ? taskHash(from) : cameFrom, rootAvatarLink(c.who, c.id), walks(data) && walkButton(data), here && !isAway(c) && sproutButton(c, "btn icon"), !c.base && (!isAway(c) || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", "aria-label": "갈래 메뉴", "aria-haspopup": "dialog", onclick: () => (isAway(c) ? awayMenu(c) : branchMenu(c)) }, "⋯")),
     from && h("a", { class: "return", href: taskHash(from) }, `‹ ${data.tasks[from]?.title || "작업으로 돌아가기"}`),
     strip(data),
     standingBox(data),
@@ -4091,7 +4093,7 @@ function chatScreen(data, route, bodies) {
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p)))), // above the origin: the earlier words come first, oldest to newest
       word && startCard(c, word, !none),
       !none && bubbles(data, route.message, bodies), endedRecord(data), none && h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
-        unused && above && button("원래 대화에서 계속", (e) => send(e.currentTarget, () => api(`chats/${c.id}`, { archived: true }), () => { location.hash = origin; toast("빈 갈래는 보관했어요."); })))), foot];
+        unused && above && button("원래 대화에서 계속", (e) => putAway(e.currentTarget, c, origin)))), foot];
 }
 
 /* ---------- what becomes of what was sent ---------- */
@@ -4809,7 +4811,7 @@ function branchDialog(who, m) {
 }
 function branchMenu(c) {
   const title = h("input", { required: true, maxLength: 60, value: c.title });
-  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), purposeButton(c), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 보관하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
+  openDialog("갈래", "이름 바꾸기", [field("이름", title), h("p", { class: "dim" }, "직접 정한 이름은 비서가 바꾸지 못해요."), purposeButton(c), leadButtons(c), guideButton(c), orderButtons(c), button("이 갈래 완료하기", (e) => { const b = e.currentTarget; if (b.disabled) return; dialog.close(); putAway(b, c); }),
     movable(c) && button("다른 대화 아래로 옮기기", () => graftDialog(c)), movable(c) && c.back && button("옮기기 전 자리로 되돌리기", () => { dialog.close(); moveBack(c.id, c.move); }), movesFold(c, current?.chat?.id === c.id && current.moves)],
     () => api(`chats/${c.id}`, { title: title.value }));
 }
@@ -4820,7 +4822,7 @@ const PURPOSE = "지향점";
 function purposeButton(c) {
   if (current?.chat?.id !== c.id) return null;
   const now = current.purpose;
-  return h("button", { class: "purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, c.archived ? PURPOSE : `${PURPOSE} (선택)`),
+  return h("button", { class: "purpose-lead", type: "button", onclick: () => purposeDialog(c) }, h("b", {}, isAway(c) ? PURPOSE : `${PURPOSE} (선택)`),
     h("small", {}, now?.text || (now?.past.length ? "지금은 비어 있어요. 지난 것을 볼 수 있어요." : "이 갈래가 무엇을 향하는지 한 줄로 적어 둘 수 있어요.")));
 }
 function purposeDialog(c) {
@@ -4840,7 +4842,7 @@ function purposeDialog(c) {
   const past = had.past.length > 0 && fold(`purpose-past/${c.id}`, `지난 ${PURPOSE} ${had.past.length}${had.more ? "개 이상" : ""}`, h("ul", { class: "purpose-past" },
     had.past.map((one) => h("li", {}, h("small", {}, `${one.by === "user" ? "나" : one.by} · ${moment(one.at)}`), h("p", { class: one.text ? "" : "dim" }, one.text || "지웠어요"), source(one)))),
     had.more && h("p", { class: "dim" }, "더 오래된 것은 여기에 보이지 않아요."));
-  if (c.archived) { // what was put away is only looked at
+  if (isAway(c)) { // what was put away is only looked at
     dialog.className = "";
     dialog.replaceChildren(h("div", { class: "menu" }, h("h2", { id: "dialog-title" }, PURPOSE), h("p", { class: "purpose-text" }, had.text || "비어 있어요."), by, past, button("닫기", () => dialog.close())));
     if (!dialog.open) dialog.showModal();
@@ -4874,9 +4876,9 @@ function guideButton(c) {
   const p = state.projects.find((x) => x.id === chat(c.id)?.guided);
   return p && h("button", { class: "lead", type: "button", onclick: () => projectDialog(p.who, p, true) }, h("b", {}, "프로젝트 지침 보기"), h("small", {}, `‘${p.name}’의 지침이 이 갈래에 함께 적용돼요.`));
 }
-const movable = (c) => !c.base && !c.archived && state.assistants.includes(c.who);
+const movable = (c) => !c.base && !isAway(c) && state.assistants.includes(c.who);
 /** What was started from a project and put away since: to look at. It stays put away. */
-const pastOf = (p) => p.past.length > 0 && fold(`past-of/${p.id}`, `지난 갈래 ${p.past.length}`, p.past.map(chat).filter(Boolean).map((c) => h("a", { class: "more", href: chatHash(c.id), onclick: () => dialog.close() }, `${c.title} · ${day(new Date(c.moved_at))} (보관됨) ›`)));
+const pastOf = (p) => p.past.length > 0 && fold(`past-of/${p.id}`, `지난 갈래 ${p.past.length}`, p.past.map(chat).filter(Boolean).map((c) => h("a", { class: "more", href: chatHash(c.id), onclick: () => dialog.close() }, `${c.title} · ${day(new Date(c.moved_at))} (${awayLabel(c)}) ›`)));
 const GUIDE = "프로젝트 지침";
 /** Names the user keeps to start from. Each leads to its branch that is in use, or to an empty one. */
 function projectsDialog(who) {
@@ -4908,8 +4910,8 @@ function places(who, at, label, skip = null) {
   const root = state.chats.find((x) => x.who === who && x.base), rows = [];
   const walk = (x, depth, path) => {
     if (x.id === skip) return;
-    if (!x.archived) rows.push({ x, depth, path });
-    below(x).forEach((y) => walk(y, depth + !x.archived, x.base ? path : [...path, x.title]));
+    if (!isAway(x)) rows.push({ x, depth, path });
+    below(x).forEach((y) => walk(y, depth + !isAway(x), x.base ? path : [...path, x.title]));
   };
   walk(root, 0, []);
   const lines = rows.map(({ x, depth, path }) => h("label", { class: `pick in-${Math.min(depth, 6)}` }, h("input", { type: "radio", name: "to", value: x.id, required: true, disabled: x.id === at }),
@@ -4926,7 +4928,7 @@ function places(who, at, label, skip = null) {
 }
 /** The user picks the conversation a branch goes under. Never itself, what is below it, what is put away or another assistant's. */
 function graftDialog(c) {
-  const inside = (id) => below({ id }).reduce((n, x) => n + !x.archived + inside(x.id), 0), n = inside(c.id), up = chat(c.parent), to = places(c.who, up.id, "어느 대화 아래로 옮길까요?", c.id);
+  const inside = (id) => below({ id }).reduce((n, x) => n + !isAway(x) + inside(x.id), 0), n = inside(c.id), up = chat(c.parent), to = places(c.who, up.id, "어느 대화 아래로 옮길까요?", c.id);
   openDialog(`‘${c.title}’ 옮기기`, "여기로 옮기기", [
     h("p", { class: "dim" }, `고른 대화에 옮겼다는 표시가 남고, 이 갈래는 그 표시에 붙어요. 대화와 작업${n ? `, 하위 갈래 ${n}개` : ""}는 그대로 함께 가요. 처음 갈라진 말도 계속 볼 수 있어요.`), to.list],
   () => api(`move/${c.id}`, { to: to.picked(), from: up.id, seen: c.move }),
@@ -4934,7 +4936,7 @@ function graftDialog(c) {
   if (!to.some) dialog.querySelector("[type=submit]").hidden = true;
 }
 /** The user picks the conversation a task belongs to from now on. */
-const shiftable = (t) => t.state === "open" && t.chat && t.holder === t.worker && state.assistants.includes(t.worker) && state.chats.some((c) => c.who === t.worker && c.id !== t.chat && !c.archived);
+const shiftable = (t) => t.state === "open" && t.chat && t.holder === t.worker && state.assistants.includes(t.worker) && state.chats.some((c) => c.who === t.worker && c.id !== t.chat && !isAway(c));
 function shiftDialog(t) {
   const to = places(t.worker, t.chat, "어느 대화로 옮길까요?"), put = (body) => api(`place/${t.id}`, body);
   openDialog(`‘${t.title}’ 작업 옮기기`, "여기로 옮기기", [
@@ -4949,21 +4951,6 @@ async function moveBack(id, seen) {
 /** Every place a branch was in, the newest first. */
 const movesFold = (c, moves) => moves?.length > 0 && h("details", { class: "fold" }, h("summary", {}, `옮긴 기록 ${moves.length}`), h("ul", { class: "moves" }, [...moves].reverse().map((m) =>
   h("li", {}, h("time", {}, moment(m.at)), h("span", {}, `${nameOf(chat(m.from))} → ${nameOf(chat(m.to))}${m.by ? " · 비서가 옮김" : ""}${m.back ? " (되돌림)" : m.undone ? " (되돌린 이동)" : ""}`)))));
-/** Putting a branch away stops nothing and answers nothing, so what still goes on in it or below it, or waits for an answer, is said first. */
-function archiveDialog(c, { left, data, chats }) {
-  const open = (id) => chats.filter((x) => x.parent === id).flatMap((x) => (x.archived ? open(x.id) : [x]));
-  const busy = own(data).busy.filter((t) => !t.quiet), below = open(c.id), questions = data.questions.filter((q) => !busy.some((t) => t.id === q.ref)), going = busy.length + questions.length > 0, warn = going || below.length > 0, ids = left.words || [], words = data.messages.filter((m) => ids.includes(m.id));
-  openDialog(ids.length ? "아직 답을 기다리는 말이 있어요" : warn ? "아직 움직이는 것이 있어요" : "이 갈래를 보관할까요?", ids.length ? "그대로 보관" : warn ? "그래도 보관" : "보관", [
-    ids.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${ids.length}`), h("ul", {}, words.slice(-3).map((m) => h("li", {}, h("span", { class: "said" }, m.text))))),
-    busy.length > 0 && h("div", { class: "warning" }, h("b", {}, `끝나지 않은 작업 ${busy.length}`), h("ul", {}, busy.map((t) => h("li", {}, h("span", {}, t.title), badge(t))))),
-    questions.length > 0 && h("div", { class: "warning" }, h("b", {}, `답하지 않은 질문 ${questions.length}`), h("ul", {}, questions.map((q) => h("li", {}, h("span", {}, q.about))))),
-    below.length > 0 && h("div", { class: "warning" }, h("b", {}, `열려 있는 하위 갈래 ${below.length}`), h("ul", {}, below.map((x) => h("li", {}, x.title)))),
-    ids.length > 0 && h("p", { class: "dim" }, "그대로 보관해도 이 말은 답을 기다리는 채로 남아요. 비서가 답하거나 물어보면 이 갈래가 다시 열려요."),
-    (warn || !ids.length) && h("p", { class: "dim" }, ids.length ? (going ? "작업은 멈추지 않고, 작업과 질문은 ‘내 차례’에 계속 보여요." : "하위 갈래는 그 자리에 그대로 있어요.") : warn ? "그래도 보관하면 작업은 멈추지 않고, 작업과 질문은 ‘내 차례’에 계속 보여요. 하위 갈래도 그 자리에 그대로 있어요." : "진행 중인 작업이나 하위 갈래가 없어요. 언제든 다시 열 수 있어요.")],
-  () => tryAway(c, { anyway: going, ...(ids.length ? { unanswered: ids, seen: left.upto } : {}) }).catch((err) => { if (err.told) dialog.close(); throw err; }), // answered meanwhile: to be read first
-  (out) => (out.done ? wentAway(c, out.done, byKeys(), ids.length) : archiveDialog(c, out)), warn && !ids.length ? "그대로 두기" : "", ids.length ? ["대화 보기", () => { location.hash = chatHash(c.id, ids[0]); }] : null);
-}
-
 /* ---------- words that were written but not sent ---------- */
 
 const UNSENT = "unsent";
@@ -5443,7 +5430,7 @@ function earlyScreen(r, data, bodies) {
   const top = above ? headTop(above, movedOriginOf(c, data), true) : null;
   const sub = [!above && h("p", {}, "언제든 돌아오는 곳"), data.purpose?.text && h("p", { class: "purpose", title: data.purpose.text }, h("span", { class: "sr-only" }, "지향점: "), data.purpose.text)];
   const foot = !here ? h("p", { class: "foot-note" }, "연결이 끊긴 비서예요. 지난 대화만 볼 수 있어요.")
-    : c.archived ? h("p", { class: "foot-note" }, "보관한 갈래예요.", h("button", { class: "btn small", type: "button", disabled: true }, "다시 열기"))
+    : isAway(c) ? h("p", { class: "foot-note" }, c.archived ? "보관한 갈래예요." : "완료한 갈래예요.", h("button", { class: "btn small", type: "button", disabled: true }, "다시 열기"))
       : h("footer", { class: "foot" },
         about && h("p", { class: "tag" }, h("span", {}, `‘${about.title}’ 작업에 대해`), h("button", { type: "button", disabled: true, "aria-label": "작업 표시 빼기" }, "×")),
         selected && h("div", { class: "tag replying", role: "status" }, h("span", { class: "quote" }, "↩ " + excerpt(selected)), h("button", { type: "button", disabled: true, "aria-label": "답장 취소" }, "×")),
@@ -5452,8 +5439,8 @@ function earlyScreen(r, data, bodies) {
   return [
     branchHead(nameOf(c), top, sub, r.from ? taskHash(r.from) : cameFrom, rootAvatarLink(c.who, c.id),
       walks(data) && walkButton(data, true),
-      here && !c.archived && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작` }, sprout()),
-      !c.base && (!c.archived || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": "갈래 메뉴" }, "⋯")),
+      here && !isAway(c) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": `‘${nameOf(c)}’ 아래 새 갈래 시작` }, sprout()),
+      !c.base && (!isAway(c) || leads(c).length > 0 || data.purpose) && h("button", { class: "btn icon", type: "button", disabled: true, "aria-label": "갈래 메뉴" }, "⋯")),
     r.from && h("a", { class: "return", href: taskHash(r.from) }, `‹ ${data.tasks?.[r.from]?.title || "작업으로 돌아가기"}`),
     earlyStrip(data),
     earlyStandingBox(data),
@@ -5463,7 +5450,7 @@ function earlyScreen(r, data, bodies) {
         [...word.ancestors].reverse().map((p) => replyLink(p.chat, p))))),
       startStub,
       !none ? items : unverified(h("div", { class: "calm" }, c.base ? intro(c.who) : h("p", {}, "이 주제만 이어 가는 곳이에요. 편하게 이어서 말해 보세요."),
-        !own(data).busy.length && !c.base && !c.archived && above && button("원래 대화에서 계속", () => {}, "small")))),
+        !own(data).busy.length && !c.base && !isAway(c) && above && button("원래 대화에서 계속", () => {}, "small")))),
     foot,
   ];
 }
@@ -6367,7 +6354,7 @@ function draw(force = false) {
   }
   drawSidebarDiag();
   drawTimes();
-  for (const item of away) if (chat(item.id) && !chat(item.id).archived && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
+  for (const item of away) if (chat(item.id) && !isAway(chat(item.id)) && !item.el.querySelector("button").disabled) dropAway(item); // open again from elsewhere: nothing left to take back
   if ((r.screen === "chat" || r.screen === "task") && !hasDetail(r)) {
     dropped = null;
     if (earlyShown(r) && earlyData?.key === r.key) {

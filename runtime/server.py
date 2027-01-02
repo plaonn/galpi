@@ -65,7 +65,7 @@ INSTRUCTIONS = """\
 - 사용자가 지정한 목적지는 도구가 허용하는 범위에서 따르세요. 알리려고 새 갈래를 만들거나 작업을 자동으로 옮기거나 같은 소식을 여러 곳에 보내지 마세요. move_task는 사용자가 실제로 작업 이동을 요청했을 때만 쓰세요.
 
 새 요청과 답장은 contract v=1을 사용하세요. 계약 생략은 구형 처리입니다. 빈 값이나 필드 누락은 남은 일이 없다는 뜻이 아닙니다.
-- reply의 responsibility는 즉답 none, 새 약속 take(taking + plan), 기존 작업 held(task + turn), 검수 중 verify·revise는 resume입니다. 미등록 전달·보관 약속은 deliver·archive로 표시하면 사용자가 경고를 봅니다. nothing_left와 섞지 마세요.
+- reply의 responsibility는 즉답 none, 새 약속 take(taking + plan), 기존 작업 held(task + turn), 검수 중 verify·revise는 resume입니다. 미등록 전달 약속은 deliver로 표시하면 사용자가 경고를 봅니다. 보관은 사용자만 합니다. nothing_left와 섞지 마세요.
 - plan(create_task에서는 contract 자체)에 v=1, scope(여기서 답만 전달하면 delivery, 외부 실행은 external), review(검수 required, 불명확 unknown, 판단할 것이 없는 결과 보고 report), outside(별개 범위 none·excluded·awaiting_approval)를 적으세요. report만 report_only=true입니다. 사용자가 승인하거나 확인한 뒤에 이 작업을 끝내라고 했으면 required입니다. 사용자 의도가 불명확하면 검수하세요.
 - 외부 조사·측정·검증이나 시험까지 마칠 수 있는 구현이 이번 요청이고 사용자가 판단할 것이 없으면 scope=external, review=report, objective=research·measurement·verification·implementation 중 하나를 처음부터 적으세요. 구현 보고는 배포·공개 같은 실행의 허가가 아닙니다. 다른 외부 실행과 같은 원문에서 여러 작업으로 나뉜 외부 일은 검수합니다. 후보 탈락이나 별도 실험 보류와 이번 검증 실패를 구분하세요. create_task로 등록한 원문에는 held로 답하세요.
 - 외부 보고 전에는 add_note에 text(확인한 방법), summary(최종 결과), evidence(근거 목록)만 남기세요. 기존 계약이면 get_record.work_contract.evidence_event를, 초기 계약 없는 외부 조회면 get_record.late_evidence_event를 읽고 done의 contract.attestation에 objective와 evidence_event를 넣어 같은 summary와 evidence로 보고하세요. 검수 시 attestation은 빼세요. 갈피는 비서 기록의 출처와 일치 여부를 확인하며 외부 사실의 진위, 사용자 수락, 실행 허가를 보증하지 않습니다.
@@ -102,8 +102,8 @@ INSTRUCTIONS = """\
 조회하지 못한 구간을 '변경 없음'이라고 말하지 마세요.
 
 바깥의 일(파일, 배포, 메일 등)을 끝낸 것과 갈피의 기록(작업, 대화)을 닫은 것은 따로입니다. 한쪽을 했다고 다른 쪽도 됐다고 말하지 마세요.
-현재 작업과 가까운 후속 맥락, 사용자가 유지해 달라고 한 갈래는 보관하지 마세요. 이미 허용된 독립적인 일이면 바로 마무리하고, 당장 이어갈 일이 아닌 주제는 사용자가 선택한 관리 방식에 목적과 필요한 조건·출처를 남겨 확인한 뒤 보관 가능 여부를 확인하세요. 같은 내용이 이미 있으면 늘리지 마세요. 기록해 두는 것만으로 실행을 맡거나 허락받은 것은 아닙니다.
-대화를 보관할 수 있다거나 없다고 말하기 전에 read_chat이나 my_chats의 archive를 그때 확인하세요. ok면 지금 change_chat이 받아들입니다. 아니면 blockers의 까닭을 그대로 말하세요. 답하지 않은 메시지만 막고 있으면 답한 뒤 다시 보세요. user_confirms가 비어 있으면 사용자는 화면에서 바로 보관할 수 있고, 있으면 그것을 확인한 뒤 보관할 수 있습니다. 기본 대화는 누구도 보관할 수 없습니다. ok는 보관하라는 뜻이 아닙니다. 보관했다고 말하는 것은 change_chat이 성공한 뒤에만 하세요.
+이미 허용된 독립적인 일이면 바로 마무리하고, 사용자가 선택한 관리 방식에 목적과 필요한 조건·출처를 남기세요. 같은 내용이 이미 있으면 늘리지 마세요. 기록해 두는 것만으로 실행을 맡거나 허락받은 것은 아닙니다.
+갈래의 완료와 보관 및 재개는 사용자가 화면에서 직접 합니다. 비서는 change_chat으로 보관하거나 다시 열 수 없습니다. 과거 보관 기록은 사용자 완료나 승인으로 해석하지 마세요.
 
 사용자에게 묻거나 알릴 때는 contact_user를 쓰세요. 갈피의 대화로 바로 보냅니다. proceed가 false면 보내지 않았으니 기존 답을 쓰세요.
 사용자가 갈피 밖에서 답했으면 답을 들은 비서가 record_answer로 남기세요.
@@ -293,7 +293,7 @@ def build(store, hooks, chats, looks=None):
         메시지마다 그것이 있는 대화에서 답하세요.
         chain은 함께 실은 앞선 답장(ancestors)에서 빠지거나 잘린 양입니다. 갈래가 처음 갈라진 말의 chain은 read_context로, 기다리는 말의 chain은 그 안의 next대로 읽습니다.
         origin은 처음 갈라진 자리이고, later는 그 뒤 그 대화에 오간 말의 개수입니다.
-        archive는 내 대화를 지금 보관할 수 있는지입니다(읽기만 하며 보관하지 않음).
+        archive는 과거 보관 상태와 사용자 확인 사항을 읽는 정보입니다. completion은 사용자가 직접 정한 완료 상태이며 과거 보관과 다릅니다. 비서는 보관하거나 완료할 수 없습니다.
         메시지의 files는 내가 읽을 수 있는 첨부입니다. 내용은 read_attachment로 읽습니다.
         내 대화를 읽으면 사용자에게 '읽음'으로 보입니다."""
         return chats.read(chat, before, me(ctx), presented(ctx))
@@ -412,7 +412,7 @@ def build(store, hooks, chats, looks=None):
         purpose: Annotated[Purpose | None, BeforeValidator(lambda value: None if value == "" else value),
                            Field(description="갈래의 지향점(선택). 바꾸지 않으면 빼세요")] = None,
     ) -> dict:
-        """내 갈래의 이름을 다듬거나 보관하고 다시 엽니다. 답하지 않은 메시지, 끝나지 않은 작업(조용히 지켜보는 추적은 제외), 남은 걸음이 있으면 보관할 수 없고 그때의 상태로 다시 확인합니다. 열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다.
+        """내 갈래의 이름이나 지향점을 다듬습니다. archived는 이전 호출과의 호환을 위해 남아 있으나 보관과 재개는 사용자만 할 수 있어 거절됩니다. 기본 대화와 사용자가 정한 이름은 바꿀 수 없습니다.
         purpose는 이 갈래가 무엇을 향하는지 한 줄로 적는 선택 참고 글입니다. 제목은 주제, 걸음은 진전이고, 지향점은 권한·검수·완료 기준이 아닙니다.
         사용자가 직접 한 말에 근거가 있을 때만 적고, 없으면 지어내거나 채워 달라고 조르지 마세요. text, message, seen을 함께 적습니다.
         message는 그 근거인 사용자 말의 번호(이 갈래의 말이나 이 갈래가 처음 갈라진 말)입니다. seen은 read_chat의 purpose.seen이고, purpose가 없는 갈래에 처음 적을 때는 0입니다.
@@ -445,9 +445,9 @@ def build(store, hooks, chats, looks=None):
 
     @mcp.tool(annotations=LOOKS)
     def my_chats(ctx: Context) -> dict:
-        """내 대화와 갈래가 어디에 놓여 있는지만 봅니다: 번호, 이름, 상위(parent)와 하위(children), 보관 여부, 지금 연결점(starts_from)과 처음 갈라진 말(first_started_from)의 번호, 마지막 이동(last_move).
+        """내 대화와 갈래가 어디에 놓여 있는지만 봅니다: 번호, 이름, 상위(parent)와 하위(children), 과거 보관 여부, 사용자가 직접 정한 completion, 지금 연결점(starts_from)과 처음 갈라진 말(first_started_from)의 번호, 마지막 이동(last_move).
         주고받은 말과 다른 비서의 대화는 나오지 않습니다. 갈래를 옮기기 전에 읽으세요.
-        보관하지 않은 갈래의 archive는 지금 보관할 수 있는지입니다: ok, 막는 것(blockers), 사용자가 화면에서 확인할 것(user_confirms)."""
+        archive는 과거 보관 상태와 사용자가 화면에서 확인할 사항입니다. 비서는 보관할 수 없습니다."""
         return chats.mine(me(ctx))
 
     @mcp.tool(annotations=ADDS_ONCE)
@@ -481,9 +481,9 @@ def build(store, hooks, chats, looks=None):
         ctx: Context, task: Annotated[str, Field(description="표시할 작업의 T-번호. 내가 맡고 있고 지금 내 차례인 것만")], turn: Turn,
         tracking: Annotated[bool, Field(description="true: 바깥의 변화를 계속 지켜보기만 하는 추적. false: 내가 직접 진행해 결과를 내는 일반 작업")],
     ) -> dict:
-        """맡은 작업이 추적인지 일반 작업인지 표시합니다. 추적만 있는 갈래는 묻지 않고 보관할 수 있고, 작업의 책임·차례·기록·확인 시각과 실제 조회는 그대로입니다.
+        """맡은 작업이 추적인지 일반 작업인지 표시합니다. 작업의 책임·차례·기록·확인 시각과 실제 조회는 그대로입니다.
         사용자가 지켜봐 달라고 한 일에만 true로 하세요. 오래 걸리거나, 확인 시각이 있거나, 제목이 비슷하다는 이유로 표시하지 마세요. 표시했다고 조회가 새로 생기지는 않습니다.
-        정하지 않은 결정, 답하지 않은 질문, 확인할 결과가 있으면 추적이어도 보관하기 전에 확인합니다. 결과를 내면 표시는 끝납니다. 사용자가 일반 작업으로 정한 것은 바꿀 수 없습니다."""
+        정하지 않은 결정, 답하지 않은 질문, 확인할 결과도 그대로입니다. 갈래 완료는 사용자만 할 수 있습니다. 결과를 내면 표시는 끝납니다. 사용자가 일반 작업으로 정한 것은 바꿀 수 없습니다."""
         return chats.track(task, turn, tracking, me(ctx))
 
     @mcp.tool(annotations=LOOKS)
@@ -603,7 +603,7 @@ def build(store, hooks, chats, looks=None):
         standing: Annotated[str, Field(description="end일 때 필수. 종료할 지속 역할의 S-번호")] = "",
         reason: Annotated[str, Field(description="end일 때 필수. 종료 이유")] = "",
     ) -> dict:
-        """유한 작업(T-)과 분리된 지속 역할(S-)을 기록·전환·종료합니다. 지속 역할에는 완료, 검수, 기한이 없습니다.
+        """유한 작업(T-)과 분리된 지속 역할(S-)을 기록·전환·종료합니다. 지속 역할에는 완료, 검수, 기한이 없습니다. 완료한 대화에 새 역할을 두려면 사용자가 먼저 다시 열어야 합니다.
         기존 유한 작업의 전환(convert)은 해당 작업을 지정한 사용자의 최신 전환 지시 원문 전체에서만 허용되며, 검수 대기·미결 결정·질문·권한·하위 작업을 숨길 수 없습니다."""
         if action == "create":
             return chats.standing_create(me(ctx), chat, title, role, source_message, quote, quote_start, quote_end)
@@ -635,7 +635,7 @@ def build(store, hooks, chats, looks=None):
         next_check: Annotated[AwareDatetime | None, Field(description="자신이 지금 바로 할 일이면 꼭 적으세요. 이 시각으로 바로 ack되어 나를 다시 깨우지 않습니다")] = None,
         contract: ct.Plan = None,
     ) -> dict:
-        """다른 비서나 자신에게 책임이 필요한 일을 만듭니다. 같은 요청이 열려 있으면 새로 만들지 않고 그것을 돌려줍니다.
+        """다른 비서나 자신에게 책임이 필요한 일을 만듭니다. 같은 요청이 열려 있으면 새로 만들지 않고 그것을 돌려줍니다. 완료한 갈래에 새 일을 두려면 사용자가 먼저 다시 열어야 합니다.
         사용자가 부탁한 일이면 반드시 user_messages를 적으세요. 빼면 비서끼리의 일이 되어 사용자가 결과를 검수할 수 없습니다."""
         if contract and (not user_messages or review):
             raise Refused("업무 계약은 사용자 요청에만 사용하세요.")

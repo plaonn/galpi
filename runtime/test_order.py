@@ -61,6 +61,16 @@ class Siblings(ChatCase):
         self.c.change("user", self.a, archived=False)
         self.assertEqual(self.ids(), [self.b, self.a, self.z])
 
+    def test_completed_slot_and_stale_order_menu(self):
+        self.order(self.z, "top")
+        seen = self.token()
+        done = self.c.set_completion("user", self.a, True, 0)
+        self.refused("바뀌", self.c.reorder, self.b, self.h, seen, "up")
+        self.refused("완료", self.order, self.a, "top")
+        self.order(self.b, "up")
+        self.c.set_completion("user", self.a, False, done["version"])
+        self.assertEqual(self.ids(), [self.b, self.a, self.z])
+
     def test_move_and_undo_invalidates_both_old_menus_and_keeps_anchor(self):
         _, m = self.say("갈림길")
         side = self.c.open("elm", "갈래", message=m)["id"]

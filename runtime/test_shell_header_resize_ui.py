@@ -184,7 +184,7 @@ class ShellHeaderResize(Page):
                 menu_btn.click()
                 page.locator("dialog[open]").wait_for()
                 dialog_text = page.locator("dialog").inner_text()
-                for expected in ("처음 갈라진 말 보기", "현재 연결점 보기", "이 갈래 보관하기", "다른 대화 아래로 옮기기", "옮기기 전 자리로 되돌리기"):
+                for expected in ("처음 갈라진 말 보기", "현재 연결점 보기", "이 갈래 완료하기", "다른 대화 아래로 옮기기", "옮기기 전 자리로 되돌리기"):
                     self.assertIn(expected, dialog_text)
                 page.keyboard.press("Escape")
                 page.locator("dialog").wait_for(state="hidden")

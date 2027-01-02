@@ -497,6 +497,16 @@ class ObjectiveReport(ChatCase):
 class Warnings(ChatCase):
     def promise(self, kind="deliver", text="I'll send it.", chat=None):
         h, m = self.say("표 부탁", chat=chat)
+        if kind == "archive":  # Synthetic historical receipt, predating the current tool contract.
+            self.c.reply("elm", h, [m], text, "answered")
+            message = self.c.show(h)["messages"][-1]["id"]
+            def historical(db, now):
+                db.execute("UPDATE messages SET loose=1 WHERE id=?", (message,))
+                self.s._log(db, now, "elm", f"message-{message}", "메시지 계약",
+                            contract={"v": 1, "responsibility": "archive", "plan": None, "turn": None},
+                            chat=int(h[2:]), message=message)
+            self.s._run(historical)
+            return m, message
         out = self.c.reply("elm", h, [m], text, "answered", contract=dict(v=1, responsibility=kind))
         return m, out["flagged"]["message"]
 
@@ -594,7 +604,12 @@ class Warnings(ChatCase):
         m, w = self.promise("archive", "Archive.", h)
         with self.assertRaises(Refused):
             self.settle(w, 1, work=h)
-        self.c.change("elm", h, archived=True)
+        self.refused("사용자만", self.c.change, "elm", h, archived=True)
+        def older_archive(db, now):
+            db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now, int(h[2:])))
+            through = db.execute("SELECT COALESCE(MAX(id),0) FROM loose_log").fetchone()[0]
+            self.s._log(db, now, "elm", h, "갈래 보관", through=through)
+        self.s._run(older_archive)  # an event written by an older version
         event = self.c.warnings("elm")["warnings"][0]["archive_event"]
         self.c.change("user", h, archived=False)
         with self.assertRaises(Refused):
@@ -607,6 +622,15 @@ class Warnings(ChatCase):
         self.c.flag(w)
         with self.assertRaises(Refused):
             self.settle(w, event, work=h)
+
+    def test_explicit_user_completion_is_not_archive_contract_proof(self):
+        h = self.c.open("elm", "합성 완료")["id"]
+        _, warning = self.promise("archive", "Archive.", h)
+        done = self.c.set_completion("user", h, True, 0)
+        self.assertTrue(done["completed"])
+        self.assertNotIn("archive_event", self.c.warnings("elm")["warnings"][0])
+        with self.assertRaises(Refused):
+            self.settle(warning, done["version"], work=h)
 
     def test_related_task_and_exact_event(self):
         m, w = self.promise()

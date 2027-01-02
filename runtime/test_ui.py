@@ -402,7 +402,7 @@ class Tree(Page):
                 self.assertEqual(names(), sorted(["elm", "이사", "짐", "운동"]))
                 self.assertIn("보관됨", row("이사").inner_text())
                 keep = page.locator(".keep input:visible")
-                self.assertIn("보관한 갈래도 보기 (3)", page.locator(".keep:visible").inner_text())
+                self.assertIn("완료·보관한 갈래도 보기 (3)", page.locator(".keep:visible").inner_text())
                 self.assertFalse(keep.is_checked())
                 top = keep.bounding_box()["y"]
                 keep.click()
@@ -425,10 +425,11 @@ class Tree(Page):
         page.locator(".composer").wait_for()
         self.assertFalse(next(c for c in self.c.state()["chats"] if c["id"] == ids["선물"])["archived"])
         page.get_by_role("button", name="갈래 메뉴").click()
-        page.get_by_role("button", name="이 갈래 보관하기").click()
+        page.get_by_role("button", name="이 갈래 완료하기").click()
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.locator(".went", has_text="‘선물’").wait_for()
         row = next(c for c in self.c.state()["chats"] if c["id"] == ids["선물"])
-        self.assertEqual((row["archived"], row["parent"]), (True, "H-1"))
+        self.assertEqual((row["archived"], row["completion"]["completed"], row["parent"]), (False, True, "H-1"))
 
     def test_what_waits_in_a_hidden_one_is_not_lost(self):
         ids = self.grow("선물")
@@ -500,7 +501,7 @@ class Rows(Page):
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - innerWidth"), 0)
                 if width < 500:  # small and by its button, not a box over the screen
                     row("숙소").locator(".row-more").tap()
-                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False))
+                    self.assertEqual((page.locator(".row-menu [role=menuitem]").all_inner_texts(), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "완료하기", "Pin 하기"], False))
                 page.close()
         self.c.propose("elm", task, "어디로?", ["가", "나"], "가", "이유")
         self.c.contact("elm", "question", "날짜", "며칠이에요?", task)
@@ -842,11 +843,11 @@ class Tracking(Page):
                     page.wait_for_timeout(550)  # a tap right after the last one is taken for a slip
                     if width < 500:
                         row(name).locator(".row-more").tap()
-                        page.get_by_role("menuitem", name="보관하기").tap()
+                        page.get_by_role("menuitem", name="완료하기").tap()
                     else:
                         row(name).hover()
                         row(name).locator(".row-more").click()
-                        page.get_by_role("menuitem", name="보관하기").click()
+                        page.get_by_role("menuitem", name="완료하기").click()
 
                 def menu(label):
                     page.goto(self.url + f"#task/{task}")
@@ -854,34 +855,35 @@ class Tracking(Page):
                     page.get_by_role("button", name="작업 더보기").click()
                     self.assertLessEqual(dialog.evaluate("(e) => Math.max(e.scrollWidth - e.clientWidth, e.getBoundingClientRect().right - innerWidth)"), 0)
                     dialog.get_by_role("button", name=label).click()
-                away = lambda: next(c["archived"] for c in self.c.state()["chats"] if c["id"] == side)
+                away = lambda: self.c.completion_state(side)["completed"]
                 put()
-                dialog.get_by_text("끝나지 않은 작업 1").wait_for()
-                dialog.get_by_role("button", name="그대로 두기").click()
+                dialog.get_by_text("진행 중인 작업 1").wait_for()
+                dialog.get_by_role("button", name="취소").click()
                 menu("추적으로 표시")
                 page.locator(".head .badge", has_text="추적 중").wait_for()
                 self.assertFalse(dialog.is_visible())
                 put()
+                dialog.get_by_role("button", name="완료", exact=True).click()
                 went.get_by_text("추적은 계속돼요").wait_for()
                 self.assertEqual((dialog.is_visible(), away(), self.c.task(task)["view"]), (False, True, "doing"))
-                went.get_by_role("button", name="보관 실행 취소").click()
+                went.get_by_role("button", name="완료 실행 취소").click()
                 row(name).wait_for()
                 self.until(False, away)
                 other = take(f"예약{width}")
                 put()
-                dialog.get_by_text("끝나지 않은 작업 1").wait_for()
+                dialog.get_by_text("진행 중인 작업 1").wait_for()
                 self.assertEqual(dialog.locator(".warning li").count(), 1)  # only the one that is asked about
                 self.assertIn(f"예약{width}", dialog.locator(".warning li").inner_text())
-                dialog.get_by_role("button", name="그래도 보관").click()
+                dialog.get_by_role("button", name="완료", exact=True).click()
                 went.wait_for()
-                went.get_by_role("button", name="보관 실행 취소").click()
+                went.get_by_role("button", name="완료 실행 취소").click()
                 self.until(False, away)
                 self.c.act(other, 1, "stop")
                 self.c.reply("elm", side, [m["id"] for m in self.c.read(side)["waiting"]], "", "noted")
                 self.c.done("elm", task, 1, "completed", "나왔어요")  # now it is for the user to look at
                 put()
-                dialog.get_by_text("끝나지 않은 작업 1").wait_for()
-                dialog.get_by_role("button", name="그대로 두기").click()
+                dialog.get_by_text("진행 중인 작업 1").wait_for()
+                dialog.get_by_role("button", name="취소").click()
                 self.c.act(task, 2, "accept")
                 self.assertEqual(errors, [])
                 page.context.close()
@@ -1361,7 +1363,7 @@ class Settled(Page):
             child = self.c.open("elm", title, message=m)["id"]
             self.c.contact("elm", "notice", title, f"{title} 검토 완료", chat=child)
             said = self.c.show(child)["messages"][-1]["id"]
-            self.c.change("elm", child, archived=True)
+            self.c.change("user", child, archived=True, anyway=True)
             self.old_settlement(m, "done", "검토 결과", str(said))
             page = self.browser.new_context(viewport={"width": width, "height": 850}, has_touch=width < 500, is_mobile=width < 500).new_page()
             page.set_default_timeout(7000)
@@ -1489,7 +1491,7 @@ class Points(Page):
                 for keys in ((False,) if width < 500 else (False, True)):
                     page.goto(self.url + "#chats")
                     self.from_row(page, row, "제주", keys)
-                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "보관하기", "Pin 하기", self.NOW])
+                    self.assertEqual(self.offered(page), ["새 갈래 시작하기", "완료하기", "Pin 하기", self.NOW])
                     self.assertEqual(page.get_by_role("menuitem", name=self.NOW).get_attribute("title"), "elm · 올해")
                     page.get_by_role("menuitem", name=self.NOW).click()
                     self.lands(page, "‘제주’ 갈래를 여기에 옮겼어요.")
@@ -1586,7 +1588,7 @@ class Points(Page):
                 self.assertEqual([row(n).locator(".row-more").count() for n in ("elm", "lark")], [0, 0])
                 for name in ("제주", "바로", "나래 것"):  # no order, no other parent, no first words: the two things for every branch
                     self.from_row(page, row, name)
-                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "보관하기", "Pin 하기"], False), name)
+                    self.assertEqual((self.offered(page), page.locator("dialog").is_visible()), (["새 갈래 시작하기", "완료하기", "Pin 하기"], False), name)
                     page.keyboard.press("Escape")
                 page.goto(self.url + f"#chat/{bare}")
                 page.locator(".head h1", has_text="바로").wait_for()
@@ -1647,7 +1649,7 @@ class Points(Page):
                 row(names[-1]).scroll_into_view_if_needed()
                 self.assertGreater(row(names[-1]).locator("strong").evaluate("(e) => e.getBoundingClientRect().width"), 40)
                 self.from_row(page, row, names[-1])
-                self.assertEqual(self.offered(page), ["보관하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "보관하기", "Pin 하기"])
+                self.assertEqual(self.offered(page), ["완료하기", "Pin 하기"] if gone else ["새 갈래 시작하기", "완료하기", "Pin 하기"])
                 self.assertLessEqual(page.locator(".row-menu").evaluate("(e) => { const b = e.getBoundingClientRect(); return Math.max(b.right - innerWidth, b.bottom - innerHeight, -b.left, -b.top); }"), 0)
                 page.keyboard.press("Escape")
                 # At every depth the middle of a row opens it, each button is under its own middle, and no button covers what is read.
@@ -1675,16 +1677,17 @@ class PutAway(Page):
     """From the list itself, and back again."""
 
     def away(self, ref):
-        return next(c for c in self.c.state()["chats"] if c["id"] == ref)["archived"]
+        row = next(c for c in self.c.state()["chats"] if c["id"] == ref)
+        return row["archived"] or row["completion"]["completed"]
 
     def put(self, page, row, name):
         if page.evaluate("matchMedia('(any-pointer: coarse)').matches"):
             row(name).locator(".row-more").tap()
-            page.get_by_role("menuitem", name="보관하기").tap()
+            page.get_by_role("menuitem", name="완료하기").tap()
         else:
             row(name).hover()
             row(name).locator(".row-more").click()
-            page.get_by_role("menuitem", name="보관하기").click()
+            page.get_by_role("menuitem", name="완료하기").click()
 
     def test_away_at_once_and_back_in_its_place(self):
         ids = self.grow("여행", ("숙소", "여행"), ("맛집", "여행"), ("렌터카", "여행"), "운동")
@@ -1703,6 +1706,7 @@ class PutAway(Page):
                     self.assertEqual((icon.evaluate(opacity), more.evaluate(opacity), row("숙소").locator(".row-more").evaluate(opacity)), ("1", "1", "0"))
                     self.assertEqual(round(more.bounding_box()["width"]), 24)
                     icon.click()  # the box itself, without the menu
+                    page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                     page.locator(".went").wait_for()
                     self.assertTrue(self.away(ids["맛집"]))
                     page.locator(".went").get_by_role("button", name="실행 취소").click()
@@ -1717,10 +1721,11 @@ class PutAway(Page):
                         return [box('strong').bottom <= box('.row-more').top + .5, !!at('.chat-row').closest('.chat-row'), e.querySelector('.row-more').contains(at('.row-more'))]; }"""), [True, True, True])
                 self.assertEqual(row("elm").locator(".put, .row-more").count(), 0)
                 self.put(page, row, "맛집")
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 notice = page.locator(".went")
                 notice.wait_for()
                 self.assertTrue(self.away(ids["맛집"]))
-                self.assertRegex(notice.inner_text(), r"‘맛집’\s*보관됨 ·\s*실행 취소")
+                self.assertRegex(notice.inner_text(), r"‘맛집’\s*완료됨 ·\s*실행 취소")
                 box = notice.bounding_box()
                 self.assertTrue(box["x"] >= 0 and box["x"] + box["width"] <= (width if width < 500 else 320) and box["y"] > 600, box)
                 self.until([n for n in was if n != "맛집"], order.all_inner_texts)
@@ -1737,6 +1742,7 @@ class PutAway(Page):
                 page, names, row = self.list_at(width)
                 for name in ("가", "나", "다"):
                     self.put(page, row, name)
+                    page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                     page.locator(".went", has_text=f"‘{name}’").wait_for()
                     page.wait_for_timeout(550)
                 self.assertEqual(names(), sorted(["elm", "라"]))
@@ -1748,7 +1754,8 @@ class PutAway(Page):
                 page.wait_for_timeout(7000)
                 self.assertEqual((page.locator(".went").count(), names()), (0, sorted(["elm", "나", "라"])))
                 for n in "가다":
-                    self.c.change("user", ids[n], archived=False)
+                    current = self.c.completion_state(ids[n])
+                    self.c.set_completion("user", ids[n], False, current["version"])
                 page.close()
 
     def test_one_with_only_branches_below_goes_without_asking_and_says_it_stays(self):
@@ -1758,17 +1765,18 @@ class PutAway(Page):
                 page, names, row = self.list_at(width)
                 was = names()
                 self.put(page, row, "상위")
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 notice = page.locator(".went", has_text="하위 갈래가 열려 있어 목록에 남아요")
                 notice.wait_for()
                 box, undo = notice.bounding_box(), notice.get_by_role("button").bounding_box()
                 self.assertTrue(undo["x"] + undo["width"] <= box["x"] + box["width"] and undo["height"] >= 44 and box["x"] + box["width"] <= width, (box, undo))
-                self.until(1, lambda: row("상위").get_by_text("보관됨").count())
+                self.until(1, lambda: row("상위").get_by_text("완료됨").count())
                 self.assertEqual((names(), page.locator("dialog[open]").count()), (was, 0))
                 notice.get_by_role("button").click()
-                self.until(0, lambda: row("상위").get_by_text("보관됨").count())
+                self.until(0, lambda: row("상위").get_by_text("완료됨").count())
                 self.assertFalse(self.away(ids["상위"]))
-                # Assistant archiving the parent alone keeps the active child visible and accessible in the UI
-                self.c.change("elm", ids["상위"], archived=True)
+                # A legacy user archive still keeps the active child visible and accessible.
+                self.c.change("user", ids["상위"], archived=True)
                 page.evaluate("refresh(true)")
                 self.until(1, lambda: row("상위").get_by_text("보관됨").count())
                 self.assertEqual(names(), was)
@@ -1789,12 +1797,13 @@ class PutAway(Page):
                     page.goto(self.url + f"#chat/{ids[name]}")
                     page.locator(".head h1", has_text=name).wait_for()
                     page.get_by_role("button", name="갈래 메뉴").click()
-                    page.get_by_role("button", name="이 갈래 보관하기").click()
+                    page.get_by_role("button", name="이 갈래 완료하기").click()
                     if name == "일":
-                        page.locator("dialog h2", has_text="아직 움직이는 것이 있어요").wait_for()
+                        page.locator("dialog").get_by_text("짐 싸기").wait_for()
                         self.assertFalse(self.away(ids[name]))
-                        page.get_by_role("button", name="그대로 두기").click()
+                        page.locator("dialog").get_by_role("button", name="취소").click()
                         continue
+                    page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                     page.wait_for_url("**/#chat/H-1")
                     self.assertTrue(self.away(ids[name]))
                     page.locator(".went button").click()
@@ -1815,6 +1824,7 @@ class PutAway(Page):
                 self.s.members = members
                 page, names, row = self.list_at(width)
                 self.put(page, row, "멈춤")
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 page.locator(".went", has_text="멈춤").locator("button").click()
                 self.until(False, lambda: self.away(ids["멈춤"]))
                 self.s.members = set
@@ -1822,10 +1832,11 @@ class PutAway(Page):
                 row("끊김").wait_for()
                 self.s.members = members  # it is back, and this page does not know yet
                 self.put(page, row, "끊김")
-                page.locator("dialog h2", has_text="아직 답을 기다리는 말이 있어요").wait_for()
+                page.locator("dialog").get_by_text("있어?").wait_for()
                 page.get_by_role("button", name="취소").click()
                 self.s.members = set
                 self.put(page, row, "끊김")
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 page.locator(".went", has_text="끊김").locator("button").click()
                 self.until(False, lambda: self.away(ids["끊김"]))
                 page.close()
@@ -1842,10 +1853,10 @@ class PutAway(Page):
                 row(name).wait_for()  # what waits for an answer is in sight
                 dialog, was = page.locator("dialog[open]"), names()
                 shown = lambda n: dialog.locator("b", has_text=f"비서가 답하지 않은 말 {n}").wait_for()
-                keep = dialog.get_by_role("button", name="그대로 보관")
+                keep = dialog.get_by_role("button", name="완료", exact=True)
                 self.put(page, row, name)
                 shown(1)
-                self.assertEqual(dialog.locator(".buttons button").all_inner_texts(), ["취소", "대화 보기", "그대로 보관"])
+                self.assertEqual(dialog.locator(".buttons button").all_inner_texts(), ["취소", "대화 보기", "완료"])
                 boxes = [b.bounding_box() for b in dialog.locator(".buttons button").all()]
                 self.assertTrue(all(b["height"] >= 40 and b["x"] >= 0 and b["x"] + b["width"] <= width for b in boxes), boxes)
                 self.assertLess(dialog.locator(".said").bounding_box()["height"], 60)
@@ -1862,6 +1873,8 @@ class PutAway(Page):
                 shown(1)
                 self.c.say(ref, "하나 더")  # from another device, while this is open
                 keep.click()
+                page.locator("#toast", has_text="그 사이 새 소식").wait_for()
+                self.put(page, row, name)
                 shown(2)
                 self.assertFalse(self.away(ref))
                 keep.click()
@@ -1876,7 +1889,8 @@ class PutAway(Page):
                 shown(2)
                 self.c.reply("elm", ref, [m["id"] for m in self.c.read(ref)["waiting"]], "네", "answered")
                 keep.click()  # answered meanwhile: to be read, not to be hidden
-                page.locator("#toast", has_text="그 사이 비서가 답해서").wait_for()
+                dialog.wait_for(state="hidden")
+                page.locator("#toast", has_text="그 사이 새 소식").wait_for()
                 self.assertEqual((dialog.count(), self.away(ref)), (0, False))
                 row(name).locator(".unread-count.has-unread").and_(row(name).get_by_role("img", name="새 메시지 1", exact=True)).wait_for()
                 self.c.say(ref, "또")
@@ -1886,8 +1900,9 @@ class PutAway(Page):
                 notice.wait_for()
                 self.until(False, lambda: name in names())
                 self.c.reply("elm", ref, [self.c.read(ref)["waiting"][0]["id"]], "됐어요", "answered")
-                notice.get_by_role("button").click()  # taken back at the moment it had opened by itself
-                page.locator("#toast", has_text="이미 다시 열려 있어요").wait_for()
+                page.evaluate("refresh(true)")
+                notice.wait_for(state="detached")
+                self.assertFalse(self.away(ref))
                 for p in (page, other):  # and on the other device
                     p.evaluate("refresh(true)")
                     there = p.locator(".branch-row:visible", has=p.locator("strong", has_text=re.compile(f"^{name}$")))
@@ -1903,10 +1918,12 @@ class PutAway(Page):
         page, names, row = self.list_at(1440)
         self.put(page, row, "위")
         dialog = page.locator("dialog[open]")
-        dialog.get_by_text("하위 갈래는 그 자리에 그대로 있어요.").wait_for()
+        dialog.get_by_text("하위 갈래 1개는 그대로 남아요.").wait_for()
         self.c.register("elm", [old], "새 일", "g", "d", "elm", next_check=datetime.now(timezone.utc) + timedelta(hours=3))
-        dialog.get_by_role("button", name="그대로 보관").click()
-        dialog.get_by_text("끝나지 않은 작업 1").wait_for()
+        dialog.get_by_role("button", name="완료", exact=True).click()
+        page.locator("#toast", has_text="그 사이 새 소식").wait_for()
+        self.put(page, row, "위")
+        dialog.get_by_text("새 일").wait_for()
         self.assertFalse(self.away(ids["위"]))
 
     def test_with_work_of_its_own_and_what_opens_it_again(self):
@@ -1922,8 +1939,8 @@ class PutAway(Page):
                 self.put(page, row, name)
                 dialog = page.locator("dialog[open]")
                 dialog.wait_for()
-                self.assertTrue(all(x in dialog.inner_text() for x in ("비서가 답하지 않은 말 1", "언제 돼?", "끝나지 않은 작업 1", "짐 " + name, "‘내 차례’에 계속")), dialog.inner_text())
-                dialog.get_by_role("button", name="그대로 보관").click()
+                self.assertTrue(all(x in dialog.inner_text() for x in ("비서가 답하지 않은 말 1", "언제 돼?", "진행 중인 작업 1", "짐 " + name, "그대로 남아요")), dialog.inner_text())
+                dialog.get_by_role("button", name="완료", exact=True).click()
                 page.locator(".went").wait_for()
                 self.assertTrue(self.away(ref))
                 page.goto(self.url + f"#task/{task}")
@@ -1947,6 +1964,7 @@ class PutAway(Page):
             with self.subTest(width=width):
                 page, _, row = self.list_at(width)
                 self.put(page, row, name)
+                page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
                 box = page.locator(".went button").bounding_box()
                 self.assertTrue(box["x"] + box["width"] <= (320 if width == 1440 else width) and box["height"] >= 44, box)
                 page.locator(".went button").click()
@@ -1958,7 +1976,8 @@ class PutAway(Page):
         page, names, row = self.list_at(1440)
         row("나").hover()
         row("나").locator(".row-more").click()
-        page.get_by_role("menuitem", name="보관하기").dblclick()
+        page.get_by_role("menuitem", name="완료하기").click()
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).dblclick()
         page.locator(".went").wait_for()
         page.wait_for_timeout(700)
         self.assertEqual([self.away(ids[n]) for n in "가나다"], [False, True, False])
@@ -1970,6 +1989,7 @@ class PutAway(Page):
         page.goto(self.url + f"#chat/{ids['상자']}")
         page.locator(".composer textarea").fill("쓰던 말")
         self.put(page, row, "상자")
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.wait_for_url(f"**/#chat/{ids['이사']}")  # past the one that is away itself
         self.until(sorted(["elm", "이사"]), names)
         page.locator(".went").get_by_role("button").click()
@@ -1977,6 +1997,7 @@ class PutAway(Page):
         self.until(sorted(["elm", "이사", "짐", "상자"]), names)
         self.until("쓰던 말", lambda: page.locator(".composer textarea").input_value())
         self.put(page, row, "상자")
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.wait_for_url(f"**/#chat/{ids['이사']}")
         page.goto(self.url + "#chat/H-1")  # gone on to something else: taking back does not pull the user away
         page.locator(".head h1", has_text="elm").wait_for()
@@ -1996,19 +2017,19 @@ class PutAway(Page):
                     self.c.say(ids["답"], "언제 돼?")
                 self.put(page, row, "일")
                 dialog = page.locator("dialog[open]")
-                dialog.locator("h2", has_text="아직 움직이는 것이 있어요").wait_for()
-                self.assertTrue(all(x in dialog.inner_text() for x in ("끝나지 않은 작업 1", "짐 싸기", "열려 있는 하위 갈래 1", "아래")))
-                dialog.get_by_role("button", name="그대로 두기").click()
+                dialog.locator("h2", has_text="이 갈래를 완료할까요?").wait_for()
+                self.assertTrue(all(x in dialog.inner_text() for x in ("진행 중인 작업 1", "짐 싸기", "하위 갈래 1개")))
+                dialog.get_by_role("button", name="취소").click()
                 self.assertFalse(self.away(ids["일"]))
                 self.put(page, row, "답")
-                dialog.locator("h2", has_text="아직 답을 기다리는 말이 있어요").wait_for()
+                dialog.get_by_text("언제 돼?").wait_for()
                 dialog.get_by_role("button", name="취소").click()
                 self.assertFalse(self.away(ids["답"]))
                 self.put(page, row, "일")
-                dialog.get_by_role("button", name="그래도 보관").click()
+                dialog.get_by_role("button", name="완료", exact=True).click()
                 page.locator(".went").wait_for()
                 self.assertTrue(self.away(ids["일"]))
-                self.until(1, lambda: row("일").get_by_text("보관됨").count())  # the way to the one below stays
+                self.until(1, lambda: row("일").get_by_text("완료됨").count())  # the way to the one below stays
                 self.assertGreater(row("아래").bounding_box()["y"], row("일").bounding_box()["y"])
                 page.locator(".went").get_by_role("button").click()
                 self.until(False, lambda: self.away(ids["일"]))
@@ -2017,6 +2038,7 @@ class PutAway(Page):
     def put_and_keep(self, page, row, name):
         """The pointer rests on the notice, so that it does not run out while something else is done."""
         self.put(page, row, name)
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.locator(".went", has_text=name).hover()
 
     def take_back_unaware(self, page, elsewhere):
@@ -2034,26 +2056,32 @@ class PutAway(Page):
         ids = self.grow("가", "나", "다")
         one, _, row1 = self.list_at(1440)
         two, _, row2 = self.list_at(390)
+        preview = two.evaluate("id => fetch('/api/completion/' + id).then(r => r.json())", ids["가"])
         self.put_and_keep(one, row1, "가")
-        self.put(two, row2, "가")  # still on this page
-        two.locator("#toast", has_text="이미 보관한").wait_for()
+        stale = {"completed": True, "version": preview["completion"]["version"], "witness": preview["witness"]}
+        status = two.evaluate("""([id, data]) => fetch('/api/completion/' + id, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)}).then(r => r.status)""", [ids["가"], stale])
+        self.assertEqual(status, 409)
         self.assertEqual(two.locator(".went").count(), 0)
-        self.take_back_unaware(one, lambda: self.c.change("elm", ids["가"], archived=False))  # the assistant opens it again
-        one.locator("#toast", has_text="이미 다시 열려 있어요").wait_for()
+        def resume(name):
+            current = self.c.completion_state(ids[name])
+            return self.c.set_completion("user", ids[name], False, current["version"])
+        self.take_back_unaware(one, lambda: resume("가"))
+        one.locator("#toast", has_text="그 사이 갈래 상태가 바뀌었습니다").wait_for()
         self.assertEqual((self.away(ids["가"]), one.locator(".went").count()), (False, 0))
         self.put_and_keep(one, row1, "나")
 
         def open_and_away_once_more():
-            self.c.change("elm", ids["나"], archived=False)
-            self.s._run(lambda db, now: db.execute("UPDATE chats SET archived_at=? WHERE id=?", (now + 9, int(ids["나"][2:]))))
+            current = resume("나")
+            self.c.set_completion("user", ids["나"], True, current["version"])
 
         self.take_back_unaware(one, open_and_away_once_more)
-        one.locator("#toast", has_text="그 사이 다시 보관").wait_for()
+        one.locator(".went", has_text="‘나’").wait_for(state="detached")
+        one.locator("#toast", has_text="그 사이 갈래 상태가 바뀌었습니다").wait_for()
         self.assertEqual((self.away(ids["나"]), one.locator(".went").count()), (True, 0))
         self.put_and_keep(one, row1, "다")
         sent = []
         one.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
-        self.c.change("elm", ids["다"], archived=False)
+        resume("다")
         one.evaluate("refresh()")  # heard of: nothing is left to take back, and the page does nothing about it
         one.locator(".went").wait_for(state="detached")
         row1("다").wait_for()
@@ -2077,6 +2105,7 @@ class PutAway(Page):
         ids = self.grow("가")
         page, _, row = self.list_at(1440)
         self.put(page, row, "가")
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).click()
         page.locator(".went").wait_for()
         page.route("**/api/**", lambda r: r.abort())
         page.locator(".went button").click()
@@ -2090,17 +2119,19 @@ class PutAway(Page):
         ids = self.grow("가", "나")
         page, names, row = self.list_at(1440)
         row("나").locator("a").focus()
-        for label in ("‘나’ 아래 새 갈래 시작", "‘나’ 보관"):
+        for label in ("‘나’ 아래 새 갈래 시작", "‘나’ 완료"):
             page.keyboard.press("Tab")
             self.assertEqual(page.evaluate("[document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [label, "1"])
         page.keyboard.press("Tab")
         self.assertEqual(page.evaluate("[document.activeElement.dataset.more, document.activeElement.getAttribute('aria-label'), getComputedStyle(document.activeElement).opacity]"), [ids["나"], "‘나’ 더보기", "1"])
         page.keyboard.press("Enter")
         page.keyboard.press("ArrowDown")
-        self.assertEqual(page.evaluate("document.activeElement.textContent"), "보관하기")
+        self.assertEqual(page.evaluate("document.activeElement.textContent"), "완료하기")
+        page.keyboard.press("Enter")
+        page.locator("dialog").get_by_role("button", name="완료", exact=True).focus()
         page.keyboard.press("Enter")
         page.locator(".went").wait_for()
-        self.until("‘나’ 보관 실행 취소", lambda: page.evaluate("document.activeElement.getAttribute('aria-label')"))
+        self.until("‘나’ 완료 실행 취소", lambda: page.evaluate("document.activeElement.getAttribute('aria-label')"))
         page.wait_for_timeout(8000)  # not taken from under the focus
         self.assertEqual(page.locator(".went").count(), 1)
         page.keyboard.press("Enter")

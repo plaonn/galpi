@@ -135,9 +135,8 @@ class InboxBackwardCompatibility(unittest.TestCase):
     def test_registration_with_other_archive_wording_is_detected_as_stale(self):
         tools = asyncio.run(self.server.list_tools())
         change = next(t for t in tools if t.name == "change_chat")
-        self.assertIn("열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다", change.description)
-        self.assertNotIn("열린 하위 갈래가 있으면", change.description)
-        stale = [t.model_copy(update={"description": "열린 하위 갈래가 있으면 보관할 수 없습니다."}) if t.name == "change_chat" else t
+        self.assertIn("보관과 재개는 사용자만 할 수 있어 거절됩니다", change.description)
+        stale = [t.model_copy(update={"description": "열려 있는 하위 갈래는 그대로 남으며 보관할 수 있습니다."}) if t.name == "change_chat" else t
                  for t in tools]
         self.assertNotEqual(inbox_contract(stale)["digest"], PINNED_TOOL_CONTRACT_DIGEST)
 
