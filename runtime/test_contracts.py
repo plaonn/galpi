@@ -40,7 +40,7 @@ class Contract(ChatCase):
     def test_shadow_and_atomic_delivery(self):
         t, r = self.plan()
         before = self.rows()
-        for bad in (None, {}, r | {"v": True}, r | {"v": 2}, r | {"approved": True}, r | {"sources": [True]},
+        for bad in ({}, r | {"v": True}, r | {"v": 2}, r | {"approved": True}, r | {"sources": [True]},
                     r | {"consent": 1}, r | {"scope": "external"}, r | {"pending": ["미완"]}, r | {"status": "failed"},
                     {k: v for k, v in r.items() if k != "pending"}, r | {"follow_up": "T-1", "follow_turn": 1}):
             with self.subTest(bad=bad), self.assertRaises(Refused):
@@ -59,16 +59,18 @@ class Contract(ChatCase):
         self.assertEqual(self.s.get(t)["result"], "completed")
         with closing(self.s._connect()) as db:
             self.assertEqual(tuple(db.execute("SELECT parent,owner FROM reply_edges WHERE message=?", (a["message"],)).fetchone()), (r["sources"][0], "elm"))
-        for args in (dict(summary="다른 결과"), dict(evidence=["다른 근거"]), dict(report_only=False)):
+        for args in (dict(summary="다른 결과"), dict(evidence=["다른 근거"])):
             with self.assertRaises(Refused):
                 self.report(t, r, **args)
+        self.assertTrue(self.report(t, r, report_only=False)["already_done"])  # a plain done says the same: it is told already
         self.assertEqual(self.actions(t).count("끝냄"), 1)
 
     def test_legacy_does_not_become_typed_or_the_reverse(self):
         old = self.take()["id"]
-        with self.assertRaises(Refused):
-            self.report(old, result(1))
+        self.assertEqual(self.report(old, result(1))["task"]["result"], "completed")  # not saying `late` keeps nothing open
+        self.assertNotIn("업무 범위", self.actions(old))  # and makes no plan for work that had none
         t, r = self.plan(PLAN | {"review": "unknown"})
+        self.classify(t, "hold")  # what holds is the user's own words, recorded
         with self.assertRaises(Refused):
             self.report(t, r)
         with self.assertRaises(Refused):
@@ -87,8 +89,6 @@ class Contract(ChatCase):
 
     def test_scope_pending_and_unfinished(self):
         t, r = self.plan(PLAN | {"scope": "external", "review": "required"})
-        with self.assertRaises(Refused):
-            self.report(t, r)
         failed = r | dict(status="failed", pending=["검증"], follow_up="review")
         self.report(t, failed, report_only=False, outcome="not_completed", summary="실패")
         self.assertEqual(self.c.task(t)["view"], "failed")
@@ -96,7 +96,7 @@ class Contract(ChatCase):
             self.c.act(t, 2, "accept")
         self.c.withdraw_request("elm", t, "재시도", 2, "시험", self.at(2))
         self.assertNotIn("report_consent", self.c.task(t))
-        for obstacle in ("question", "child", "message", "decision", "later", "answered"):
+        for obstacle in ("question", "child", "message", "decision", "later", "answered", "aside"):
             with self.subTest(obstacle):
                 h = self.c.open("elm", obstacle)["id"]
                 task, r = self.plan(chat=h)
@@ -106,12 +106,15 @@ class Contract(ChatCase):
                     self.s.create_task("elm", "하위", "목적", "기준", "lark", parent=task)
                 elif obstacle == "decision":
                     self.c.propose("elm", task, "색", ["가", "나"], "", "이유")
+                elif obstacle == "message":
+                    self.c.say_on_task(task, "잠깐")  # put on this work, and waiting
                 else:
                     _, m = self.say("결과는 내가 검수할게" if obstacle == "later" else "잠깐", chat=h)
-                    if obstacle != "message":
+                    if obstacle != "aside":  # words that name no work keep it from nothing, waiting or answered
                         self.c.reply("elm", h, [m], "네", "answered", contract=NONE)
-                    if obstacle == "answered":  # what was said and answered since is no reason by itself
-                        self.classify(task)
+                    if obstacle == "later":
+                        self.classify(task, "hold")
+                    else:
                         self.assertEqual(self.report(task, r)["task"]["result"], "completed")
                         continue
                 with self.assertRaises(Refused):
@@ -120,6 +123,7 @@ class Contract(ChatCase):
 
     def test_consent_rejection_and_result_identity(self):
         t, r = self.plan(PLAN | {"review": "required"})
+        self.classify(t, "hold")  # the user's own words keep it for them; what the assistant planned would not
         self.report(t, r, report_only=False)
         self.c.withdraw_request("elm", t, "재점검", 2, "점검", self.at(2))
         self.c.ask_report("elm", t, 3, "보고만 받을까요?")
@@ -172,6 +176,7 @@ class Contract(ChatCase):
 
     def test_typed_review_action_and_stale_consent(self):
         t, r = self.plan(PLAN | {"review": "required"})
+        self.classify(t, "hold")  # the user's own words keep it for them; what the assistant planned would not
         self.report(t, r, report_only=False)
         self.now += 1
         self.c.say("H-1", "추가 질문", task=t)
@@ -256,9 +261,10 @@ class ObjectiveReport(ChatCase):
             self.assertEqual([x["text"] for x in chat["messages"] if x.get("attested")], [FINDING])
             with self.assertRaises(Refused):
                 self.c.act(t, 1, "accept")
-            for change in (dict(summary="수정"), dict(evidence=METRICS[::-1]), dict(me="lark"), dict(report_only=False)):
+            for change in (dict(summary="수정"), dict(evidence=METRICS[::-1]), dict(me="lark")):
                 with self.assertRaises(Refused):
                     self.report(t, r, **change)
+            self.assertTrue(self.report(t, r, report_only=False)["already_done"])
             self.c.act(t, 1, "reopen", "더 확인")
             self.assertEqual(self.report(t, r)["task"]["state"], "open")
             with self.assertRaises(Refused):
@@ -275,46 +281,41 @@ class ObjectiveReport(ChatCase):
         event = self.observe(t)
         r = attested(m, event)
         before = self.rows()
-        for bad in (None, result(m, scope="external"), attested(m, foreign), attested(m, first), attested(m, True),
+        for bad in (attested(m, foreign), attested(m, True),
                     attested(m2, event), attested(m, event, "research"), r | dict(scope="delivery"), r | dict(outside="excluded"),
                     r | dict(pending=["검증"]), r | dict(status="incomplete"), r | dict(status="failed"),
                     r | dict(consent=event), r | dict(prior_event=first), r | dict(follow_up=other, follow_turn=1),
                     r | dict(attestation=r["attestation"] | dict(verified=True))):
             with self.subTest(bad=bad), self.assertRaises(Refused):
                 self.report(t, bad)
-        for change in (dict(me="lark"), dict(turn=2), dict(report_only=False), dict(summary="다름"),
+        for change in (dict(me="lark"), dict(turn=2), dict(summary="다름"),
                        dict(evidence=[]), dict(evidence=METRICS[::-1]), dict(evidence=METRICS + ["추가"]), dict(check=["검수"])):
             with self.assertRaises(Refused):
                 self.report(t, r, **change)
         self.assertEqual(before, self.rows())
         self.s.note("lark", t, FINDING, METRICS)
-        self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])
-        with self.assertRaises(Refused):
-            self.report(t, r)
+        self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])  # not offered, and the note named before still says it
         self.s.note("elm", t, "계속", METRICS, FINDING, next_action="추가 측정")
         self.assertNotIn("evidence_event", self.c.about(t)["work_contract"])
-        r = attested(m, self.observe(t))
-        self.now += 3601
-        with self.assertRaises(Refused):
-            self.report(t, r)
+        self.now += 3601  # a check time gone by does not keep a finished success open either
+        self.assertEqual(self.report(t, r)["task"]["result"], "completed")
 
     def test_live_records_cannot_be_declared_away(self):
         for case in ("unanswered", "changed", "tracking", "decision", "question", "promise", "same source", "removed", "child"):
             with self.subTest(case=case):
                 h = self.c.open("elm", case)["id"]
                 t, m = self.take_pilot(h)
-                if case in ("unanswered", "changed"):
-                    _, extra = self.say("기준 바꿔", chat=h)
-                    if case == "changed":  # measured before the user changed what it is measured by
-                        r = attested(m, self.observe(t))
-                        self.now += 1
-                        _, extra = self.say("기준은 다섯 건으로 바꿔", chat=h)
-                        self.c.reply("elm", h, [extra - 1, extra], "네", "answered", contract=NONE)
-                        with self.assertRaises(Refused):
-                            self.report(t, r)
-                        self.classify(t)
-                        self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
-                        continue
+                if case == "unanswered":
+                    self.c.say_on_task(t, "기준 바꿔")
+                elif case == "changed":  # measured, and then the user puts new words on the work
+                    r = attested(m, self.observe(t))
+                    self.now += 1
+                    self.c.say_on_task(t, "기준은 다섯 건으로 바꿔")
+                    with self.assertRaises(Refused):
+                        self.report(t, r)
+                    self.c.reply("elm", h, [self.c.read(h)["waiting"][-1]["id"]], "네", "answered", contract=NONE)
+                    self.assertEqual(self.report(t, r)["task"]["result"], "completed")
+                    continue
                 elif case == "tracking":
                     self.c.track(t, 1, True)
                 elif case == "decision":
@@ -340,7 +341,7 @@ class ObjectiveReport(ChatCase):
 
     def test_review_successor_and_indirect_answers_do_not_grant_authority(self):
         old = self.take()["id"]
-        self.c.done("elm", old, 1, "completed", "이전 결과", PROOF)
+        self.handed_in("elm", old, 1, "completed", "이전 결과", PROOF)
         t, m = self.take_pilot()
         self.c.supersede(old, 2, t, 1)
         with self.assertRaises(Refused):
@@ -365,20 +366,17 @@ class ObjectiveReport(ChatCase):
                 self.report(t, attested(m, self.observe(t)))
             self.assertEqual(self.s.get(t)["state"], "open")
 
-    def test_registration_evidence_must_follow_bound_reply(self):
+    def test_a_registered_request_is_answered_before_it_is_told(self):
         h, m = self.say(PILOT)
         t = self.c.register("elm", [m], "측정", "목표", "표", "elm", next_check=self.at(1),
                             report_only=True, contract=EXTERNAL)["task"]["id"]
         r = attested(m, self.observe(t))
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused):  # the request itself still waits for an answer
             self.report(t, r)
         self.c.reply("elm", h, [m], "측정할게요.", "answered", task=t, contract=dict(v=1, responsibility="held", turn=1))
-        with self.assertRaises(Refused):
-            self.report(t, r)
-        self.classify(t)
-        self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
+        self.assertEqual(self.report(t, r)["task"]["result"], "completed")
 
-    def test_subtree_must_be_finished_before_evidence(self):
+    def test_subtree_must_be_finished_before_it_is_told(self):
         t, m = self.take_pilot()
         child = self.s.create_task("elm", "분석", "분석", "기준", "lark", parent=t)["task"]["id"]
         leaf = self.s.create_task("lark", "계산", "계산", "기준", "spruce", parent=child)["task"]["id"]
@@ -387,9 +385,7 @@ class ObjectiveReport(ChatCase):
         with self.assertRaises(Refused):
             self.report(t, r)
         self.s.done("spruce", leaf, 1, "completed", "계산")
-        with self.assertRaises(Refused):
-            self.report(t, r)
-        self.assertEqual(self.report(t, attested(m, self.observe(t)))["task"]["result"], "completed")
+        self.assertEqual(self.report(t, r)["task"]["result"], "completed")  # nothing is left open below
 
     def test_verified_implementation_is_told_and_goes_on_as_the_same_work(self):
         _, m = self.say("검색 버튼을 고치고 시험해 줘", chat="H-1")
@@ -398,7 +394,8 @@ class ObjectiveReport(ChatCase):
                          contract=dict(v=1, responsibility="take", plan=plan))["task"]["id"]
         self.classify(t)
         proof = lambda: attested(m, self.observe(t), "implementation") | dict(outside="none")
-        self.report(t, proof(), report_only=False, contract=result(m, scope="external", outside="none"))  # shown for review first
+        with patch.object(self.c, "_tells", return_value=False):  # shown for review first, as records from before have it
+            self.report(t, proof(), report_only=False, contract=result(m, scope="external", outside="none"))
         self.c.withdraw_request("elm", t, "판단할 것이 없음", 2, "보고", self.at(3))
         with self.assertRaises(Refused):
             self.report(t, attested(m, 1, "implementation") | dict(outside="none"), turn=3)
@@ -415,14 +412,11 @@ class ObjectiveReport(ChatCase):
         self.assertEqual(self.report(t, attested(m, event, "implementation") | dict(outside="none"), turn=4, evidence=["모바일 시험 기록"])["task"]["result"], "completed")
         self.assertEqual(self.actions(t).count("업무 범위"), 1)
 
-    def test_a_child_its_requester_stopped_is_no_obstacle_once_measured_after(self):
+    def test_a_stopped_child_is_no_obstacle_and_a_failed_one_is(self):
         t, m = self.take_pilot()
         child = self.s.create_task("elm", "분석", "분석", "기준", "lark", True, parent=t)["task"]["id"]
         self.s.done("lark", child, 1, "completed", "분석")
-        r = attested(m, self.observe(t))
         self.s.done("elm", child, 2, "cancelled", "필요 없어짐")
-        with self.assertRaises(Refused):
-            self.report(t, r)
         given_up = self.s.create_task("elm", "둘째", "분석", "기준", "elm", parent=t, next_check=self.at(1))["task"]["id"]
         self.s.done("elm", given_up, 1, "not_completed", "못 함")
         with self.assertRaises(Refused):  # not done is not the same as not wanted
@@ -439,8 +433,8 @@ class ObjectiveReport(ChatCase):
             _, m = self.say(ask, chat=h)
             t = self.c.reply("elm", h, [m], "네", "taking", "비교", "표", self.at(1), contract=dict(v=1, responsibility="take", plan=EXTERNAL | dict(review="unknown")))["task"]["id"]
             r = attested(m, self.observe(t))
+            self.classify(t, "no_effect" if told else "hold")
             if told:
-                self.classify(t)
                 self.assertEqual(self.report(t, r)["task"]["result"], "completed")
             else:
                 with self.assertRaises(Refused):
@@ -471,13 +465,15 @@ class ObjectiveReport(ChatCase):
             self.s.note("elm", t, "비교", METRICS, FINDING)
             with closing(self.s._connect()) as db:
                 event = db.execute("SELECT MAX(id) FROM events WHERE ref=?", (t,)).fetchone()[0]
-            r = attested(m, event)
-            if mode != "report":
-                with self.assertRaises(Refused):
-                    self.report(t, r)
-            with self.assertRaises(Refused):
-                self.report(t, None)
-            self.report(t, result(m, scope="external"), report_only=False)
+            # what the assistant wrote as required or unknown holds nothing, and a client that sends no contract is not kept open
+            out = self.report(t, None if mode == "unknown" else attested(m, event))
+            self.assertEqual(out["task"]["result"], "completed")
+        for mode in ("required", "unknown", "report"):  # cards that records from before already hold
+            h = self.c.open("elm", f"이전 {mode}")["id"]
+            t, m = self.take_pilot(h, EXTERNAL | dict(review=mode))
+            r = attested(m, self.observe(t))
+            with patch.object(self.c, "_tells", return_value=False):
+                self.report(t, result(m, scope="external"), report_only=False)
             with self.assertRaises(Refused):
                 self.report(t, r)
             if mode == "required":
@@ -486,12 +482,12 @@ class ObjectiveReport(ChatCase):
             else:
                 self.c.withdraw_request("elm", t, "재검토", 2, "확인", self.at(1))
                 self.assertNotIn("report_consent", self.c.task(t))
-                with self.assertRaises(Refused):
-                    self.report(t, r, turn=3)
+                # the assistant's own taking back is no return by the user: the same checked result may be told
+                self.assertEqual(self.report(t, r, turn=3)["task"]["result"], "completed")
         old = self.take("기존 작업")["id"]
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused):  # a contract naming other words than this task's
             self.report(old, r)
-        self.assertEqual(self.report(old, None, report_only=False)["task"]["holder"], "user")
+        self.assertEqual(self.report(old, None, report_only=False)["task"]["result"], "completed")
 
 
 class Warnings(ChatCase):
@@ -706,6 +702,7 @@ class Screens(test_ui.Page):
                     t = self.c.reply("elm", h, [m], "검토", "taking", "검토", "요약", due,
                                      contract=dict(v=1, responsibility="take", plan=PLAN | {"review": "required"}))["task"]["id"]
                     r = result(m)
+                    self.classify(t, "hold")  # the user wants to look at it, which is what a consent button answers to
                     self.c.done("elm", t, 1, "completed", SUMMARY, PROOF, contract=r)
                     self.c.withdraw_request("elm", t, "재점검", 2, "점검", due)
                     self.c.ask_report("elm", t, 3, "그대로 보고할까요?")

@@ -289,6 +289,7 @@ class Words(CardCase):
             self.c.reply("elm", self.h, [m], "둘 다 맡았어요.", "answered", **on)
         answer = self.c.show(self.h)["messages"][-1]["id"]
         self.now += 60
+        self.judged(a, b)
         for t in (a, b):
             self.c.done("elm", t, 1, "completed", "결과", ["근거"])
         self.now += 60
@@ -341,6 +342,7 @@ class Words(CardCase):
         a = self.c.reply("elm", self.h, [m], "네.", "taking", "소개 이미지", "끝", self.at(200))["task"]["id"]
         above = self.last()
         b = self.c.register("elm", [m], "안내문", "목적", "끝", "elm", next_check=self.at(200))["task"]["id"]
+        self.judged(a, b)
         for t in (a, b):
             self.c.done("elm", t, 1, "completed", "결과", ["근거"])
         self.now += 60
@@ -362,6 +364,7 @@ class Words(CardCase):
         self.c.reply("elm", self.h, [m], "둘 다 맡았어요.", "answered", task=a)
         self.now += later
         report = self.tell(b)["message"]
+        self.judged(a)
         self.c.done("elm", a, 1, "completed", "결과", ["근거"])
         with closing(self.s._connect()) as db:  # the report, too, is a reply to the request
             self.assertTrue(db.execute("SELECT 1 FROM reply_edges WHERE message=? AND parent=?", (report, m)).fetchone())
@@ -403,6 +406,7 @@ class Words(CardCase):
         self.c.say(self.h, "안내문 써 줘", cards=[ident])
         g = self.c.read(self.h, me="elm")["waiting"][-1]["id"]
         t = self.c.reply("elm", self.h, [g], "네.", "taking", "안내문", "끝", self.at(200))["task"]["id"]
+        self.judged(t)
         self.c.done("elm", t, 1, "completed", "결과", ["근거"])
         self.now += 60
         m = self.words(f"{t} 고쳐 줘", reply_to=g, cards=[])[0]

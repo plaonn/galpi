@@ -73,6 +73,12 @@ class Page(unittest.TestCase):
             self.skipTest("Chrome is not installed")
         self.addCleanup(self.browser.close)
 
+    def handed_in(self, *args, **more):
+        """A result waiting as a card, handed in as `done` did before a success was told by default. For what the screens do with
+        such cards, which records hold and the user's own hold still makes."""
+        with mock.patch.object(self.c, "_tells", return_value=False):
+            return self.c.done(*args, **more)
+
     def classify(self, task, term="no_effect"):
         from test_chat import ChatCase
         ChatCase.classify(self, task, term)
@@ -3737,7 +3743,7 @@ class CardsWritten(Page):
         super().setUp()
         later = datetime.now(timezone.utc) + timedelta(hours=2)
         self.reviewed = self.take("검수")
-        self.c.done("elm", self.reviewed, 1, "completed", f"{self.MD}\n둘째 줄\n\n{self.WIDE}", [self.EVIL, self.KOREAN, "**굵은** 근거", self.WIDE],
+        self.handed_in("elm", self.reviewed, 1, "completed", f"{self.MD}\n둘째 줄\n\n{self.WIDE}", [self.EVIL, self.KOREAN, "**굵은** 근거", self.WIDE],
                     check=[self.MD, "`a < b` 인지", self.LONG], accept_if=self.MD)
         self.decided, self.asked, self.plain, self.gone, self.dropped = (self.take(x) for x in ("결정", "질문", "평문", "거둔 질문", "거둔 결정"))
         self.c.propose("elm", self.decided, "**제목**은 그대로", ["`가`안", "**나**안"], "`가`안", f"{self.MD}\n\n{self.WIDE}")
@@ -3755,7 +3761,7 @@ class CardsWritten(Page):
         self.c.withdraw_request("elm", self.consented, f"{self.MD} 때문", 2, "확인", later)
         self.c.ask_report("elm", self.consented, 3, f"{self.MD}만 알려도 될까요\n\n{self.WIDE}")
         self.finished = self.take("끝남")
-        self.c.done("elm", self.finished, 1, "completed", self.MD, [PROOF])
+        self.handed_in("elm", self.finished, 1, "completed", self.MD, [PROOF])
         self.c.act(self.finished, 2, "accept", despite=[])
 
     def at(self, browser, width, where):
@@ -4013,7 +4019,7 @@ class StepsShown(Page):
         self.c.change_steps("elm", branch, out["version"], "같은 단계", [
             dict(do="edit", step=step, text="교통편 결정"), dict(do="own", step=step, task=tasks[1]),
             dict(do="add", sequence=1, text="숙소 선택"), dict(do="add", sequence=2, text="렌터카", status="dropped")])
-        self.c.done("elm", tasks[1], 1, "completed", "예약 정보", [PROOF])
+        self.handed_in("elm", tasks[1], 1, "completed", "예약 정보", [PROOF])
         for engine, browser in self.engines():
             for width in (320, 1280):
                 with self.subTest(engine, width=width):
@@ -4091,7 +4097,7 @@ class StepsShown(Page):
 
     def test_a_step_whose_result_waits_for_me_is_counted_apart(self):
         branch, task = self.listed()
-        self.c.done("elm", task, 1, "completed", "결과", [PROOF])
+        self.handed_in("elm", task, 1, "completed", "결과", [PROOF])
         for width in (390, 1280):
             with self.subTest(width=width):
                 page = self.at(self.browser, width, f"#chat/{branch}", [])

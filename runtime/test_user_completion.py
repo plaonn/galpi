@@ -273,12 +273,21 @@ class UserCompletion(ChatCase):
         self.assertEqual(self.s.get(task)["state"], "open")
 
     def test_result_of_a_task_without_a_conversation_can_still_be_handed_in(self):
-        task = self.s.create_task("lark", "미배치 합성 작업", "끝", "결과", "elm", review=True)["task"]["id"]
-        with closing(self.s._connect()) as db:  # a record from before tasks had a conversation
-            db.execute("UPDATE tasks SET requester=? WHERE id=?", (USER, int(task[2:])))
-            db.commit()
-        out = self.c.done("elm", task, 1, "completed", "합성 결과", ["합성 근거"])["task"]
-        self.assertEqual((out["holder"], out["state"]), (USER, "open"))
+        def unplaced():  # a record from before tasks had a conversation
+            task = self.s.create_task("lark", "미배치 합성 작업", "끝", "결과", "elm", review=True)["task"]["id"]
+            with closing(self.s._connect()) as db:
+                db.execute("UPDATE tasks SET requester=? WHERE id=?", (USER, int(task[2:])))
+                db.commit()
+            return task
+
+        old, held, plain = unplaced(), unplaced(), unplaced()
+        self.c.act(held, 1, "review_term", term="hold")  # the user's button: they judge this one
+        for out in (self.handed_in("elm", old, 1, "completed", "합성 결과", ["합성 근거"]),  # as records already hold it
+                    self.c.done("elm", held, 1, "completed", "합성 결과", ["합성 근거"])):
+            self.assertEqual((out["task"]["holder"], out["task"]["state"]), (USER, "open"))
+        out = self.c.done("elm", plain, 1, "completed", "합성 결과", ["합성 근거"])
+        self.assertEqual(out["task"]["result"], "completed")  # told, in the conversation such work is read in
+        self.assertEqual(self.c.show(self.home["elm"])["messages"][-1]["id"], out["message"])
 
     def test_screen_script_still_starts_in_strict_mode(self):
         lines = (Path(__file__).parent / "ui" / "ui.js").read_text().splitlines()

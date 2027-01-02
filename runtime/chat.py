@@ -22,8 +22,8 @@ What the user asks back about a question or a decision (`about`) is never its an
 While the user goes on talking instead, the cards these words are about end without an answer and never open again (cards.py). The card of a result is the
 exception: no words end or rest it. The work and its result stay, and
 who still needs an answer asks with a new card. Where it is not plain which cards are meant none ends, and choosing asks first (`_talk`).
-A result nobody has to judge can be told instead of reviewed (`_report`), also after it was shown for review and taken back. Where the user wants to judge it
-(`_wants_review`), only the user can waive that, by direct command or button. Separate scoped consent by button covers one result in one turn
+A success of work the user asked for is told and closed by default (`_report`), also after it was shown for review and taken back. What keeps it for the user is
+their own button or quoted words (`_wants_review`) and what of the work itself still waits (`_still_open`), not what its assistant planned. Where the user wants to judge it, only the user can waive that, by direct command or button. Separate scoped consent by button covers one result in one turn
 (`_consentable`, `_consent`). An assistant may ask for that (`ask_report`), which gives nothing, and no words in a conversation give it.
 Such an end is the assistant's (`completed`) and never the user's (`accepted`), and it permits nothing.
 Work that is over goes on as the same work when the user says that something about it is not right: with their button, or by its assistant on those very words (`_revise_closed`). Words of the user about the task end it; only a task they named themselves as they
@@ -358,7 +358,7 @@ def subject(text):
     return next((first_line(part) for part in re.split(r"\n|(?<=[.!?])\s", text) if means(part)), "")
 
 
-REPORT_NEXT = "get_record.review_terms.pending_inputs를 record_review_term으로 처리하세요. 끝까지 확인했고 사용자가 판단할 것이 없으면 done에 report_only=true, completed, 결과·근거와 contract를 적으세요. 결과가 대화에 바로 전달됩니다. 판단이 필요하거나 확인하지 못한 것이 있으면 기본 검수를 쓰세요."
+REPORT_NEXT = "사용자가 검수하겠다고 한 말이 있으면 record_review_term에 hold로 기록하세요(get_record.review_terms.pending_inputs). 끝까지 확인했으면 done에 completed, 결과·근거를 적으세요. 성공한 결과는 대화에 바로 전달됩니다. 사용자가 골라야 할 것은 propose_decision으로 묻고, 끝내지 못했으면 completed로 적지 마세요."
 SCOPES = ("same", "evidence")  # what the user can agree to: the result taken back as it is, or with the same summary and more evidence
 # What the screen writes for the user after such a button, so that the assistant is told the way it is told of a choice.
 CONSENTED = {"same": "‘{}’ 결과는 검수 없이 보고해도 돼. 결과와 근거는 바꾸지 말고 그대로 보고해 줘.",
@@ -382,7 +382,7 @@ REQUESTED = ("이 요청만으로는 보고할 수 없습니다. 결과별 동�
              "유효한 해제에는 추가 동의가 필요 없습니다. record_answer는 두 경우 모두 근거가 아닙니다.")
 RESTING = ("사용자가 말을 이어 가서 이 결과의 검수 요청은 답 없이 끝났습니다. 결과와 작업은 그대로이고 수락이나 취소가 아닙니다. 답만으로는 검수 차례로 돌아가지 않습니다. 이야기가 끝났고 사용자의 판단이 필요하면 reply에 review_action=request, task, review_turn을 적어 "
            "새 검수 카드를 내세요(답할 말이 없으면 messages=[]). 확인이나 보완이 필요하면 verify나 revise, 답할 말 없이 거둘 때는 withdraw_request를 쓰세요. 끝까지 확인했고 사용자가 판단할 것이 없으면 거둔 뒤 보고할 수 있습니다.")
-AFTER_TAKING = ("때가 되면 contact_user에 ref={0}을 적어 사용자에게 알리고, 이어서 {0}을 done하세요. 다른 앱으로 알렸어도 done해야 합니다. "
+AFTER_TAKING = ("끝나면 {0}을 done하고 summary에 알릴 말, evidence에 근거를 적으세요. 성공한 결과는 대화에 전달되므로 contact_user를 따로 부르지 않습니다. 다른 앱으로 알렸어도 done해야 합니다. "
                 "예약 작업을 따로 만들면 그 안에 {0}과 이 순서를 적어 두세요. done이나 add_note가 없으면 사용자에게 멈춘 일로 보입니다.")
 
 
@@ -2017,7 +2017,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         data = json.loads(e["data"])
         if self._words_after(db, t, data.get("seen", 0)):
             return None, "그 뒤에 남긴 말이 있어요."
-        terms = self._review_terms_eval(db, t)
+        terms = self._review_terms_eval(db, t, binding=True)
         if terms["event"] != e["id"] and terms.get("_pos", (0, 0, 0)) > (data.get("seen", 0), 1, e["id"]):
             return None, "그 뒤에 검수 조건이 바뀌었어요."
         old = e["action"] == "보고 허용"
@@ -2169,7 +2169,39 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         return self._run(work)
 
-    def _report(self, db, now, me, task, turn, summary, evidence, contract):
+    def _tells(self, db, t, me):
+        """Work the user asked for that I did: its success is told in the conversation unless something keeps it for the user (`_report`).
+        A watch and work marked as only keeping an eye on something are handed in for review as before."""
+        return t["requester"] == USER and t["worker"] == me and t["role"] == "worker" and not t["run"] and not self._tracks(db, t)
+
+    def _words_waiting(self, db, t, but=0):
+        """Unanswered words of the user about this very work, by where they were put or what they answer. Words merely said in one of its
+        conversations, naming no work and answering nothing of it, are not: they wait for their answer whatever becomes of the work.
+        A move does not leave behind what names it where it used to be."""
+        places = f"SELECT 1 FROM tasks t LEFT JOIN placed p ON p.task=t.id WHERE t.id=?1 AND {rv.home('?2')}"
+        asked = {m["id"] for m in self._asked(db, t["id"])}
+        for m in db.execute("SELECT * FROM messages WHERE sender=? AND handled_at IS NULL AND id<>? ORDER BY id", (USER, but)):
+            own = {r[0] for r in db.execute("SELECT task FROM own_tasks WHERE message=?", (m["id"],))}
+            if (m["task"] == t["id"] or t["id"] in own or m["id"] in asked
+                    or db.execute("SELECT 1 FROM review_inputs WHERE task=? AND message=? AND route<>'unassigned'", (t["id"], m["id"])).fetchone()
+                    or any(self._card_task(db, card) == t["id"] for card in self._aimed(db, m["id"]) or ())):
+                return True
+            if (m["task"] is None and not own  # put on other work: it is about that one
+                    and (t["id"] in _mentioned_task_ids(m["text"]) or self._direct_reopen_bound(db, t, m))
+                    and db.execute(places, (t["id"], m["chat"])).fetchone()):
+                return True
+        return False
+
+    def _still_open(self, db, t, but=0):
+        """What of this work still waits: a choice, a question, work below it, or words of the user aimed at it.
+        but: the notice of the very consent a report is made under, which the report itself answers."""
+        return self._waits_on(db, t) or self._words_waiting(db, t, but)
+
+    def _report(self, db, now, me, task, turn, summary, evidence, contract, only=True, check=(), accept_if=""):
+        """Close successful work by telling its result. The end is the assistant's, never an acceptance, and permits nothing.
+        Every check comes before the first write. Kept: the user is to judge it, or something of it still waits.
+        only: the assistant said report_only. Otherwise it is a plain successful done, which goes to review on Kept.
+        check, accept_if: what a plain done listed to look at. Kept in the history with the result; they ask for no review."""
         t = self.s._row(db, "tasks", task, "T")
         ref = f"T-{t['id']}"
         old = db.execute("SELECT data FROM events WHERE ref=? AND turn=? AND actor=? AND action='끝냄'", (ref, turn, me)).fetchone()
@@ -2179,7 +2211,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 return {"already_done": True, "message": data["report_message"], "task": self.s._brief(t, now)}
             raise Refused("이미 다른 결과가 있습니다.")
         self.s._my_turn(t, me, turn)
-        if t["requester"] != USER or t["worker"] != me or t["role"] != "worker" or not t["acked_at"] or t["run"] or self._tracks(db, t):
+        if not self._tells(db, t, me) or only and not t["acked_at"]:
             raise Refused("사용자가 맡긴 작업 중 내가 맡아 진행한 일만 보고로 끝낼 수 있습니다.")
         self.s._member(me)
         grant, lapsed = self._consent(db, t)
@@ -2190,15 +2222,15 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             same = prior and summary == prior.get("summary")
             kept = same and (evidence[:len(prior["evidence"])] if grant["scope"] == "evidence" else evidence) == prior["evidence"]
             if not kept:
-                raise Refused("사용자가 동의한 결과와 근거가 다릅니다. " + CONSENT_NEXT[grant["scope"]] + " 내용이 달라졌으면 done으로 검수를 요청하세요.")
+                raise ct.Kept("사용자가 동의한 결과와 근거가 다릅니다. " + CONSENT_NEXT[grant["scope"]] + " 내용이 달라졌으면 done으로 검수를 요청하세요.")
         if not grant:
             said = self._spoken(db, t, "보고 허용", "보고 동의", "보고 동의 취소")
-            terms = self._review_terms_eval(db, t, summary, evidence, contract)
+            terms = self._review_terms_eval(db, t, summary, evidence, contract, binding=True)
             released = terms["state"] == "released"
             wanted = terms["reason"] if terms["state"] == "held" else None
             if said and not released:
                 why = "사용자가 취소하거나 거절했습니다." if said["action"] == "보고 동의 취소" else "동의한 뒤에 남긴 사용자 메시지가 있습니다." if lapsed == "그 뒤에 남긴 말이 있어요." else "동의한 뒤에 결과나 작업 상황이 바뀌었습니다."
-                raise Refused(f"지금은 보고로 끝낼 수 있는 사용자의 허용이 없습니다. {why} {ASK_USER}")
+                raise ct.Kept(f"지금은 보고로 끝낼 수 있는 사용자의 허용이 없습니다. {why} {ASK_USER}")
             if released:
                 release_event = terms["event"]
                 if said and said["actor"] == USER:
@@ -2206,19 +2238,24 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             if wanted:
                 if self._unseen(db, t, terms["source"], me):
                     wanted = SEALED
-                raise Refused(f"{wanted} 사용자의 허용 없이는 보고로 끝낼 수 없으니 기본 검수를 사용하세요. " + ASK_USER)
-            self._new_evidence(db, t, summary, evidence)
-        if self._pending(db, t, notice):
-            raise Refused("미답 메시지, 질문, 결정 또는 하위 작업이 남았습니다.")
-        self._settled_first(db, t)
+                raise ct.Kept(f"{wanted} 사용자의 허용 없이는 보고로 끝낼 수 없으니 기본 검수를 사용하세요. " + ASK_USER)
+        if self._still_open(db, t, notice):
+            raise ct.Kept("미답 메시지, 질문, 결정 또는 하위 작업이 남았습니다.")
+        try:
+            self._settled_first(db, t)
+            path = self._task_path(db, t)
+            plan = ct.plan_for(db, t["id"])
+            self._as_taken_on(db, t, me, plan, path, contract.scope if contract else plan and plan["plan"]["scope"])
+            if path and (grant or release_event):  # what the user allowed before a move does not go along with it
+                self._moved_press(db, t, grant["id"] if grant else release_event, grant["message"] if grant else terms["_pos"][0])
+            ct.require(not any(c["state"] == "open" for c in self._descendants(db, t))  # also below work that is itself over
+                       and not db.execute("SELECT 1 FROM tasks WHERE parent=? AND (result IS NULL OR result NOT IN ('accepted','completed','cancelled'))", (t["id"],)).fetchone(),
+                       "완료되지 않은 하위 작업을 확인하세요.")
+            if not grant:  # what came back or was opened again is handed to the user, not told, until there is something new to show
+                self._new_evidence(db, t, summary, evidence)
+        except Refused as held:
+            raise ct.Kept(str(held)) from None
         self._validate_result(db, now, t, me, "completed", evidence, contract, grant, reporting=True, summary=summary, notice=notice)
-        if not grant:
-            if rv.pending(db, t, terms, ct.plan_for(db, t["id"])):
-                raise Refused("비서 처리 대기 중입니다. get_record.review_terms.pending_inputs의 원문별로 record_review_term을 기록하세요. 답장만으로는 처리되지 않습니다.")
-            if not contract and not (released and terms["scope"] == "result"):
-                raise Refused("보고에 구조화된 완료 계약이 필요합니다. 초기 계약이 없으면 late=true를 사용하세요. 도구를 새로 고치거나 기본 검수를 사용하세요.")
-        if not contract and self._shift(db, t["id"]):
-            self._moved_press(db, t, grant["id"] if grant else release_event, grant["message"] if grant else terms["_pos"][0])
         ct.require(evidence, "완료 근거를 적어 주세요.")
         db.execute("UPDATE messages SET handled_at=?,how='answered' WHERE id=? AND handled_at IS NULL", (now, notice))  # the report is the answer to it
         message = self._post(db, now, self._home(db, t), me, summary, t["id"])
@@ -2226,7 +2263,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             home = self._home(db, t)
             self._replies(db, home, message, [m for m in self._asked(db, t["id"]) if m["chat"] == home["id"]])
         self.s._log(db, now, me, ref, "끝냄", turn, outcome="completed", summary=summary, evidence=evidence, report_message=message,
-                    authorization=grant and grant["id"], review_term=release_event, contract=contract and contract.model_dump())
+                    authorization=grant and grant["id"], review_term=release_event, contract=contract and contract.model_dump(),
+                    **({"check": list(check)} if check else {}), **({"accept_if": accept_if} if accept_if else {}))
         db.execute("UPDATE tasks SET summary=? WHERE id=?", (summary, t["id"]))
         self.s._close(db, now, t, "completed")
         steps = self._steps_label(db, t["chat"])
@@ -2273,10 +2311,13 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 "result_evidence": result.get("evidence"), "result_findings": contract.get("findings"),
                 "result_contract": {k: contract[k] for k in ("scope", "outside")} if contract else None}
 
-    def _review_terms_eval(self, db, t, summary=None, evidence=None, contract=None, _read_cache=None):
+    def _review_terms_eval(self, db, t, summary=None, evidence=None, contract=None, _read_cache=None, binding=False):
         """Evaluate review terms chronologically by user source position. Tie = hold (fail-safe).
         Past result-scoped holds end on reopen; result-scoped releases require exact result_event,
-        unchanged summary, unchanged evidence, unchanged findings and unchanged scope/outside."""
+        unchanged summary, unchanged evidence, unchanged findings and unchanged scope/outside.
+        binding: only what keeps a result for the user now, which is their button or their own quoted words. A plan's `required`
+        is the assistant's own note, and a hold guessed from wording by an earlier version is no word of the user: both stay
+        recorded, and the offline conversion of old records still reads them (binding=False)."""
         ref, plan = f"T-{t['id']}", ct.plan_for(db, t["id"])
         reopen = db.execute("SELECT * FROM events WHERE ref=? AND action='다시 엶' ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
         cycle_event_id = reopen["id"] if reopen else 0
@@ -2289,6 +2330,15 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             origin = data.get("origin", "assistant_interpreted")
             is_btn = 1 if origin == "user_button" and e["actor"] == USER else 0
             is_legacy = origin == "legacy_snapshot"
+            if is_legacy and binding:
+                entries.append({
+                    "event": e["id"], "at": stamp(e["at"]), "actor": e["actor"], "term": term, "scope": scope, "origin": origin,
+                    "source_actor": data.get("source_actor", USER), "reason": data.get("reason", ""),
+                    "source": None, "aside_action": data.get("aside_action"),
+                    "result_event": data.get("result_event"), "reverts": data.get("reverts"), "alarm": data.get("alarm"),
+                    "legacy_source": data.get("legacy_source"), "active": False, "v": data.get("v", 1),
+                })
+                continue
             if is_legacy:
                 alarm = data.get("alarm")
                 bmsg = data.get("boundary_message")
@@ -2404,7 +2454,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 entries.append(entry)
 
         # Structural holds remain independent of the frozen v1 evidence.
-        if plan and plan["plan"]["review"] == "required":
+        if not binding and plan and plan["plan"]["review"] == "required":
             holds.append({"pos": (max(plan["sources"]), 0, 0), "scope": "task", "origin": "plan", "by": plan.get("worker"),
                           "event": plan["event"], "reason": "사용자 검수가 필요하다고 맡은 작업입니다.", "source": None, "alarm": None, "result_event": None})
         adopted = db.execute("SELECT * FROM events WHERE ref=? AND actor=? AND action='내 일로 바꿈' ORDER BY id DESC LIMIT 1", (ref, USER)).fetchone()
@@ -2428,7 +2478,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
 
         entries.extend(rv.exclusions(db, t))
         entries.sort(key=lambda e: e["event"])
-        holds.extend(rv.snapshots(db, t["id"]))
+        if not binding:
+            holds.extend(rv.snapshots(db, t["id"]))
         if _read_cache is not None:
             _read_cache.update(plan=plan, asked=self._asked(db, t["id"]))
 
@@ -2476,9 +2527,10 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
     def _review_terms_view(self, db, t, reader=None):
         """reader: the assistant who reads it. None: the user's own screen."""
         cache = {}
-        ev = self._review_terms_eval(db, t, _read_cache=cache)
+        ev = self._review_terms_eval(db, t, _read_cache=cache, binding=True)
         out = {k: ev[k] for k in ("state", "scope", "origin", "by", "event", "reason", "source", "alarm", "result_event", "entries")}
-        pending = rv.pending(db, t, ev, cache["plan"])
+        # A plan's `required` holds nothing live, so the words it was taken from wait to be recorded like any others.
+        pending = rv.pending(db, t, ev, None)
         if pending and self._consent(db, t)[0]:
             pending = []  # the current user grant covers those words for this exact result
         out.update(v=2, pending_inputs=pending)
@@ -2507,11 +2559,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         return out if reader is None else self._sealed(db, t, out, reader)
 
     def _review_released(self, db, t, summary=None, evidence=None, contract=None):
-        return self._review_terms_eval(db, t, summary, evidence, contract)["state"] == "released"
+        return self._review_terms_eval(db, t, summary, evidence, contract, binding=True)["state"] == "released"
 
     def _wants_review(self, db, t, summary=None, evidence=None, contract=None):
         """Why the user is to judge the result themselves, or None."""
-        ev = self._review_terms_eval(db, t, summary, evidence, contract)
+        ev = self._review_terms_eval(db, t, summary, evidence, contract, binding=True)
         return ev["reason"] if ev["state"] == "held" else None
 
     def _check_quote_message(self, db, m, quote, quote_start, quote_end, *, within_quotes=False):
@@ -2682,11 +2734,11 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 data.update(attestation=dict(direct_intent=True, full_text_checked=True, source_hash=src["source_hash"]))
             for prev in db.execute("SELECT id,data FROM events WHERE ref=? AND turn=? AND actor=? AND action=?", (ref, turn, me, REVIEW_TERM)):
                 if json.loads(prev["data"]) == data:
-                    if term == "release" and self._review_terms_eval(db, t)["event"] != prev["id"]:
+                    if term == "release" and self._review_terms_eval(db, t, binding=True)["event"] != prev["id"]:
                         raise Refused("이미 다른 검수 조건이 적용되어 있습니다.")
                     return {"already_recorded": True, "event": prev["id"], "task": ref, "term": term, "scope": scope, "review_terms": self._review_terms_view(db, t, me)}
             if term == "release":
-                cur = self._review_terms_eval(db, t)
+                cur = self._review_terms_eval(db, t, binding=True)
                 if (source_message, 0, 0) <= cur.get("_pos", (0, 0, 0)):
                     raise Refused("같거나 더 최근의 검수 조건이 있습니다. 새 사용자 지시를 확인하세요.")
             self.s._log(db, now, me, ref, REVIEW_TERM, turn, **data)
@@ -2910,11 +2962,25 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             return self._run(lambda db, now: self._report(db, now, me, task, turn, summary, evidence, contract))
         self._run(lambda db, now: None)  # the task is where it belongs from here on
 
+        def told(db, now, summary, proof, check, accept_if):
+            """A successful result of the user's work is told and closed. None: it goes the ordinary way below."""
+            t = self.s._row(db, "tasks", task, "T")
+            before = db.execute("SELECT data FROM events WHERE ref=? AND turn=? AND actor=? AND action='끝냄'", (f"T-{t['id']}", turn, me)).fetchone()
+            if not (before and json.loads(before["data"]).get("report_message")):
+                if (before or outcome != "completed" or not proof or not self._tells(db, t, me) or not t["review"]
+                        or t["state"] != "open" or t["turn"] != turn or t["holder"] != me or me not in self.s.members()
+                        or contract and contract.status != "completed"):
+                    return None
+            try:
+                return self._report(db, now, me, task, turn, summary, proof, contract, only=False, check=check, accept_if=accept_if)
+            except ct.Kept:
+                return None
+
         def validate(db, now, t, proof):
             if outcome in ("completed", "accepted") and t["requester"] != USER:  # nobody would show the user what never got an answer
                 self._settled_first(db, t, hard=True, permissions=outcome == "accepted")
             self._validate_result(db, now, t, me, outcome, proof, contract)
-        return self.s.done(me, task, turn, outcome, summary, evidence, check, accept_if, then=lambda db, t: self._reopen(db, t["chat"]),
+        return self.s.done(me, task, turn, outcome, summary, evidence, check, accept_if, instead=told, then=lambda db, t: self._reopen(db, t["chat"]),
                            contract=contract and contract.model_dump(),
                            validate=validate,
                            review_boundary=lambda db, t: db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE chat=?", (t["chat"],)).fetchone()[0])
@@ -3553,7 +3619,7 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                        {"report_consent": {"scope": grant["scope"], "next": CONSENT_NEXT[grant["scope"]]}} if grant else {})
             info = ct.plan_for(db, t["id"])
             if (info and info["plan"].get("objective")
-                    and (info["plan"]["review"] != "required" or self._review_released(db, t))
+                    and (info["plan"]["review"] != "required" or not self._wants_review(db, t))
                     and t["state"] == "open" and (note := self._observation(db, t, info))):
                 info["evidence_event"] = note[0]
             late_ev = None

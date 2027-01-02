@@ -53,21 +53,20 @@ class Reports(ChatCase):
             with self.subTest(ask):
                 h, m = self.say(ask)
                 t = self.c.reply("elm", h, [m], "네", "taking", ask, "끝", self.at(2), report_only=True)["task"]["id"]
-                self.refused("비서 처리", self.report, t)
-                self.classify(t, "hold")
+                self.classify(t, "hold")  # their own words, quoted: this is what holds, not their wording
                 self.refused("허용 없이는", self.report, t)
-                self.c.done("elm", t, 1, "completed", "결과")
+                self.assertEqual(self.c.done("elm", t, 1, "completed", "결과", ["근거"])["task"]["holder"], "user")
 
     def test_what_is_not_verified_failed_or_still_to_judge_is_reviewed(self):
         t = self.plan()
         for args in (dict(me="lark"), dict(turn=2), dict(evidence=[])):
             with self.subTest(args), self.assertRaises(Refused):
                 self.report(t, **args)
-        self.refused("완료 계약", self.c.done, "elm", t, 1, "completed", "확인하겠습니다.", ["근거"], report_only=True)
         self.refused("completed", self.c.done, "elm", t, 1, "not_completed", "중단", report_only=True)
         self.refused("completed", self.c.done, "elm", t, 1, "completed", "결과", ["근거"], check=["볼 것"], report_only=True)
         self.s.note("elm", t, "시험이 실패해 고치는 중")  # a note on the way does not speak for the result
-        self.report(t, summary="실패하던 시험이 통과합니다. 미해결 문제 없음.")
+        self.c.done("elm", t, 1, "completed", "실패하던 시험이 통과합니다. 미해결 문제 없음.", ["표"], report_only=True)  # no contract needed
+        self.assertEqual(self.s.get(t)["result"], "completed")
 
     def test_work_the_user_chose_to_check(self):
         t = self.s.create_task("elm", "스스로", "목적", "끝", "elm", next_check=self.at(2))["task"]["id"]
@@ -98,19 +97,28 @@ class Reports(ChatCase):
         self.assertIsNone(self.offer(t))
 
     def test_returned_work_needs_new_evidence_and_is_reviewed_where_the_user_said_so(self):
-        for text, back in ((self.JUDGED, "다시"), ("설계 검토해 줘", "고치고 다시 내가 검수할게")):
-            t = self.plan(text, report=False, hold=text == self.JUDGED)
-            self.c.done("elm", t, 1, "completed", "결과", ["근거"])
-            self.c.act(t, 2, "return", back)
-            self.classify(t, "hold" if text != self.JUDGED else "no_effect")
-            self.s.ack("elm", t, 3, self.at(3))
-            self.refused("허용 없이는", self.report, t, 3)
-            self.assertIsNone(self.offer(t))
-        t = self.plan()
+        t = self.plan(self.JUDGED, report=False, hold=True)
+        self.c.done("elm", t, 1, "completed", "결과", ["근거"])
+        self.c.act(t, 2, "return", "다시")
+        self.classify(t)
+        self.s.ack("elm", t, 3, self.at(3))
+        self.refused("허용 없이는", self.report, t, 3)
+        self.assertIsNone(self.offer(t))
+        t = self.plan(report=False)  # nothing held it, so its success was told; the user opens it again and says they will judge
+        self.assertEqual(self.c.done("elm", t, 1, "completed", "결과", ["근거"])["task"]["state"], "closed")
+        self.c.act(t, 1, "reopen", "고치고 다시 내가 검수할게")
+        self.classify(t, "hold")
+        self.s.ack("elm", t, 2, self.at(3))
+        self.refused("허용 없이는", self.report, t, 2)
+        self.assertIsNone(self.offer(t))
+        t = self.plan(self.JUDGED, report=False, hold=True)
         self.c.done("elm", t, 1, "completed", "결과", ["근거"])
         self.c.act(t, 2, "return", "다시")
         self.s.ack("elm", t, 3, self.at(3))
         self.classify(t)
+        seen = self.c.task(t)["review_terms"]
+        # their button lets it be told; that it was sent back still asks for something new
+        self.c.act(t, 3, "review_term", term="release", scope="task", seen=seen["seen"], basis=seen["basis"])
         self.refused("새 근거", self.report, t, 3, evidence=("근거",))
         self.report(t, 3, evidence=("근거", "고친 뒤 다시 센 표"))
         self.assertEqual((self.s.get(t)["result"], [r["verdict"] for r in self.c.show("H-1")["results"]][-1]), ("completed", "returned"))  # the user's own word on it stays
@@ -139,8 +147,8 @@ class Reports(ChatCase):
         self.assertTrue(self.report(t)["already_done"])
         self.s.ack("elm", t, 2, self.at(3))
         self.refused("새 근거", self.report, t, 2)
-        self.assertEqual(self.c.done("elm", t, 2, "completed", "새 결과", ["새 근거"], contract=self.late(t))["task"]["holder"], "user")
-        self.assertEqual(len(self.c.show(h)["results"]), 1)
+        self.assertEqual(self.c.done("elm", t, 2, "completed", "새 결과", ["새 근거"], contract=self.late(t))["task"]["result"], "completed")
+        self.assertEqual(self.c.show(h)["results"], [])
 
     def test_pending(self):
         t = self.plan()
@@ -160,7 +168,6 @@ class Reports(ChatCase):
         t = self.plan("설계 검토하고 알려 줘")
         h, m = self.say("내가 확인할게")
         self.c.reply("elm", h, [m], "네", "answered")
-        self.refused("비서 처리", self.report, t)
         self.classify(t, "hold")
         self.refused("검수", self.report, t)
 
@@ -223,6 +230,7 @@ class Reports(ChatCase):
 class ReviewConversation(ChatCase):
     def ready(self, title="설계 설명", outcome="completed"):
         t = self.take(title)["id"]
+        self.c.act(t, 1, "review_term", term="hold")  # the user's button: they judge this one, so its result waits as a card
         self.c.done("elm", t, 1, outcome, "결과", ["근거"])
         self.now += 1
         return t

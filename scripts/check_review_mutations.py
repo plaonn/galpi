@@ -21,8 +21,12 @@ CHANGED = "test_review_v2.Snapshot.test_words_or_changes_about_a_listed_task_nee
 TAKEN_BACK = "test_review_v2.Snapshot.test_taking_back_or_replacing_the_approval"
 BODY = "test_body_authority."
 PROBES = [
-    ("pending", chat.Chats, "_report", "if rv.pending(", "if False and rv.pending(",
-     BOUNDARY + "test_ambiguous_ownership_survives_assistant_selection"),
+    ("waiting", chat.Chats, "_report", "if self._still_open(db, t, notice):", "if False:",
+     "test_success_told.Kept.test_what_of_this_work_still_waits_keeps_it"),
+    ("plan held again", chat.Chats, "_review_terms_eval", "if not binding and plan and", "if plan and",
+     "test_success_told.ByDefault.test_what_the_assistant_itself_wrote_or_left_out_holds_nothing"),
+    ("same evidence", chat.Chats, "_report", "self._new_evidence(db, t, summary, evidence)", "pass",
+     "test_success_told.Kept.test_what_came_back_or_was_opened_again_is_told_only_with_something_new"),
     ("dynamic veto", review, "pending", 'mid, eid = s.get("source_message"), s.get("source_event")',
      'if "검수 필요" in s["text"]: return [s]\n        mid, eid = s.get("source_message"), s.get("source_event")',
      BOUNDARY + "test_no_live_language_classifier"),
@@ -32,8 +36,6 @@ PROBES = [
      BOUNDARY + "test_reply_cannot_clear_unclassified_or_erase_hold"),
     ("target", chat.Chats, "_current_instruction", "or not self._instruction_target(", "or False and not self._instruction_target(",
      TERMS + "AdversarialReviewTerms.test_actor_turn_foreign_task_ambiguous_multitask_and_result_binding"),
-    ("contract", chat.Chats, "_report", "if not contract and not (released", "if False and not contract and not (released",
-     BOUNDARY + "test_legacy_connector_does_not_bypass_typed_result"),
     ("permission", chat.Chats, "_report", "self._settled_first(db, t)", "pass",
      "test_cards.Permission.test_no_way_around_a_permission"),
     ("result", chat.Chats, "_review_terms_eval", "elif evidence is not None and", "elif False and evidence is not None and",

@@ -196,9 +196,8 @@ class Live(unittest.TestCase):
         self.assertEqual(self.ok("elm", "get_record", ref=t)["work_contract"]["sources"], [m])
         done = dict(task=t, turn=1, outcome="completed", summary=SUMMARY, evidence=PROOF, report_only=True, contract=result(m))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
-        self.assertTrue(self.call("elm", ("done", done))[0].isError)
-        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])
-        classify(self, t)
+        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])  # an assistant not on it sees none
+        self.assertTrue(self.ok("elm", "get_record", ref=t)["review_terms"]["pending_inputs"])  # listed to record, and holding nothing
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         self.assertEqual(client.get("/api/chats/" + h).json()["messages"][-1]["text"], SUMMARY)
@@ -227,8 +226,6 @@ class Live(unittest.TestCase):
                     contract=attested(m, info["evidence_event"]))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
         self.assertTrue(self.call("elm", ("done", done | dict(evidence=["다른 결과"])))[0].isError)
-        self.assertTrue(self.call("elm", ("done", done))[0].isError)
-        classify(self, t)
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         chat = client.get("/api/chats/" + h).json()
@@ -573,9 +570,8 @@ class Live(unittest.TestCase):
         done = dict(task=t, turn=1, outcome="completed", summary="두 항목입니다.", evidence=["표"], report_only=True,
                     contract=result(m, late=True))
         self.assertTrue(self.call("lark", ("done", done))[0].isError)
-        self.assertTrue(self.call("elm", ("done", done))[0].isError)
-        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])
-        classify(self, t)
+        self.assertNotIn("pending_inputs", self.ok("lark", "get_record", ref=t)["review_terms"])  # an assistant not on it sees none
+        self.assertTrue(self.ok("elm", "get_record", ref=t)["review_terms"]["pending_inputs"])  # listed to record, and holding nothing
         self.assertEqual(self.ok("elm", "done", **done)["task"]["result"], "completed")
         self.assertTrue(self.ok("elm", "done", **done)["already_done"])
         self.assertEqual(client.get("/" + t).status_code, 200)

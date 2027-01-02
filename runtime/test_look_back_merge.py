@@ -261,8 +261,7 @@ class HistoryIntegration(Permissions):
 
     def test_continuing_a_finished_report_does_not_change_the_end(self):
         t = self.work()
-        self.c.done('elm', t, 1, 'completed', '합성 결과', ['합성 근거'])
-        self.c.act(t, 2, 'accept')
+        self.c.done('elm', t, 1, 'completed', '합성 결과', ['합성 근거'])  # told, which finishes it
         ident = int(t[2:])
         with closing(self.s._connect()) as db:
             before = tuple(dict(x) if x else None for x in _ends(db, [ident])[ident])

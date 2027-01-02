@@ -102,7 +102,7 @@ class Forms(CardCase):
         self.c.act(released, 1, "review_term", term="release", **{
             k: v for k, v in self.c.about(released)["review_terms"].items() if k in ("basis", "seen")})
         ended = self.spoken("보고서")
-        self.c.done("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
+        self.handed_in("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
         self.c.act(ended, 2, "accept")
         consented = self.spoken("동의")
         self.cut()
@@ -165,12 +165,14 @@ class Forms(CardCase):
         def report(t):
             return self.c.done("elm", t, 1, "completed", "정리 완료", ["검증표"], report_only=True, contract=self.late(t))
 
-        self.untouched("허용", report, released)
+        # A hold guessed from wording stays on record and keeps nothing from closing now. The user's release of it is taken all the same.
+        self.assertEqual((self.state(released)[0], self.c.about(released)["review_terms"]["state"]), ("held", "default_report"))
         self.c.act(released, 1, "review_term", term="release", **{
             k: v for k, v in self.c.about(released)["review_terms"].items() if k in ("basis", "seen")})
         report(released)
         self.assertEqual(self.s.get(released)["result"], "completed")
 
+        self.c.act(reviewed, 1, "review_term", term="hold")  # the user's button: they judge this one
         self.c.done("elm", reviewed, 1, "completed", "정리 완료", ["검증표"])
         self.c.act(reviewed, 2, "accept")
         self.assertEqual(self.s.get(reviewed)["result"], "accepted")
@@ -319,7 +321,8 @@ class Forms(CardCase):
         manifest = self.movable()
         migration.apply_forms(self.s, manifest, self.card(manifest))
         self.c.act(t, 1, "move", to="lark")
-        seen = self.c.about(t, "lark")["review_terms"]
+        with self.as_recorded():
+            seen = self.c.about(t, "lark")["review_terms"]
         self.assertEqual((seen["state"], seen["origin"]), ("held", "legacy_snapshot"))
         history = self.c.sealed_history(t, "lark", self.s.get(t)["history"])
         self.assertNotIn("CANARY", json.dumps([seen, history], ensure_ascii=False))
@@ -396,7 +399,7 @@ class Forms(CardCase):
         field = self.work("검수 필요", ask="색 정리")
         self.c.act(released, 1, "review_term", term="release", **{
             k: v for k, v in self.c.about(released)["review_terms"].items() if k in ("basis", "seen")})
-        self.c.done("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
+        self.handed_in("elm", ended, 1, "completed", "보고서 정리", ["검증표"])
         self.c.act(ended, 2, "accept")
         self.cut()
         self.s._run(lambda db, now: self.s._log(db, now, USER, consented, "보고 동의 취소", 1, basis="x"))
@@ -457,7 +460,8 @@ class Forms(CardCase):
         self.cut()
 
         def shown():
-            terms = self.c.about(t)["review_terms"]
+            with self.as_recorded():
+                terms = self.c.about(t)["review_terms"]
             return terms["state"], terms["origin"], terms["reason"], terms["source"]
 
         before = shown()
@@ -663,7 +667,7 @@ class Forms(CardCase):
                 self.assertNotIn(leak, raw)
         self.refused("비밀번호나 토큰", migration.clean, "인용 원문", secret_token, limit=migration.QUOTE)
         # User and owner resolve full text through existing authorized boundaries; successor sees zero words.
-        with patch.object(review, "snapshots", lambda db, task: []):
+        with patch.object(review, "snapshots", lambda db, task: []), self.as_recorded():
             user_long = self.c.about(long_t)["review_terms"]
             self.assertGreater(len(user_long["source"]["full_text"]), migration.QUOTE)
             user_sec = self.c.about(sec_t)["review_terms"]
@@ -747,14 +751,11 @@ class Forms(CardCase):
                                                  boundary_message=0, alarm=unret_basis))))
             db.commit()
         self.assertNotIn("late_evidence_event", self.c.about(unret_t))
-        # Still refuses external report while held (and refuses implementation even after release)
+        # A hold guessed from wording does not refuse the report; words of the user that wait on the work do
         report = lambda task, summary, ev, obj, eid: self.c.done(
             "elm", task, 1, "completed", summary, ev, report_only=True,
             contract=self.late(task) | {"scope": "external", "attestation": {"objective": obj, "evidence_event": eid}})
-        self.untouched("허용", report, t, "외부 정상", ["합성 근거 1"], "verification", ev_before)
-        rt = self.c.about(t)["review_terms"]
-        self.c.act(t, 1, "review_term", term="release", basis=rt["basis"], seen=rt["seen"])
-        self.untouched("research", report, t, "외부 정상", ["합성 근거 1"], "implementation", ev_before)
+        self.assertEqual(self.c.about(t)["review_terms"]["state"], "default_report")
         # After release, valid verification succeeds using the pre-migration observation without re-running add_note
         rt_ok = self.c.about(ok_t)["review_terms"]
         self.c.act(ok_t, 1, "review_term", term="release", basis=rt_ok["basis"], seen=rt_ok["seen"])
@@ -770,8 +771,9 @@ class Forms(CardCase):
         self.s.note("elm", t, "재조회", evidence=["합성 근거 2"], summary="외부 정상")
         ev2 = self.c.about(t)["late_evidence_event"]
         m_later, _ = self.words("추가 확인해 줘", task=t)
-        self.answer(m_later)
-        self.untouched("사용자가 한 말", report, t, "외부 정상", ["합성 근거 2"], "verification", ev2)
+        self.untouched("미답", report, t, "외부 정상", ["합성 근거 2"], "verification", ev2)
+        self.answer(m_later)  # answered, it does not ask for the note to be written again
+        self.assertEqual(report(t, "외부 정상", ["합성 근거 2"], "verification", ev2)["task"]["result"], "completed")
 
     def test_user_or_assistant_injected_legacy_snapshot_origin_is_strictly_refused(self):
         t = self.work("주입차단", hold=False)

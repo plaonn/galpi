@@ -1,8 +1,9 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import sqlite3
 import threading
 import unittest
+from unittest.mock import patch
 from chat import NAME_IT, NAME_WELL, Chats, means
 from hooks import Hooks
 from cards import AIMED, OVER
@@ -52,6 +53,20 @@ class ChatCase(Case):
     def late(self, task):
         return dict(v=1, scope="delivery", outside="none", late=True, status="completed", pending=[], follow_up="none",
                     sources=[x["id"] for x in self.c.about(task)["asked"]])
+
+    def handed_in(self, *args, **more):
+        """done as it went before a success was told by default: the result waits for the user as a card, with no hold on the task.
+        Records hold cards like this, and buttons, consent and taking back still have to work on them. Not for asking how a new result ends."""
+        with patch.object(self.c, "_tells", return_value=False):
+            return self.c.done(*args, **more)
+
+    @contextmanager
+    def as_recorded(self):
+        """Review terms as the records have them, which is what the offline conversion of old records reads. Live, a plan's `required`
+        and a hold an earlier version guessed from wording keep nothing from closing, and are not shown as holding."""
+        real = Chats._review_terms_eval
+        with patch.object(Chats, "_review_terms_eval", lambda *args, binding=False, **more: real(*args, **more)):
+            yield
 
     def kinds(self, group):
         return [i["kind"] for i in self.c.state()[group]]
@@ -3046,7 +3061,7 @@ class TakenBack(ChatCase):
 
     def handed(self, outcome="completed"):
         t = self.take()["id"]
-        self.c.done("elm", t, 1, outcome, "표를 채움", ["기록"], ["표 세 개"], "맞으면")
+        self.handed_in("elm", t, 1, outcome, "표를 채움", ["기록"], ["표 세 개"], "맞으면")
         return t
 
     def back(self, ref, me="elm", why="이미 필요 없음", **more):

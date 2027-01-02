@@ -25,11 +25,17 @@ class CardCase(ChatCase):
         self.now += 60
         return t
 
-    def handed(self, title="보고서", outcome="completed", **more):
-        t = self.work(title, **more)
-        self.c.done("elm", t, 1, outcome, "결과", ["근거"])
+    def handed(self, title="보고서", outcome="completed", evidence=("근거",), **more):
+        """A result that waits for the user to judge: they asked to, and the assistant recorded their own words as that."""
+        t = self.work(title, **{"hold": True} | more)
+        self.c.done("elm", t, 1, outcome, "결과", list(evidence))
         self.now += 60
         return t
+
+    def judged(self, *tasks):
+        """The user's button: they judge these themselves, so a success of theirs waits for them as a card."""
+        for t in tasks:
+            self.c.act(t, self.c.task(t)["turn"], "review_term", term="hold")
 
     def cards(self, chat=None):
         return {c["kind"]: c["id"] for c in self.c.show(chat or self.h)["cards"]}
@@ -538,7 +544,9 @@ class Objective(CardCase):
     """That a result was shown for review once does not make the user wave it through."""
 
     def test_shown_taken_back_and_told(self):
-        t = self.handed("측정")
+        t = self.work("측정")
+        self.s.done("elm", t, 1, "completed", "결과", ["근거"])  # a card left from before a success was told by default: nobody asked to judge it
+        self.now += 60
         self.c.withdraw_request("elm", t, "판단할 것이 없음", 2, "보고", self.at(200))
         self.assertNotIn("report_consent", self.c.task(t))
         self.assertTrue(self.c.ask_report("elm", t, 3, "알려도 될까요?")["not_needed"])
@@ -574,6 +582,7 @@ class SameWork(CardCase):
             self.c.reply("elm", chat or self.h, waiting, "네.", "answered")
         self.now += 60
         if how == "accepted":
+            self.c.act(t, 1, "review_term", term="hold", scope="result")  # they judge this result, not what comes after it is opened again
             self.c.done("elm", t, 1, "completed", "결과", ["근거"])
             self.c.act(t, 2, "accept")
         elif how == "completed":
@@ -667,7 +676,7 @@ class StepsWithIt(CardCase):
         out = self.c.change_steps("elm", h, self.c.steps("elm", h)["version"], "계획", [dict(do="add", text="첫째", task=t), dict(do="add", text="둘째")])
         self.c.change_steps("elm", h, out["version"], "첫째에 묶음", [dict(do="own", task=t, step=out["steps"][1]["step"])])
         label = lambda: self.c.read(h, me="elm")["steps"]
-        self.c.done("elm", t, 1, "completed", "결과", ["근거"])
+        self.c.done("elm", t, 1, "completed", "결과")  # nothing to show for it, so it is theirs to look at
         self.assertNotIn("next_step", label())  # a later sequence waits for review
         self.assertEqual(label()["awaits_user"], 1)
         self.assertEqual(self.c.show(h)["steps"]["steps"][0]["awaits"], USER)
