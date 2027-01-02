@@ -208,7 +208,7 @@ body.mobile-list-closing #main { pointer-events: none; }
 .delivery { color: #637183; } .delivery svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .delivery.has-unread { position: relative; } .delivery.has-unread::after { content: ""; position: absolute; top: -2px; right: -3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--surface); }
 .delivery.read { color: #187253; } .delivery.failed { color: #b42318; } .delivery.unknown { color: #806c4b; }
-.unread-count { min-width: 20px; height: 16px; padding: 0 2px; border-radius: 8px; color: var(--dim); background: var(--soft); font-size: 10px; line-height: 1; font-weight: 650; }
+.unread-count { min-width: 20px; height: 16px; padding: 0 2px; border-radius: 8px; color: var(--dim); background: var(--line); font-size: 10px; line-height: 1; font-weight: 650; }
 .unread-count.has-unread { background: var(--new-bg); color: var(--new-ink); }
 .num { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--dim); font-size: 12px; line-height: 16px; }
 /* Place the root exponent diagonally outside the face and its selected ring. */
