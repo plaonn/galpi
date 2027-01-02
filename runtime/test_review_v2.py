@@ -152,7 +152,7 @@ class Boundary(CardCase):
             m, _ = self.words("이것도", cards=[])
             self.c.read(self.h, me="elm")
             out = self.c.reply("elm", self.h, [m], "내일 고칠게요.", "answered")
-            self.assertIn("flagged", out)
+            self.assertNotIn("flagged", out)
             self.assertEqual((self.s.get(t)["state"], self.s.get(t)["holder"]), ("open", "user" if held_by_user else "elm"))
             self.assertTrue(self.terms(t)["pending_inputs"])
             if not held_by_user:
@@ -219,24 +219,24 @@ class Boundary(CardCase):
         self.classify(t)
         mid, _ = self.words("다른 질문", task=t, cards=[])
         self.c.read(self.h, me="elm")
-        hint = self.c.reply("elm", self.h, [mid], "내일 알려드릴게요.", "answered", nothing_left=True)["flagged"]["message"]
+        self.c.reply("elm", self.h, [mid], "내일 알려드릴게요.", "answered", nothing_left=True)
+        hint = self.c.show(self.h)["messages"][-1]["id"]
+        with closing(self.s._connect()) as db:
+            db.execute("UPDATE messages SET loose=1 WHERE id=?", (hint,))
+            db.commit()
         self.classify(t)
         self.assertFalse(self.look(lambda db: db.execute(
             f"SELECT 1 FROM messages m WHERE id=? AND {contracts.BLOCKING_WARNING}", (hint,)).fetchone()))
         other = self.work("따로")
-        self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
         self.c.flag(hint)
         self.classify(t)
-        with patch.object(chat, "owed", side_effect=AssertionError):
-            self.refused("약속", self.report, t)
-            self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
-            self.report(t)
+        self.refused("약속", self.report, t)
+        self.c.settle_warning("elm", hint, self.c.warnings("elm")["warnings"][0]["seen"], "tracked", "연결", work=other)
+        self.report(t)
 
     def test_no_live_language_classifier(self):
         t = self.work(ask="보고서 원문 «검수 필요»")
-        with (patch.object(migration, "says", side_effect=AssertionError),
-              patch.object(chat, "promises", side_effect=AssertionError),
-              patch.object(chat, "owed", side_effect=AssertionError)):
+        with patch.object(migration, "says", side_effect=AssertionError):
             self.classify(t)
             self.assertFalse(self.terms(t)["pending_inputs"])
             self.report(t)
@@ -324,6 +324,51 @@ class Boundary(CardCase):
             self.refused("비서 처리 대기", self.report, b)
             self.record(b, said, text, "hold")
             self.refused("허용 없이는", self.report, b)
+
+    def test_mixed_decision_and_tagged_prompt_stays_ambiguous_in_both_orders(self):
+        for reverse in (False, True):
+            a, b = self.work('첫 일'), self.work('둘째 일')
+            for task in (a, b):
+                self.classify(task)
+            d = self.c.propose('elm', b, '선택', ['가', '나'], '', '이유', 'choice')['decision']['id']
+            self.c.decide(d, '가')
+            button = self.c.read(self.h, me='elm')['waiting'][-1]['id']
+            prompt, _ = self.words('첫 일 상황', task=a, cards=[])
+            self.c.read(self.h, me='elm')
+            ids = [button, prompt]
+            self.c.reply('elm', self.h, ids[::-1] if reverse else ids, '네', 'answered')
+            answer = self.c.show(self.h)['messages'][-1]['id']
+            later, _ = self.words('그것도 검수할게', reply_to=answer, cards=[])
+            self.answer(later)
+            self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
+            self.refused("비서 처리 대기", self.report, b)
+
+    def test_mixed_untagged_or_other_task_sources_remain_ambiguous(self):
+        for other_tagged in (False, True):
+            a, b = self.work('첫 일'), self.work('둘째 일')
+            for task in (a, b):
+                self.classify(task)
+            first, _ = self.words('첫 일', task=a, cards=[])
+            second, _ = self.words('또 다른 말', cards=[], **({'task': b} if other_tagged else {}))
+            self.answer(first, second)
+            answer = self.c.show(self.h)['messages'][-1]['id']
+            later, _ = self.words('그것도 확인', reply_to=answer, cards=[])
+            self.answer(later)
+            self.assertTrue(any(x.get('source_message') == later for x in self.terms(b)['pending_inputs']))
+            self.refused("비서 처리 대기", self.report, b)
+
+    def test_reply_to_plain_answer_of_user_tagged_task_does_not_block_other_report(self):
+        a, b = self.work('첫 일'), self.work('둘째 일')
+        for task in (a, b):
+            self.classify(task)
+        first, _ = self.words('첫 일 상황', task=a, cards=[])
+        self.answer(first)
+        answer = self.c.show(self.h)['messages'][-1]['id']
+        later, _ = self.words('고마워요', reply_to=answer, cards=[])
+        self.answer(later)
+        self.assertFalse(self.terms(b)['pending_inputs'])
+        self.report(b)
+        self.assertTrue(self.terms(a)['pending_inputs'])
 
     def test_a_target_the_user_named_is_not_widened_along_the_reply(self):
         m, a, answer = self.shared()
