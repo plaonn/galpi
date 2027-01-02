@@ -117,6 +117,9 @@ class CompletionWeb(Page):
         decision = self.c.propose("elm", task, "합성 권한 결정", ["허용", "거절"], "", "합성 확인", "permission", effects=["grant", "deny"])["decision"]["id"]
         page = self.browser.new_page(viewport={"width": 1200, "height": 850})
         page.goto(self.url + "#chats")
+        reads = []
+        page.on("request", lambda req: reads.append(req.url) if req.method == "GET" and
+                (req.url.endswith("/api/completion/" + branch) or req.url.endswith("/api/chats/" + branch)) else None)
         row = page.locator(".branch-row", has=page.locator("strong", has_text="확인 갈래"))
         row.hover()
         row.locator(".row-more").click()
@@ -125,6 +128,7 @@ class CompletionWeb(Page):
         dialog.get_by_text("합성 공개 여부").wait_for()
         dialog.get_by_text("합성 권한 결정").wait_for()
         dialog.get_by_text("합성 작업").wait_for()
+        self.assertEqual([url.rsplit("/", 2)[-2] for url in reads][-2:], ["completion", "chats"])
         dialog.get_by_role("button", name="완료", exact=True).click()
         page.locator(".went").get_by_text("완료됨 ·").wait_for()
         self.assertEqual(self.s.get(question)["status"], "open")

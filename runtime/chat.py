@@ -1144,6 +1144,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
         Returns the first said elsewhere, or None if all were said in the branch and there is nothing to record."""
         if branch["archived_at"]:
             raise Refused("보관한 갈래에는 만들지 않습니다. 먼저 그 대화를 다시 열어 주세요.")
+        if self._completion_state(db, branch)["completed"]:
+            raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
         first = self._origin(db, branch)
         first = first if first and first["who"] == me else None
         linked = {first["id"], *(p["id"] for p in self._parents(db, first, me))} if first else set()
@@ -1438,6 +1440,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 self._not_twice(db, me, asked, None)
             if taking:
                 self._not_a_button(db, asked)
+                if not there and self._completion_state(db, c)["completed"]:
+                    raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
                 marks = ",".join("?" * len(asked))
                 twice = db.execute(f"SELECT t.id FROM tasks t JOIN asked a ON a.task=t.id WHERE t.state='open' AND t.title=? AND a.message IN ({marks})",
                                    (title, *(m["id"] for m in asked))).fetchone()
@@ -1707,6 +1711,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
                 if done:
                     again(done)
                     return {"created": False, "reason": "이 말로 이미 같은 이름의 작업을 만들었습니다.", "task": self.s._brief(done, now)} | at(done)
+            elif self._completion_state(db, self._chat(db, f"H-{min(found, key=lambda m: m['id'])['chat']}"))["completed"]:
+                raise Refused("완료한 갈래에는 만들지 않습니다. 먼저 사용자가 그 대화를 다시 열어 주세요.")
             ident = self.s._new_task(db, now, me, title, goal, done_when, USER, me, True, up, next_action, context)
             db.executemany("INSERT INTO asked VALUES(?,?)", [(ident, m) for m in messages])
             self._set_chat(db, ident, there["id"] if there else db.execute("SELECT chat FROM messages WHERE id=?", (min(messages),)).fetchone()[0])
@@ -2891,6 +2897,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             c = self._chat(db, chat)
             if c["archived_at"]:
                 raise Refused("보관한 대화에는 지속 역할을 만들 수 없습니다.")
+            if self._completion_state(db, c)["completed"]:
+                raise Refused("완료한 대화에는 지속 역할을 만들 수 없습니다. 먼저 사용자가 다시 열어 주세요.")
             boundary = db.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
             if user_direct:
                 ct.require(me == USER, "사용자만 직접 설정할 수 있습니다.")
@@ -2941,6 +2949,8 @@ class Chats(Cards, Files, Purposes, WorkView, Branches, Steps, ct.Contracts):
             ref = f"T-{t['id']}"
             if t["state"] != "open" or t["requester"] != USER or t["turn"] != turn or t["chat"] is None or t["run"] is not None:
                 raise Refused("열려 있는 사용자 요청 작업과 현재 turn에서만 지속 역할로 전환할 수 있습니다.")
+            if self._completion_state(db, self._chat(db, f"H-{t['chat']}"))["completed"]:
+                raise Refused("완료한 대화에는 지속 역할을 만들 수 없습니다. 먼저 사용자가 다시 열어 주세요.")
             if t["holder"] != t["worker"] or self._tracks(db, t):
                 raise Refused("검수를 기다리는 결과가 남아 있어 지속 역할로 전환할 수 없습니다. 먼저 결과를 처리해 주세요.")
             if self._waits_on(db, t) or self._unresolved(db, t):

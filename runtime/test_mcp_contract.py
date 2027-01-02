@@ -14,12 +14,19 @@ from mcp_contract import (
 
 
 class Contract(unittest.TestCase):
+    def test_new_archive_promises_are_absent_from_registered_schema(self):
+        tools = snapshot()["tools"]
+        for name, model in (("reply", "Reply"), ("contact_user", "Notice")):
+            responsibility = tools[name]["inputSchema"]["$defs"][model]["properties"]["responsibility"]
+            self.assertNotIn("archive", responsibility["enum"])
+            self.assertIn("deliver", responsibility["enum"])
+
     def test_integrated_public_contract(self):
         current = snapshot()
         self.assertEqual(len(current["tools"]), 45)
         self.assertEqual(fingerprints(current), {
-            "tools": "c06b63b8557dcd66795268e3871b9c4d546224c0187e0e2679105a017309b028",
-            "instructions": "b2932409ed872e7d919cdaac3c7040245a4a3fc45afc054b97ad9fbc62d8e342",
+            "tools": "855786d6c3a333b52faccad16a43e5edd8aa56a3a52bb6fe6741a6640b6c5a3d",
+            "instructions": "86b42328e2cb4ee2492de32e646534a06cffd3184f42033b725c9b746554312b",
         })
 
     def test_pinned_digest_matches_running_normalized_contract(self):

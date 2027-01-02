@@ -171,6 +171,14 @@ class UserCompletion(ChatCase):
         self.s.members = original
         self.refused("새 소식", self.c.set_completion, USER, self.branch, True, preview["completion"]["version"], preview["witness"])
 
+    def test_question_after_preview_invalidates_confirmation(self):
+        task = self.work()
+        preview = self.c.completion_preview(self.branch)
+        self.c.contact("elm", "question", "합성 질문", "답해 주세요", task, asks="answer")
+        self.refused("새 소식", self.c.set_completion, USER, self.branch, True,
+                     preview["completion"]["version"], preview["witness"])
+        self.assertFalse(self.state()["completed"])
+
     def test_completion_and_arrival_advance_conversation_signal(self):
         ident = int(self.branch[2:])
         self.c.show(self.branch)
@@ -234,6 +242,35 @@ class UserCompletion(ChatCase):
         self.refused("완료한", self.c.start, "elm", "아래 합성 요청", parent=other)
         self.assertEqual(self.state()["completed"], False)
         self.assertEqual(self.c.completion_state(other), done)
+
+    def test_completed_destination_refuses_new_work_and_standing(self):
+        message = self.c.read(self.branch)["waiting"][0]["id"]
+        destination = self.c.start("elm", "합성 목적지", message=message)["id"]
+        done = self.c.set_completion(USER, destination, True, 0)
+        self.refused("완료한", self.c.reply, "elm", self.branch, [message], "맡을게요", "taking",
+                     "합성 작업", "끝", self.at(3), destination=destination)
+        self.refused("완료한", self.c.register, "elm", [message], "합성 작업", "목적", "끝", "elm",
+                     next_check=self.at(3), destination=destination)
+        self.refused("완료한", self.c.standing_create, USER, destination, "합성 역할", "합성 설명", user_direct=True)
+        self.assertEqual(self.c.completion_state(destination), done)
+        self.assertEqual(self.c.read(self.branch)["waiting"][0]["id"], message)
+        self.c.set_completion(USER, destination, False, done["version"])
+        self.assertTrue(self.c.register("elm", [message], "합성 작업", "목적", "끝", "elm",
+                                        next_check=self.at(3), destination=destination)["created"])
+
+    def test_new_archive_contracts_are_refused(self):
+        message = self.c.read(self.branch)["waiting"][0]["id"]
+        self.refused("responsibility", self.c.reply, "elm", self.branch, [message], "보관할게요", "answered",
+                     contract={"v": 1, "responsibility": "archive"})
+        self.refused("responsibility", self.c.contact, "elm", "notice", "합성", "보관할게요",
+                     chat=self.branch, contract={"v": 1, "responsibility": "archive"})
+
+    def test_completed_branch_refuses_standing_conversion(self):
+        task = self.work()
+        done = self.c.set_completion(USER, self.branch, True, 0)
+        self.refused("완료한", self.c.standing_convert, USER, task, 1, user_direct=True)
+        self.assertEqual(self.c.completion_state(self.branch), done)
+        self.assertEqual(self.s.get(task)["state"], "open")
 
     def test_result_of_a_task_without_a_conversation_can_still_be_handed_in(self):
         task = self.s.create_task("lark", "미배치 합성 작업", "끝", "결과", "elm", review=True)["task"]["id"]

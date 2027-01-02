@@ -65,7 +65,7 @@ INSTRUCTIONS = """\
 - 사용자가 지정한 목적지는 도구가 허용하는 범위에서 따르세요. 알리려고 새 갈래를 만들거나 작업을 자동으로 옮기거나 같은 소식을 여러 곳에 보내지 마세요. move_task는 사용자가 실제로 작업 이동을 요청했을 때만 쓰세요.
 
 새 요청과 답장은 contract v=1을 사용하세요. 계약 생략은 구형 처리입니다. 빈 값이나 필드 누락은 남은 일이 없다는 뜻이 아닙니다.
-- reply의 responsibility는 즉답 none, 새 약속 take(taking + plan), 기존 작업 held(task + turn), 검수 중 verify·revise는 resume입니다. 미등록 전달·보관 약속은 deliver·archive로 표시하면 사용자가 경고를 봅니다. nothing_left와 섞지 마세요.
+- reply의 responsibility는 즉답 none, 새 약속 take(taking + plan), 기존 작업 held(task + turn), 검수 중 verify·revise는 resume입니다. 미등록 전달 약속은 deliver로 표시하면 사용자가 경고를 봅니다. 보관은 사용자만 합니다. nothing_left와 섞지 마세요.
 - plan(create_task에서는 contract 자체)에 v=1, scope(여기서 답만 전달하면 delivery, 외부 실행은 external), review(검수 required, 불명확 unknown, 판단할 것이 없는 결과 보고 report), outside(별개 범위 none·excluded·awaiting_approval)를 적으세요. report만 report_only=true입니다. 사용자가 승인하거나 확인한 뒤에 이 작업을 끝내라고 했으면 required입니다. 사용자 의도가 불명확하면 검수하세요.
 - 외부 조사·측정·검증이나 시험까지 마칠 수 있는 구현이 이번 요청이고 사용자가 판단할 것이 없으면 scope=external, review=report, objective=research·measurement·verification·implementation 중 하나를 처음부터 적으세요. 구현 보고는 배포·공개 같은 실행의 허가가 아닙니다. 다른 외부 실행과 같은 원문에서 여러 작업으로 나뉜 외부 일은 검수합니다. 후보 탈락이나 별도 실험 보류와 이번 검증 실패를 구분하세요. create_task로 등록한 원문에는 held로 답하세요.
 - 외부 보고 전에는 add_note에 text(확인한 방법), summary(최종 결과), evidence(근거 목록)만 남기세요. 기존 계약이면 get_record.work_contract.evidence_event를, 초기 계약 없는 외부 조회면 get_record.late_evidence_event를 읽고 done의 contract.attestation에 objective와 evidence_event를 넣어 같은 summary와 evidence로 보고하세요. 검수 시 attestation은 빼세요. 갈피는 비서 기록의 출처와 일치 여부를 확인하며 외부 사실의 진위, 사용자 수락, 실행 허가를 보증하지 않습니다.
@@ -603,7 +603,7 @@ def build(store, hooks, chats, looks=None):
         standing: Annotated[str, Field(description="end일 때 필수. 종료할 지속 역할의 S-번호")] = "",
         reason: Annotated[str, Field(description="end일 때 필수. 종료 이유")] = "",
     ) -> dict:
-        """유한 작업(T-)과 분리된 지속 역할(S-)을 기록·전환·종료합니다. 지속 역할에는 완료, 검수, 기한이 없습니다.
+        """유한 작업(T-)과 분리된 지속 역할(S-)을 기록·전환·종료합니다. 지속 역할에는 완료, 검수, 기한이 없습니다. 완료한 대화에 새 역할을 두려면 사용자가 먼저 다시 열어야 합니다.
         기존 유한 작업의 전환(convert)은 해당 작업을 지정한 사용자의 최신 전환 지시 원문 전체에서만 허용되며, 검수 대기·미결 결정·질문·권한·하위 작업을 숨길 수 없습니다."""
         if action == "create":
             return chats.standing_create(me(ctx), chat, title, role, source_message, quote, quote_start, quote_end)
@@ -635,7 +635,7 @@ def build(store, hooks, chats, looks=None):
         next_check: Annotated[AwareDatetime | None, Field(description="자신이 지금 바로 할 일이면 꼭 적으세요. 이 시각으로 바로 ack되어 나를 다시 깨우지 않습니다")] = None,
         contract: ct.Plan = None,
     ) -> dict:
-        """다른 비서나 자신에게 책임이 필요한 일을 만듭니다. 같은 요청이 열려 있으면 새로 만들지 않고 그것을 돌려줍니다.
+        """다른 비서나 자신에게 책임이 필요한 일을 만듭니다. 같은 요청이 열려 있으면 새로 만들지 않고 그것을 돌려줍니다. 완료한 갈래에 새 일을 두려면 사용자가 먼저 다시 열어야 합니다.
         사용자가 부탁한 일이면 반드시 user_messages를 적으세요. 빼면 비서끼리의 일이 되어 사용자가 결과를 검수할 수 없습니다."""
         if contract and (not user_messages or review):
             raise Refused("업무 계약은 사용자 요청에만 사용하세요.")

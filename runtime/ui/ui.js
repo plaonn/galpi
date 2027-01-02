@@ -2721,7 +2721,7 @@ function putAway(button, c, returnTo = null) {
   if (Date.now() - putAt < 500) return; // the next row has just moved under a second tap
   const keys = byKeys(), first = button.dataset.more ? ["more", "put"] : ["put", "more"]; // the menu button, when it was chosen there
   const back = () => keys && dialog.addEventListener("close", () => (inList(first[0], c.id)?.checkVisibility() ? inList(first[0], c.id) : inList(first[1], c.id))?.focus(), { once: true });
-  return send(button, () => Promise.all([api(`completion/${c.id}`), api(`chats/${c.id}`)]), ([preview, data]) => {
+  return send(button, async () => { const preview = await api(`completion/${c.id}`); return [preview, await api(`chats/${c.id}`)]; }, ([preview, data]) => {
     const busy = own(data).busy.filter((t) => !t.quiet);
     openDialog("이 갈래를 완료할까요?", "완료", [
       preview.waiting.length > 0 && h("div", { class: "warning" }, h("b", {}, `비서가 답하지 않은 말 ${preview.waiting.length}`), h("ul", {}, preview.waiting.map((m) => h("li", {}, h("span", { class: "said" }, m.text))))),

@@ -497,6 +497,16 @@ class ObjectiveReport(ChatCase):
 class Warnings(ChatCase):
     def promise(self, kind="deliver", text="I'll send it.", chat=None):
         h, m = self.say("표 부탁", chat=chat)
+        if kind == "archive":  # Synthetic historical receipt, predating the current tool contract.
+            self.c.reply("elm", h, [m], text, "answered")
+            message = self.c.show(h)["messages"][-1]["id"]
+            def historical(db, now):
+                db.execute("UPDATE messages SET loose=1 WHERE id=?", (message,))
+                self.s._log(db, now, "elm", f"message-{message}", "메시지 계약",
+                            contract={"v": 1, "responsibility": "archive", "plan": None, "turn": None},
+                            chat=int(h[2:]), message=message)
+            self.s._run(historical)
+            return m, message
         out = self.c.reply("elm", h, [m], text, "answered", contract=dict(v=1, responsibility=kind))
         return m, out["flagged"]["message"]
 
